@@ -1,4 +1,5 @@
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.mjs?url';
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
 import { createPdfWorkbench } from '../../shared/pdf-workbench.js';
 import { pdfjsDocumentOptions, destroyPdfDocument } from '../../shared/pdfjs-options.js';
 import { moveFocusOutOfHiddenRegion } from '../../shared/tool-page-shell.js';
@@ -24,7 +25,7 @@ export function createPdfPptController({ overlay, isTauri = false, getOutputDir,
     onClose: cancel, canClose: () => !operation?.committing });
   const successModal = createModalSession({ root: q('Success'), background: overlay, initialFocus: q('Done'), onClose: () => successModal.close() });
   scope.use(processModal.dispose); scope.use(successModal.dispose);
-  workbench = createPdfWorkbench({ root: overlay, pageStrip: q('Pages'), back, actions: q('Actions'), tag: 'PDF TO PPT · TOOL PAGE 3.4',
+  workbench = createPdfWorkbench({ root: overlay, pageStrip: q('Pages'), back, actions: q('Actions'), tag: 'PDF TO PPT · TOOL PAGE 3.5',
     labels: { back: 'settings.back', selectedCount: 'home.pdfPpt.selected', sourcePage: 'home.pdfPpt.sourcePage' },
     onChange: () => { if (workbench) updateControls(); }, refreshIcons });
   const body = overlay.querySelector('.pdf-workbench-body'), shell = overlay.querySelector('.pdf-workbench-shell');
@@ -103,7 +104,7 @@ export function createPdfPptController({ overlay, isTauri = false, getOutputDir,
       if (candidate.path) {
         candidate = { ...candidate, size: Number(await invoke('get_file_size', { path: candidate.path })) }; op.check();
         validatePptInput(candidate);
-        bytes = Uint8Array.from(await invoke('read_file_bytes_limited', { path: candidate.path, maxBytes: PDF_PPT_LIMITS.inputBytes }));
+        bytes = await readLimitedBinaryFile(invoke, { path: candidate.path, maxBytes: PDF_PPT_LIMITS.inputBytes });
       } else { validatePptInput(candidate); bytes = new Uint8Array(await candidate.arrayBuffer()); }
       op.check(); validatePptInput({ name: candidate.name, size: bytes.length });
       const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs'); op.check();

@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { applyTranslations, onLangChange, t } from '../../i18n.js';
 import { tauriCorePromise } from '../../platform/tauri-runtime.js';
@@ -363,7 +364,7 @@ export function initPdfCompressTool({
       if (!isOpenSession(owner) || !Array.isArray(selected)) return;
       addFiles(selected.map(path => ({ name: fileNameFromPath(path), path, size: 0 })));
     } catch (error) {
-      if (isOpenSession(owner)) console.error('[PDF Compress] file selection failed:', error);
+      if (isOpenSession(owner)) reportFeatureFailure('pdf-compress', 'file-open', error);
     }
   }
 
@@ -394,7 +395,7 @@ export function initPdfCompressTool({
       }
       owner.use(unlisten);
     } catch (error) {
-      if (isOpenSession(owner)) console.error('[PDF Compress] native drag-drop setup failed:', error);
+      if (isOpenSession(owner)) reportFeatureFailure('pdf-compress', 'drag-register', error);
     }
   }
 
@@ -546,7 +547,7 @@ export function initPdfCompressTool({
     }
     if (!isOpenSession(owner)) return;
     if (failure) {
-      console.error('[PDF Compress] compression failed:', failure);
+      reportFeatureFailure('pdf-compress', 'compress', failure);
       showError(t('common.errorOccurred', { error: errorMessage(failure) }));
       return;
     }
@@ -571,7 +572,7 @@ export function initPdfCompressTool({
       const { invoke } = await tauriCorePromise;
       await invoke('open_path', { path: target });
     } catch (error) {
-      console.error('[PDF Compress] open output folder failed:', error);
+      reportFeatureFailure('pdf-compress', 'output-open', error);
       showError(t('home.pdfCompress.errorOpenOutput'));
     }
   }

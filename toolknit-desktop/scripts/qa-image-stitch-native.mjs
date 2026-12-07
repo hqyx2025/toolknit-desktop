@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { testTempDir } from './lib/test-workspace.mjs';
 import path from 'node:path';
 import { createCanvas, GifEncoder, loadImage } from '@napi-rs/canvas';
 import { PDFDocument, rgb } from 'pdf-lib';
 
 const DEBUG_ENDPOINT = process.env.TOOLKNIT_CDP_ENDPOINT || 'http://127.0.0.1:9223';
-const QA_ROOT = path.join(tmpdir(), 'toolknit-image-stitch-native-qa');
+const QA_ROOT = path.join(testTempDir(), 'toolknit-image-stitch-native-qa');
 const REPORT_PATH = path.resolve('tmp', 'image-stitch-native-report.json');
 
 function solidImage(width, height, color, format = 'png') {

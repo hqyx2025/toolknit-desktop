@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { loadTauriWebview } from '../../platform/tauri-runtime.js';
 
 /**
@@ -270,7 +271,7 @@ export function createPdfEditorEvents({
         }
         nativeDragUnlisten = unlisten;
       } catch (error) {
-        if (!isDisposed()) console.error('[PDF Editor] Native drag-drop setup failed:', error);
+        if (!isDisposed()) reportFeatureFailure('pdf-editor', 'drag-register', error);
       }
     })();
   }

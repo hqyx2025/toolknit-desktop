@@ -3,7 +3,7 @@ use super::*;
 struct Fixture(std::path::PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let path = crate::test_temp_dir().join(format!(
             "toolknit-lo-install-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

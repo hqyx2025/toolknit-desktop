@@ -5,6 +5,7 @@ import { runPdfWorkflow } from '../src/features/productivity/workflow-core.js';
 import { exportPdfWithPageNumbers } from '../src/pdf-page-number-core.js';
 import { createTaskCenter } from '../src/app/task-center.js';
 import { createTrackedInvoke, resultOutputs } from '../src/platform/tracked-invoke.js';
+import { diagnoseInvoke } from '../src/platform/invoke-diagnostics.js';
 
 const files = [{ name: '照片.jpg', path: 'C:\\photos\\照片.jpg' }, { name: '记录.tar.gz', path: 'C:\\photos\\记录.tar.gz' }];
 const plan = buildRenamePlan(files, { pattern: '{date}_{n}_{name}', start: 7, digits: 2 }, new Date(2026, 10, 20));
@@ -81,6 +82,53 @@ assert.equal((await queuedWordResult).code, 'CANCELLED');
 const failedWord = trackedCenter.list().find(row => row.state === 'failed');
 assert(failedWord);
 assert.deepEqual(failedWord.outputs, ['ok.pdf'], 'partial failures retain successful output paths');
+
+const diagnosticStorage = new Map();
+const historyStorage = { getItem: key => diagnosticStorage.get(key), setItem: (key, value) => diagnosticStorage.set(key, value) };
+const diagnosticCenter = createTaskCenter({ storage: historyStorage });
+const incidents = [];
+const pendingWrites = [];
+let operationResult = { fail_count: 1, files: [{ status: 'failed', error: 'image:decode-failed' }] };
+const nativeError = new Error('audio:convert-failed');
+const recordInvoke = diagnoseInvoke(async (command, args) => {
+  if (command === 'record_tool_failure') {
+    incidents.push(args);
+    return new Promise((resolve, reject) => pendingWrites.push({ resolve, reject }));
+  }
+  if (operationResult instanceof Error) throw operationResult;
+  return operationResult;
+}, () => true, {
+  now: () => 100,
+  createId: () => `tk-00000000-0000-0000-0000-${String(incidents.length + 1).padStart(12, '0')}`,
+});
+const withDiagnostics = createTrackedInvoke({ center: diagnosticCenter, listen: async () => () => {}, invoke: recordInvoke });
+await withDiagnostics('convert_image_batch', {});
+await withDiagnostics('convert_image_batch', {});
+const [secondTask, firstTask] = diagnosticCenter.list();
+assert.equal(firstTask.state, 'failed');
+assert.equal(secondTask.state, 'failed');
+assert.equal(firstTask.incidentId, undefined, 'a pending log write does not expose a dead link');
+assert.equal(incidents.length, 2, 'identical failures in separate runs keep individual incident IDs');
+pendingWrites[1].resolve();
+await tick();
+assert.equal(diagnosticCenter.list()[0].incidentId, incidents[1].incidentId);
+assert.equal(diagnosticCenter.list()[1].incidentId, undefined);
+pendingWrites[0].resolve();
+await tick();
+const reopened = createTaskCenter({ storage: historyStorage }).list();
+assert.equal(reopened.find(row => row.id === firstTask.id).incidentId, incidents[0].incidentId);
+assert.equal(reopened.find(row => row.id === secondTask.id).incidentId, incidents[1].incidentId);
+
+operationResult = nativeError;
+await assert.rejects(withDiagnostics('convert_audio_batch', {}), error => error === nativeError);
+pendingWrites[2].reject(new Error('logs unavailable'));
+await tick();
+assert.equal(diagnosticCenter.list()[0].incidentId, undefined, 'a failed recorder cannot replace the original task error');
+operationResult = { cancelled: true, fail_count: 1 };
+await withDiagnostics('convert_video_batch', {});
+assert.equal(diagnosticCenter.list()[0].state, 'cancelled');
+assert.equal(diagnosticCenter.list()[0].incidentId, undefined);
+assert.equal(incidents.length, 3, 'cancelled conversions do not generate incidents');
 
 const docs = [];
 for (const width of [300, 600]) {

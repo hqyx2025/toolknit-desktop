@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import {
   PDF_TO_IMAGE_LIMITS,
   assertPdfToImageInput,
@@ -185,7 +186,7 @@ export function initPdfToImageTool({
       try {
         await cleanup();
       } catch (_) {
-        console.error('[PDF To Image] temporary preview cleanup failed');
+        reportFeatureFailure('pdf-to-image', 'preview-cleanup', _);
       }
     };
     previewReleaseChain = previewReleaseChain.then(release, release);
@@ -354,7 +355,7 @@ export function initPdfToImageTool({
       });
       owner.use(unlisten);
     } catch (error) {
-      if (isOpenSession(owner)) console.error('[PDF To Image] Native drag-drop setup failed:', error);
+      if (isOpenSession(owner)) reportFeatureFailure('pdf-to-image', 'drag-register', error);
     }
   }
 

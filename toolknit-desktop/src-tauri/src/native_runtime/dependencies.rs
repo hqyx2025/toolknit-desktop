@@ -120,8 +120,13 @@ pub(super) fn begin_conversion() -> Result<ConversionGuard, String> {
     IS_CONVERTING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .map_err(|_| "Another file conversion is already in progress".to_string())?;
+    let guard = ConversionGuard;
+    #[cfg(windows)]
+    if super::uninstall::blocks_new_work() {
+        return Err("ToolKnit is preparing to uninstall".into());
+    }
     CANCEL_FLAG.store(false, Ordering::SeqCst);
-    Ok(ConversionGuard)
+    Ok(guard)
 }
 
 pub(super) const FFMPEG_RUNTIME_DIRECTORY: &str = "ffmpeg";
@@ -555,7 +560,7 @@ pub(super) async fn download_ffmpeg_runtime(
         .to_ascii_lowercase();
     let candidates = ffmpeg_download_candidates(&requested)?;
     let client = reqwest::Client::builder()
-        .user_agent("ToolKnit/3.4.0 ffmpeg-runtime-manager")
+        .user_agent("ToolKnit/3.5.0 ffmpeg-runtime-manager")
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(12))
@@ -1010,7 +1015,7 @@ pub(super) async fn download_libreoffice_runtime(
         .to_ascii_lowercase();
     let candidates = libreoffice_download_candidates(&requested)?;
     let client = reqwest::Client::builder()
-        .user_agent("ToolKnit/3.4.0 libreoffice-runtime-manager")
+        .user_agent("ToolKnit/3.5.0 libreoffice-runtime-manager")
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(15))
@@ -1259,60 +1264,11 @@ mod dependency_probe_tests {
         assert!(libreoffice_download_candidates("https://example.invalid").is_err());
     }
 
-    #[tokio::test]
-    async fn ffmpeg_source_outage_stops_at_7caiyun() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-        let _guard = begin_ffmpeg_download().unwrap();
-        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client = reqwest::Client::builder()
-            .proxy(reqwest::Proxy::https(format!("http://{}", proxy.local_addr().unwrap())).unwrap())
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
-        let candidates = ffmpeg_download_candidates("auto").unwrap();
-        let root = std::env::temp_dir().join(format!("toolknit-ffmpeg-outage-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        let archive = root.join("ffmpeg.gz.part");
-        let (host_tx, mut hosts) = tokio::sync::mpsc::unbounded_channel();
-        let proxy_task = tokio::spawn(async move {
-            while let Ok((stream, _)) = proxy.accept().await {
-                let mut stream = BufReader::new(stream);
-                let mut line = String::new();
-                stream.read_line(&mut line).await.unwrap();
-                host_tx.send(line.trim().to_owned()).unwrap();
-                loop {
-                    line.clear();
-                    stream.read_line(&mut line).await.unwrap();
-                    if line == "\r\n" || line.is_empty() {
-                        break;
-                    }
-                }
-                stream.get_mut().write_all(
-                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                ).await.unwrap();
-            }
-        });
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            download_ffmpeg_archive(&client, &candidates, &archive, |_| {}),
-        ).await;
-        proxy_task.abort();
-        let _ = proxy_task.await;
-        let hosts: Vec<_> = std::iter::from_fn(|| hosts.try_recv().ok()).collect();
-        assert!(result.unwrap().unwrap_err().contains("dependency-download:network"));
-        assert!(!hosts.is_empty());
-        assert!(hosts.iter().all(|line| line == "CONNECT toolknit-downloads-u1ll6equ.cdn.7caiyun.com:443 HTTP/1.1"), "{hosts:?}");
-        assert!(!archive.exists());
-        std::fs::remove_dir(root).unwrap();
-    }
-
     #[test]
     fn invalid_archive_preserves_existing_ffmpeg_and_non_ffmpeg_is_rejected() {
         use std::io::Write;
         let root =
-            std::env::temp_dir().join(format!("toolknit-ffmpeg-invalid-{}", std::process::id()));
+            crate::test_temp_dir().join(format!("toolknit-ffmpeg-invalid-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let archive = root.join("invalid.gz");
         let destination = root.join("ffmpeg.exe");
@@ -1360,11 +1316,60 @@ mod dependency_probe_tests {
     }
 
     #[tokio::test]
+    async fn ffmpeg_source_outage_stops_at_7caiyun() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let _guard = begin_ffmpeg_download().unwrap();
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::https(format!("http://{}", proxy.local_addr().unwrap())).unwrap())
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let candidates = ffmpeg_download_candidates("auto").unwrap();
+        let root = crate::test_temp_dir().join(format!("toolknit-ffmpeg-outage-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let archive = root.join("ffmpeg.gz.part");
+        let (host_tx, mut hosts) = tokio::sync::mpsc::unbounded_channel();
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = proxy.accept().await {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                host_tx.send(line.trim().to_owned()).unwrap();
+                loop {
+                    line.clear();
+                    stream.read_line(&mut line).await.unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                stream.get_mut().write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ).await.unwrap();
+            }
+        });
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            download_ffmpeg_archive(&client, &candidates, &archive, |_| {}),
+        ).await;
+        proxy_task.abort();
+        let _ = proxy_task.await;
+        let hosts: Vec<_> = std::iter::from_fn(|| hosts.try_recv().ok()).collect();
+        assert!(result.unwrap().unwrap_err().contains("dependency-download:network"));
+        assert!(!hosts.is_empty());
+        assert!(hosts.iter().all(|line| line == "CONNECT toolknit-downloads-u1ll6equ.cdn.7caiyun.com:443 HTTP/1.1"), "{hosts:?}");
+        assert!(!archive.exists());
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "Downloads and executes the pinned FFmpeg runtime in an isolated temporary directory"]
     async fn ffmpeg_real_download_extract_and_probe() {
         use std::io::Write;
         let root =
-            std::env::temp_dir().join(format!("toolknit-ffmpeg-smoke-{}", std::process::id()));
+            crate::test_temp_dir().join(format!("toolknit-ffmpeg-smoke-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let archive = root.join("ffmpeg.gz");
         let cancel = AtomicBool::new(false);

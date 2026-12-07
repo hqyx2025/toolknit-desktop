@@ -25,11 +25,17 @@ use windows::Win32::{
 const LABEL: &str = "screen-recording-toolbar";
 const WIDTH: f64 = 744.0;
 const HEIGHT: f64 = 52.0;
+#[cfg(windows)]
+const MAX_CREATE_ATTEMPTS: u32 = 3;
 
 #[derive(Default)]
 pub(crate) struct ToolbarState {
     ready: AtomicBool,
     reveal_requested: AtomicBool,
+    #[cfg(windows)]
+    create_lock: std::sync::Mutex<()>,
+    #[cfg(all(test, windows))]
+    fail_next_creation: AtomicBool,
 }
 
 pub(super) fn request_reveal(app: &AppHandle) {
@@ -180,24 +186,86 @@ fn show(
 }
 
 #[cfg(windows)]
+fn create_toolbar(app: &AppHandle, owner: &Arc<AtomicBool>) -> Result<bool, String> {
+    let state = app.state::<ToolbarState>();
+    let Ok(_guard) = state.create_lock.try_lock() else {
+        return Ok(false);
+    };
+    if !wanted(app, owner)
+        || quick_screenshot::capture_active(app)
+        || app.get_webview_window(LABEL).is_some()
+    {
+        return Ok(false);
+    }
+    state.ready.store(false, Ordering::Release);
+    #[cfg(test)]
+    if state.fail_next_creation.swap(false, Ordering::AcqRel) {
+        return Err("test WebView2 failure (0x8007139F)".into());
+    }
+    let directory = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| error.to_string())?
+        .join("recording-toolbar-webview");
+    let builder = WebviewWindowBuilder::new(
+        app,
+        LABEL,
+        WebviewUrl::App("recording-toolbar.html".into()),
+    )
+    .title("ToolKnit Recording Toolbar")
+    .data_directory(directory)
+    .inner_size(WIDTH, HEIGHT)
+    .always_on_top(true)
+    .decorations(false)
+    .transparent(true)
+    .resizable(false)
+    .skip_taskbar(true)
+    .shadow(false)
+    .visible(false)
+    .focused(false);
+    let window = crate::platform::auxiliary_windows::match_shared_webview_profile(app, builder)
+        .build()
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = hwnd(&window).and_then(crate::platform::window_chrome::configure) {
+        let _ = window.destroy();
+        return Err(error);
+    }
+    Ok(true)
+}
+
+#[cfg(windows)]
 pub(super) fn watch(
     app: &AppHandle,
     stop: Arc<AtomicBool>,
     source: Option<String>,
     include_toolbar: bool,
+    operation_id: Option<String>,
 ) {
     // Reposition the toolbar when a new recording starts.
     app.state::<ToolbarState>()
         .reveal_requested
         .store(true, Ordering::Release);
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let mut created = false;
+    tauri::async_runtime::spawn(super::trace::scope(operation_id.clone(), async move {
+        let mut create_failures = 0;
+        let mut next_attempt = std::time::Instant::now();
+        let position_reported = Arc::new(AtomicBool::new(false));
         let center = source
             .as_deref()
             .and_then(super::windows_capture::source_center);
         loop {
+            {
+                let state = app.state::<RecordingState>();
+                let recording = state.lock();
+                if recording.phase == Phase::Recording && recording.stop.as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &stop)) {
+                    let elapsed = recording.timeline.lock().elapsed(std::time::Instant::now());
+                    recording.timeline.update_video_health(elapsed.as_millis() as u64);
+                }
+            }
             let owner = stop.clone();
+            let position_reported = position_reported.clone();
+            let operation_id = operation_id.clone();
             let visible = shortcuts::on_main_thread(&app, move |app| {
                 if app
                     .state::<RecordingState>()
@@ -220,7 +288,11 @@ pub(super) fn watch(
                             .reveal_requested
                             .swap(false, Ordering::AcqRel);
                         if let Err(error) = show(app, &toolbar, center, reveal, include_toolbar) {
-                            log::warn!("Could not position the recording toolbar: {error}");
+                            if !position_reported.swap(true, Ordering::AcqRel) {
+                                super::trace::worker(operation_id, || super::diagnostics::warn("TK-REC-005", "toolbar-position", error));
+                            }
+                        } else {
+                            position_reported.store(false, Ordering::Release);
                         }
                     }
                 }
@@ -229,69 +301,42 @@ pub(super) fn watch(
             .await;
             match visible {
                 Err(error) => {
-                    log::warn!("Could not show the recording toolbar: {error}");
+                    super::diagnostics::warn("TK-REC-005", "toolbar-show", error);
                     break;
                 }
                 Ok((_, true)) => break,
-                Ok((true, false))
-                    if app.get_webview_window(LABEL).is_none()
-                        && (!created
-                            || app
-                                .state::<ToolbarState>()
-                                .reveal_requested
-                                .load(Ordering::Acquire)) =>
-                {
-                    app.state::<ToolbarState>()
-                        .ready
-                        .store(false, Ordering::Release);
-                    let directory = match app.path().app_config_dir() {
-                        Ok(path) => path.join("recording-toolbar-webview"),
-                        Err(error) => {
-                            log::warn!("Could not resolve the recording toolbar profile: {error}");
-                            break;
-                        }
-                    };
-                    let window = shortcuts::on_main_thread(&app, move |app| {
-                        let window = WebviewWindowBuilder::new(
-                            app,
-                            LABEL,
-                            WebviewUrl::App("recording-toolbar.html".into()),
-                        )
-                        .title("ToolKnit Recording Toolbar")
-                        .data_directory(directory)
-                        .inner_size(WIDTH, HEIGHT)
-                        .always_on_top(true)
-                        .decorations(false)
-                        .transparent(true)
-                        .resizable(false)
-                        .skip_taskbar(true)
-                        .shadow(false)
-                        .visible(false)
-                        .focused(false)
-                        .build()
-                        .map_err(|error| error.to_string())?;
-                        if let Err(error) =
-                            hwnd(&window).and_then(crate::platform::window_chrome::configure)
-                        {
-                            let _ = window.destroy();
-                            return Err(error);
-                        }
-                        Ok(())
-                    })
-                    .await;
-                    if let Err(error) = window {
-                        log::warn!("Could not create the recording toolbar: {error}");
-                        app.state::<ToolbarState>()
-                            .reveal_requested
-                            .store(false, Ordering::Release);
+                Ok((true, false)) if app.get_webview_window(LABEL).is_none() => {
+                    let now = std::time::Instant::now();
+                    if app.state::<ToolbarState>().reveal_requested.swap(false, Ordering::AcqRel) {
+                        create_failures = 0;
+                        next_attempt = now;
                     }
-                    created = true;
+                    if create_failures < MAX_CREATE_ATTEMPTS && now >= next_attempt {
+                        let owner = stop.clone();
+                        match shortcuts::on_main_thread(&app, move |app| create_toolbar(app, &owner)).await {
+                            Ok(true) => {
+                                let stage = if create_failures == 0 { "toolbar-create" } else { "toolbar-create-retry" };
+                                super::trace::stage("recording", stage, "ok");
+                                create_failures = 0;
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                create_failures += 1;
+                                next_attempt = std::time::Instant::now() + Duration::from_millis(400 * u64::from(create_failures));
+                                if create_failures < MAX_CREATE_ATTEMPTS {
+                                    super::diagnostics::warn_nonblocking("TK-REC-005", "toolbar-create", "toolbarCreateRetry", error);
+                                } else {
+                                    super::diagnostics::warn_code("TK-REC-005", "toolbar-create", "toolbarCreateFailed", error);
+                                }
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-    });
+    }));
 }
 
 #[derive(Deserialize)]
@@ -318,6 +363,7 @@ pub(crate) struct ToolbarStatus {
     elapsed_ms: u64,
     lang: &'static str,
     low_space: bool,
+    video_stalled: bool,
     marker_count: usize,
     last_marker_ms: Option<u64>,
     annotation: super::Annotation,
@@ -399,6 +445,7 @@ pub(crate) fn screen_recording_toolbar(
         elapsed_ms: status.elapsed_ms,
         lang,
         low_space: recording.low_space(),
+        video_stalled: status.video_stalled,
         marker_count: status.marker_count,
         last_marker_ms: status.markers.last().copied(),
         annotation: status.annotation,
@@ -448,10 +495,14 @@ mod tests {
                     recording.phase = Phase::Recording;
                     recording.controls = Some(Arc::new(std::sync::Mutex::new(Default::default())));
                 }
-                watch(&app, stop.clone(), None, true);
+                app.state::<ToolbarState>().fail_next_creation.store(true, Ordering::Release);
+                watch(&app, stop.clone(), None, true, super::super::trace::operation(None));
                 tauri::async_runtime::spawn(async move {
                     let result = async {
                         let target = wait_for_visibility(&app, true).await?;
+                        if app.state::<ToolbarState>().fail_next_creation.load(Ordering::Acquire) {
+                            return Err("The injected toolbar creation failure was not exercised".into());
+                        }
                         let handle = hwnd(&target)?;
                         let mut client = RECT::default();
                         unsafe { GetClientRect(handle, &mut client) }

@@ -2,13 +2,13 @@
 
 <img src="assets/readme/v3.1/01-hero.webp" alt="ToolKnit Desktop：小男孩和头顶的蜘蛛，把桌面上的事变简单" width="100%" />
 
-# ToolKnit Desktop 3.4
+# ToolKnit Desktop 3.5
 
-> 当前桌面正式版为 3.4.0，提供 Windows x64 轻量安装包。CLI / MCP 通过 npm 独立分发。作者自有代码采用 MIT 许可。[下载与版本说明](docs/desktop-update.md)
+> V3.5 开发中，尚未发布。当前桌面正式版为 3.4.0，提供 Windows x64 轻量安装包。CLI / MCP 通过 npm 独立分发。作者自有代码采用 MIT 许可。[下载与版本说明](docs/desktop-update.md)
 
 **把零散的桌面小事，收进一个工具箱。**
 
-92 项桌面工具 · 12 个分类 · 78 项 CLI / MCP 能力 · 本地优先
+93 项桌面工具 · 12 个分类 · 78 项 CLI / MCP 能力 · 本地优先
 
 [MIT 开源许可与来源致谢](#源码许可)
 
@@ -351,7 +351,7 @@ toolknit --help
 | [安装 CLI](https://www.npmjs.com/package/@toolknit/cli) | 脚本、批处理与 MCP Agent 工作流 |
 
 Windows 10 **1803 / build 17134 及以上**或 Windows 11，需要 Microsoft Edge WebView2 Runtime。
-安装包内置引导程序。缺少 WebView2 时需联网补装；要求重启时，重启后再使用。
+从 V3.5 开始，安装 ToolKnit 全程可离线。若启动时提示缺少 WebView2，请按双语指南手动安装，可在联网电脑下载后复制到离线电脑运行。 [WebView2 安装指南](toolknit-desktop/src-tauri/windows/WebView2-Setup-Guide.txt)
 Windows 7 / 8 / 8.1 不受支持。
 安装包以下载页实际提供的版本为准，签名状态见[代码签名政策](CODE_SIGNING_POLICY.md)。
 

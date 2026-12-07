@@ -94,6 +94,7 @@ export default `<div id="screenRecordingOverlay" class="pdf-merge-overlay pdf-me
           <time class="screen-recording-clock" data-rec-clock></time>
           <div class="screen-recording-actions">
             <button type="button" class="screen-recording-primary" data-rec-start ${text('start')}></button>
+            <button type="button" data-rec-preflight data-i18n="captureDiagnostics.preflight"></button>
             <button type="button" data-rec-pause-toggle hidden></button>
             <button type="button" class="screen-recording-primary" data-rec-stop ${text('stop')}></button>
             <button type="button" data-rec-play ${text('play')} hidden></button>
@@ -112,6 +113,15 @@ export default `<div id="screenRecordingOverlay" class="pdf-merge-overlay pdf-me
           </section>
           <p class="screen-recording-meta" data-rec-tray-hint ${text('trayHint')} hidden></p>
           <p class="screen-recording-message" data-rec-message role="alert" hidden></p>
+          <p class="screen-recording-meta" data-rec-health role="status" hidden></p>
+          <ul class="capture-checks" data-rec-checks aria-live="polite" hidden></ul>
+          <div class="screen-recording-actions">
+            <button type="button" data-rec-diagnosis data-i18n="captureDiagnostics.open" hidden></button>
+            <button type="button" data-rec-fix-microphone ${text('chooseMicrophone')} hidden></button>
+            <button type="button" data-rec-disable-microphone ${text('retryWithoutMicrophone')} hidden></button>
+            <button type="button" data-rec-fix-output ${text('chooseAnotherOutput')} hidden></button>
+            <button type="button" data-rec-retry-save ${text('saveRecordingAs')} hidden></button>
+          </div>
           <p class="screen-recording-path" data-rec-saved-path hidden></p>
           <p class="screen-recording-meta" data-rec-volume-count role="status" hidden></p>
           <section class="screen-recording-markers" aria-labelledby="screenRecordingMarkersTitle">
@@ -173,9 +183,14 @@ export default `<div id="screenRecordingOverlay" class="pdf-merge-overlay pdf-me
     </section>
     <section class="screen-recording-history" data-rec-recoveries aria-labelledby="screenRecordingRecoveryTitle" hidden>
       <header class="screen-recording-history-header">
-        <h2 id="screenRecordingRecoveryTitle" ${text('recoveries')}></h2>
+        <h2 id="screenRecordingRecoveryTitle" data-rec-recovery-title tabindex="-1" ${text('recoveries')}></h2>
+        <button type="button" data-rec-retry-recovery-read ${text('retryRecoveryRead')} hidden></button>
       </header>
+      <p class="screen-recording-meta" data-rec-recovery-action-error role="status" hidden></p>
+      <p class="screen-recording-meta" data-rec-recoveries-error role="status" hidden></p>
       <ul data-rec-recovery-list></ul>
+      <p class="screen-recording-meta" data-rec-interruptions-error role="status" hidden></p>
+      <ul data-rec-interruption-list></ul>
     </section>
     <section class="screen-recording-history" aria-labelledby="screenRecordingHistoryTitle" data-rec-history hidden>
       <header class="screen-recording-history-header">

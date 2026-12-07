@@ -833,7 +833,7 @@ mod tests {
     use super::*;
     #[test]
     fn unchanged_background_reconciliation_preserves_generation_and_ready_state() {
-        let base=std::env::temp_dir().join(format!("toolknit-stable-reconcile-{}",std::process::id()));
+        let base=crate::test_temp_dir().join(format!("toolknit-stable-reconcile-{}",std::process::id()));
         std::fs::create_dir(&base).unwrap();let source=base.join("source");std::fs::create_dir(&source).unwrap();
         std::fs::write(source.join("合同.txt"),b"unchanged").unwrap();
         let source=source.canonicalize().unwrap();let store=storage::Store::open(&base.join("cache/index.sqlite")).unwrap();
@@ -925,7 +925,7 @@ mod tests {
     }
     #[test]
     fn exact_file_deletion_and_directory_pruning_share_cache_contract() {
-        let base = std::env::temp_dir().join(format!("toolknit-search-remove-{}", std::process::id()));
+        let base = crate::test_temp_dir().join(format!("toolknit-search-remove-{}", std::process::id()));
         std::fs::create_dir(&base).unwrap();
         let source = base.join("source"); std::fs::create_dir(&source).unwrap();
         let store = storage::Store::open(&base.join("cache/index.sqlite")).unwrap();
@@ -964,7 +964,7 @@ mod tests {
     }
     #[test]
     fn scans_watches_and_resumes_without_changing_sources() {
-        let base = std::env::temp_dir().join(format!(
+        let base = crate::test_temp_dir().join(format!(
             "toolknit-fsearch-index-{}-{}",
             std::process::id(),
             SystemTime::now()
@@ -1076,7 +1076,7 @@ mod tests {
     #[test]
     fn policy_is_shared_by_scan_rename_events_and_cached_restart() {
         use super::super::scope_policy::{Policy, Spec, VERSION};
-        let base = std::env::temp_dir().join(format!("toolknit-policy-watch-{}", std::process::id()));
+        let base = crate::test_temp_dir().join(format!("toolknit-policy-watch-{}", std::process::id()));
         let source = base.join("source"); let ignored = source.join("node_modules");
         std::fs::create_dir_all(&ignored).unwrap(); std::fs::create_dir(source.join("dist")).unwrap();
         std::fs::write(source.join("合同.pdf"), b"document").unwrap();

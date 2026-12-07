@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../platform/feature-diagnostics.js';
 import { UPDATE_DOWNLOAD_PAGE } from '../update-service.js';
 import { createLifecycleScope } from './tool-lifecycle.js';
 
@@ -24,7 +25,7 @@ export function createUpdateRuntime({
       const version = await loadAppVersion();
       if (version && String(version).trim()) return String(version).trim();
     } catch (error) {
-      console.error('Failed to read app version:', error);
+      reportFeatureFailure('app-update', 'read-version', error);
     }
     return fallbackVersion;
   };
@@ -65,7 +66,7 @@ export function createUpdateRuntime({
       } else setState('up-to-date', localVersion);
       return result;
     } catch (error) {
-      if (showUpdate) console.error('Version update check failed:', error);
+      if (showUpdate) reportFeatureFailure('app-update', 'check-version', error);
       setState('error');
       return null;
     } finally {

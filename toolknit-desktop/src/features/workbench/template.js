@@ -9,8 +9,8 @@ ${toolTopbarMarkup({ tag: 'ToolKnit · <span data-wb-copy="workspace"></span>', 
 <button type="button" data-wb-tab="content-search">${word('search')}</button><button type="button" data-wb-tab="document-compare">${word('compare')}</button><button type="button" data-wb-tab="subtitle-workbench">${word('subtitles')}</button><button type="button" data-wb-tab="folder-automation">${word('folders')}</button></nav>
 <section data-wb-panel="content-search">
 ${heading('search', 'searchHint', button('index-folder','addFolder') + button('index-files','addFiles'))}
-<div class="wb-toolbar"><label class="wb-query"><span class="sr-only" data-wb-copy="search"></span><input data-content-query data-wb-placeholder="searchPlaceholder" maxlength="200"></label>${button('search','searchAction')}${button('cancel-index','cancel','hidden')}${button('clear-index','clearIndex')}</div>
-<p class="productivity-inline" data-index-status role="status" aria-live="polite"></p><progress data-index-progress max="100" hidden></progress>
+<div class="wb-toolbar"><label class="wb-query"><span class="sr-only" data-wb-copy="search"></span><input data-content-query data-wb-placeholder="searchPlaceholder" maxlength="200"></label>${button('search','searchAction')}${button('cancel-index','cancel','hidden')}${button('resume-index-migration','resumeSearchOptimization','hidden')}${button('clear-index','clearIndex')}</div>
+<p class="productivity-inline" data-index-status role="status" aria-live="polite"></p><progress data-index-progress data-wb-aria-label="indexProgress" max="100" hidden></progress>
 <p class="productivity-muted" data-wb-copy="searchLimits"></p><p class="productivity-muted" data-wb-copy="searchLocal"></p>
 <div class="wb-results" data-content-results></div><details data-index-errors hidden><summary>读取问题 / Read issues</summary><pre></pre></details>
 <input type="file" data-content-files multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.html,.htm" hidden><input type="file" data-content-folder webkitdirectory multiple hidden>

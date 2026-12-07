@@ -336,7 +336,17 @@ export async function createController(services, data) {
           showText(tr('translationResult'),formatOcrText({...ocr,lines:complete.map(line=>({...line,words:undefined}))}),description);
         }else notify(tr('translated'));
       }
-    }catch(e){if(current()){notify(tr(errorKey(e)));}}
+    } catch (error) {
+      if (current()) {
+        const code = String(error?.message ?? error);
+        if (services.captureError && (['save', 'copy', 'confirm', 'pin'].includes(action) ||
+            (code.startsWith('ocr:') && !['ocr:busy', 'ocr:cancelled'].includes(code)))) {
+          services.captureError(error);
+        } else {
+          notify(tr(errorKey(error)));
+        }
+      }
+    }
     finally{if(!disposed&&owner===taskRevision){busy=false;abort=null;activeAiProvider=null;draw();}}
   }
   scope.event(canvas,'pointerdown',down);scope.event(canvas,'pointermove',move);scope.event(canvas,'pointerup',up);scope.event(canvas,'pointercancel',rollbackDrag);
@@ -405,7 +415,7 @@ export async function createController(services, data) {
     if(e.target===originalButton&&(e.key===' '||e.key==='Enter')){e.preventDefault();startOriginal();return;}
     if(e.target===toolbarGrip&&(e.key===' '||e.key==='Enter'))return;
     if(q('Dialog').classList.contains('visible')||e.target.closest('input, textarea, select, .tool-custom-select, .tool-custom-select-menu, [contenteditable="true"]'))return;
-    if(e.key==='Escape'){e.preventDefault();void run('cancel');return;}
+    if(e.key==='Escape'&&!document.querySelector('.capture-report[open]')){e.preventDefault();void run('cancel');return;}
     if(state.original){e.preventDefault();return;}
     if(busy||toolbarDrag)return;
     const matches=id=>matchesShortcut(e,id,data.context?.shortcuts);
@@ -429,7 +439,14 @@ export async function createController(services, data) {
       if(disposed||owner!==languageRevision||!['zh-Hans','en'].includes(status.targetLanguage))return;
       q('Language').value=status.targetLanguage;languageSelect?.refresh();
     }).catch(()=>{});},
-    copyText:async text=>{try{await runtime.call('copy-text',{session:data.session,text});notify(tr('copied'));}catch{notify(tr('failed'));}},
+    async copyText(text) {
+      try {
+        await runtime.call('copy-text', { session: data.session, text });
+        if (!disposed) notify(tr('copied'));
+      } catch (error) {
+        if (!disposed) (services.captureError ?? (value => notify(tr(errorKey(value)))))(error);
+      }
+    },
     contextChanged(next){if(busy&&activeAiProvider&&JSON.stringify(next.provider||{})!==JSON.stringify(activeAiProvider)){abort?.abort();taskRevision++;busy=false;abort=null;activeAiProvider=null;notify(tr('providerChanged'));}data.context=next;lastActions=null;draw();},
     dispose(){if(disposed)return;disposed=true;taskRevision++;abort?.abort();drag=null;pendingHover=null;releasePointers();ocrCache=activeAiProvider=null;cancelAnimationFrame(frame);scope.dispose();history.clear();state.items=[];sampler.width=sampler.height=scratch.pixels.width=scratch.pixels.height=scratch.mask.width=scratch.mask.height=1;canvas.width=canvas.height=1;source.removeAttribute('src');q('Toolbar').hidden=true;q('Magnifier').hidden=true;q('Dimensions').hidden=true;q('Busy').hidden=true;}
   };

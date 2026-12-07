@@ -18,6 +18,19 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
   let targetPlan = null;
   let targetNotice = null;
 
+  function isCurrent(current) {
+    return current === recording && !scope.disposed;
+  }
+
+  async function chooseExportPath(current, name, extension) {
+    const dialog = await loadTauriDialog();
+    if (!isCurrent(current)) return null;
+    const defaultPath = await call('defaultVideoPath', { name });
+    if (!isCurrent(current)) return null;
+    const path = await dialog.save({ defaultPath, filters: videoSaveFilters(extension) });
+    return isCurrent(current) ? path : null;
+  }
+
   function formatMb(bytes) {
     return (bytes / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 2 });
   }
@@ -40,7 +53,7 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
   }
 
   async function targetSize(exportVideo) {
-    if (busy || !recording || !targetInput.value || !targetInput.validity.valid) return;
+    if (scope.disposed || busy || !recording || !targetInput.value || !targetInput.validity.valid) return;
     const targetMb = Number(targetInput.value);
     if (exportVideo && targetPlan?.targetMb !== targetMb) return;
     const current = recording;
@@ -48,37 +61,36 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
     targetNotice = null;
     render();
     try {
-      if (ensureFfmpegAvailable && !await ensureFfmpegAvailable()) {
-        if (showDependencyGate) showDependencyGate({ openFn: () => targetSize(exportVideo), needsFfmpeg: true });
-        else if (current === recording) targetNotice = { key: 'needsFfmpeg' };
+      const available = !ensureFfmpegAvailable || await ensureFfmpegAvailable();
+      if (!isCurrent(current)) return;
+      if (!available) {
+        if (showDependencyGate) showDependencyGate({ openFn: () => isCurrent(current) && targetSize(exportVideo), needsFfmpeg: true });
+        else targetNotice = { key: 'needsFfmpeg' };
         return;
       }
-      if (current !== recording) return;
       const fields = { id: current.id, inputPath: current.path, targetMb };
       if (!exportVideo) {
         targetNotice = { key: 'targetEstimating' };
         renderTarget();
         const plan = await call('estimateTargetSize', fields);
-        if (current === recording) {
+        if (isCurrent(current)) {
           targetPlan = { ...plan, targetMb };
           targetNotice = null;
         }
         return;
       }
-      const dialog = await loadTauriDialog();
       const name = videoStem(current.path) + '-' + targetMb + 'MB.mp4';
-      const defaultPath = await call('defaultVideoPath', { name });
-      const path = await dialog.save({ defaultPath, filters: videoSaveFilters('mp4') });
-      if (!path || current !== recording) return;
+      const path = await chooseExportPath(current, name, 'mp4');
+      if (!path || !isCurrent(current)) return;
       targetNotice = { key: 'targetExporting' };
       renderTarget();
       const exported = await call('exportTargetSize', { ...fields, path });
-      if (current === recording) {
+      if (isCurrent(current)) {
         targetNotice = { key: exported.warning || 'targetExported', bytes: exported.bytes };
       }
       void onSaved();
     } catch (error) {
-      if (current === recording) {
+      if (isCurrent(current)) {
         if (!exportVideo) targetPlan = null;
         targetNotice = { key: typeof error === 'string' ? error : 'sizeExportFailed' };
       }
@@ -98,6 +110,7 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
   }
 
   function render() {
+    if (scope.disposed) return;
     renderTarget();
     const ready = recording && Number.isFinite(media.duration) && media.duration > 0;
     start.disabled = end.disabled = !ready || busy;
@@ -179,12 +192,14 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
   }
 
   async function open(id, trigger) {
+    if (scope.disposed) return;
     const token = ++revision;
     returnFocus = trigger;
     recording = null;
     targetPlan = targetNotice = null;
     previewUnavailable = false;
     cuts = [];
+    start.value = end.value = start.max = end.max = '0';
     renderCuts();
     media.pause();
     media.removeAttribute('src');
@@ -198,7 +213,7 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
     try {
       const details = await call(id == null ? 'previewSaved' : 'previewHistory', id == null ? {} : { id });
       const { convertFileSrc } = await tauriCorePromise;
-      if (token !== revision) return;
+      if (token !== revision || scope.disposed) return;
       recording = {
         ...details,
         id: details.id ?? id,
@@ -209,12 +224,12 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
       render();
       renderMarkers();
     } catch {
-      if (token === revision) announce('previewFailed');
+      if (token === revision && !scope.disposed) announce('previewFailed');
     }
   }
 
   async function saveChapters(exportVideo) {
-    if (busy || !recording?.markers?.length || (!exportVideo && recording.id == null)) return;
+    if (scope.disposed || busy || !recording?.markers?.length || (!exportVideo && recording.id == null)) return;
     const current = recording;
     const chapters = current.markers.map((positionMs, index) => ({
       positionMs,
@@ -226,26 +241,26 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
     try {
       if (!exportVideo) {
         await call('saveChapterTitles', { id: current.id, chapters });
-        if (current === recording) announce('chapterTitlesSaved');
+        if (isCurrent(current)) announce('chapterTitlesSaved');
         return;
       }
-      if (ensureFfmpegAvailable && !await ensureFfmpegAvailable()) {
-        if (showDependencyGate) showDependencyGate({ openFn: () => saveChapters(true), needsFfmpeg: true });
+      const available = !ensureFfmpegAvailable || await ensureFfmpegAvailable();
+      if (!isCurrent(current)) return;
+      if (!available) {
+        if (showDependencyGate) showDependencyGate({ openFn: () => isCurrent(current) && saveChapters(true), needsFfmpeg: true });
         else announce('needsFfmpeg');
         return;
       }
-      const dialog = await loadTauriDialog();
       const extension = videoExtension(current.path) || 'mp4';
       const name = videoStem(current.path) + '-chapters.' + extension;
-      const defaultPath = await call('defaultVideoPath', { name });
-      const path = await dialog.save({ defaultPath, filters: videoSaveFilters(extension) });
-      if (!path || current !== recording) return;
+      const path = await chooseExportPath(current, name, extension);
+      if (!path || !isCurrent(current)) return;
       announce('saving');
       await call('exportChapters', { id: current.id, inputPath: current.path, path, chapters, openingTitle: tr('chapterOpening') });
-      if (current === recording) announce('chapterExported');
+      if (isCurrent(current)) announce('chapterExported');
       void onSaved();
     } catch (error) {
-      if (current === recording) {
+      if (isCurrent(current)) {
         const known = ['fileExists', 'invalidChapters', 'needsFfmpeg', 'historyUnavailable'];
         announce(known.includes(error) ? error : 'chapterExportFailed');
       }
@@ -256,7 +271,7 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
   }
 
   async function exportTrim() {
-    if (!recording || busy || find('trim').disabled) return;
+    if (scope.disposed || !recording || busy || find('trim').disabled) return;
     const current = recording;
     const [from, to] = selection();
     const removed = cuts.filter(([left, right]) => right > from && left < to)
@@ -264,21 +279,22 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
     busy = true;
     render();
     try {
-      if (ensureFfmpegAvailable && !await ensureFfmpegAvailable()) {
-        showDependencyGate?.({ openFn: exportTrim, needsFfmpeg: true });
+      const available = !ensureFfmpegAvailable || await ensureFfmpegAvailable();
+      if (!isCurrent(current)) return;
+      if (!available) {
+        if (showDependencyGate) showDependencyGate({ openFn: () => isCurrent(current) && exportTrim(), needsFfmpeg: true });
+        else announce('needsFfmpeg');
         return;
       }
-      const dialog = await loadTauriDialog();
       const name = videoStem(current.path) + '-trim.mp4';
-      const defaultPath = await call('defaultVideoPath', { name });
-      const path = await dialog.save({ defaultPath, filters: videoSaveFilters('mp4') });
-      if (!path || current !== recording) return;
+      const path = await chooseExportPath(current, name, 'mp4');
+      if (!path || !isCurrent(current)) return;
       announce('saving');
-      await call('trim', { id: current.id, path, startMs: from, endMs: to, cuts: removed });
-      if (current === recording) announce('trimSaved');
+      await call('trim', { id: current.id, inputPath: current.path, path, startMs: from, endMs: to, cuts: removed });
+      if (isCurrent(current)) announce('trimSaved');
       void onSaved();
     } catch (error) {
-      if (current === recording) announce(['fileExists', 'invalidTrim', 'needsFfmpeg'].includes(error) ? error : 'trimFailed');
+      if (isCurrent(current)) announce(['fileExists', 'invalidTrim', 'needsFfmpeg'].includes(error) ? error : 'trimFailed');
     } finally {
       busy = false;
       render();
@@ -299,11 +315,12 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
     render();
   });
   scope.event(find('open-player'), 'click', async () => {
-    if (!recording) return;
+    const current = recording;
+    if (!current) return;
     try {
-      const id = recording.id;
+      const id = current.id;
       await call(id == null ? 'play' : 'playHistory', id == null ? {} : { id });
-    } catch { announce('playFailed'); }
+    } catch { if (isCurrent(current)) announce('playFailed'); }
   });
   for (const input of [start, end]) {
     scope.event(input, 'input', () => {
@@ -345,8 +362,9 @@ export function createRecordingReview({ find, call, scope, tr, clock, openLazyTo
       if (!workbench?.raw?.openRecording) throw new Error('subtitleOpenFailed');
       await workbench.raw.openRecording(current.path, current.id);
     } catch {
-      announce('subtitleOpenFailed');
+      if (isCurrent(current)) announce('subtitleOpenFailed');
     }
   });
+  scope.use(close);
   return { open, close, render() { render(); renderMarkers(); renderCuts(); } };
 }

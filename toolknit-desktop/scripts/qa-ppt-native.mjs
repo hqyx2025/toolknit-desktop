@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { testTempDir } from './lib/test-workspace.mjs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { PDFDocument } from 'pdf-lib';
@@ -125,8 +125,8 @@ class CdpClient {
 }
 
 async function main() {
-  const root = await mkdtemp(path.join(tmpdir(), 'toolknit-ppt-native-qa-'));
-  assert.ok(inside(tmpdir(), root));
+  const root = await mkdtemp(path.join(testTempDir(), 'toolknit-ppt-native-qa-'));
+  assert.ok(inside(testTempDir(), root));
   const inputPath = path.join(root, 'native-regression.pptx');
   const invalidPath = path.join(root, 'invalid.pptx');
   const outputRoot = path.join(root, 'outputs');

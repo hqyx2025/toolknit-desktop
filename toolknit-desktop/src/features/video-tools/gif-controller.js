@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { onLangChange } from '../../i18n.js';
 import { loadTauriDialog, tauriCorePromise, tauriEventPromise } from '../../platform/tauri-runtime.js';
@@ -73,7 +74,7 @@ export function createVideoGifController({
   const successSize = byId('videoGifSuccessSize');
   const successPath = byId('videoGifSuccessPath');
   const plasmaBackground = byId('videoGifPlasmaBg');
-  const lifecycle = createLifecycleScope({ onError: error => console.error('[Video GIF] cleanup:', error) });
+  const lifecycle = createLifecycleScope({ onError: error => reportFeatureFailure('video-gif', 'dispose', error) });
   let session = null;
   let plasma = null;
   let nativeDropUnlisten = null;
@@ -272,7 +273,7 @@ export function createVideoGifController({
       const { open } = await loadTauriDialog();
       const selected = await open({ multiple: false, filters: [{ name: 'Video', extensions: VIDEO_EXTENSIONS }] });
       if (typeof selected === 'string') await loadFile(selected);
-    } catch (error) { console.error('[Video GIF] file picker failed:', error); }
+    } catch (error) { reportFeatureFailure('video-gif', 'file-open', error); }
   }
 
   function setPoint(point, value) {
@@ -414,7 +415,7 @@ export function createVideoGifController({
     onVisibility: visible => setDropVisible(overlay, dropZone, visible),
     onDrop: path => { void loadFile(path); },
     onUnsupported: () => notify('请拖入支持的视频文件。')
-  }).then(unlisten => { if (!disposed) nativeDropUnlisten = unlisten; else unlisten?.(); }).catch(error => console.warn('[Video GIF] native drop unavailable:', error));
+  }).then(unlisten => { if (!disposed) nativeDropUnlisten = unlisten; else unlisten?.(); }).catch(error => reportFeatureFailure('video-gif', 'drag-register', error));
 
   return {
     open,

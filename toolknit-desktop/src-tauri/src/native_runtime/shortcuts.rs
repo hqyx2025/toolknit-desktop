@@ -160,8 +160,8 @@ pub(super) fn set_scope(
     action.register(app, global)?;
     scopes.insert(action, global);
     if let Err(error) = store_scopes(&path, &scopes) {
-        if let Err(rollback) = action.register(app, previous) {
-            log::warn!("Could not restore shortcut registration: {rollback}");
+        if action.register(app, previous).is_err() {
+            log::warn!("error_id=TK-SYS-005 stage=shortcut-rollback reason=registration-failed");
         }
         return Err(error);
     }

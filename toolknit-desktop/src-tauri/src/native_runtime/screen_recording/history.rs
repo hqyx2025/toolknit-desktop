@@ -16,6 +16,8 @@ pub(super) struct Entry {
     path: String,
     saved_at_ms: i64,
     duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -54,6 +56,10 @@ impl History {
                 PRIMARY KEY (recording_id, position_ms),
                 FOREIGN KEY (recording_id, position_ms)
                     REFERENCES recording_markers(recording_id, position_ms) ON DELETE CASCADE
+             );
+             CREATE TABLE IF NOT EXISTS recording_operations (
+                recording_id INTEGER PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+                operation_id TEXT NOT NULL
              );",
         )?;
         Ok(Self(db))
@@ -72,7 +78,7 @@ impl History {
         duration_ms: u64,
         markers: &[u64],
     ) -> rusqlite::Result<()> {
-        self.record_chapters(path, saved_at_ms, duration_ms, markers, &[])
+        self.record_chapters(path, saved_at_ms, duration_ms, markers, &[], None)
     }
 
     fn record_chapters(
@@ -82,6 +88,7 @@ impl History {
         duration_ms: u64,
         markers: &[u64],
         chapters: &[Chapter],
+        operation_id: Option<&str>,
     ) -> rusqlite::Result<()> {
         let transaction = self.0.transaction()?;
         transaction.execute(
@@ -90,6 +97,12 @@ impl History {
             params![path, saved_at_ms, duration_ms],
         )?;
         let id = transaction.last_insert_rowid();
+        if let Some(operation_id) = operation_id.filter(|id| super::trace::valid(id)) {
+            transaction.execute(
+                "INSERT INTO recording_operations (recording_id, operation_id) VALUES (?1, ?2)",
+                params![id, operation_id],
+            )?;
+        }
         {
             let mut insert = transaction.prepare(
                 "INSERT OR IGNORE INTO recording_markers (recording_id, position_ms) VALUES (?1, ?2)",
@@ -137,7 +150,9 @@ impl History {
 
     fn list(&self) -> rusqlite::Result<Vec<Entry>> {
         let mut query = self.0.prepare(
-            "SELECT id, path, saved_at_ms, duration_ms FROM recordings ORDER BY id DESC LIMIT ?1",
+            "SELECT r.id, r.path, r.saved_at_ms, r.duration_ms, o.operation_id
+             FROM recordings r LEFT JOIN recording_operations o ON o.recording_id = r.id
+             ORDER BY r.id DESC LIMIT ?1",
         )?;
         let rows = query.query_map([HISTORY_LIMIT], |row| {
             Ok(Entry {
@@ -145,6 +160,7 @@ impl History {
                 path: row.get(1)?,
                 saved_at_ms: row.get(2)?,
                 duration_ms: row.get(3)?,
+                operation_id: row.get::<_, Option<String>>(4)?.filter(|id| super::trace::valid(id)),
             })
         })?;
         rows.collect()
@@ -199,7 +215,7 @@ impl History {
 }
 
 fn report(error: impl std::fmt::Display) -> &'static str {
-    log::warn!("Screen recording history: {error}");
+    super::diagnostics::warn("TK-REC-007", "history-storage", error);
     "historyUnavailable"
 }
 
@@ -208,16 +224,14 @@ fn current_history() -> Result<History, &'static str> {
     History::open(&directory).map_err(report)
 }
 
-pub(super) fn record(path: &str, duration_ms: u64) -> Result<(), &'static str> {
-    record_marked(path, duration_ms, &[])
-}
-
-pub(super) fn record_marked(
+#[cfg(windows)]
+pub(super) fn record_capture(
     path: &str,
     duration_ms: u64,
     markers: &[u64],
 ) -> Result<(), &'static str> {
-    record_chapters(path, duration_ms, markers, &[])
+    let operation_id = super::trace::current();
+    store(path, duration_ms, markers, &[], operation_id.as_deref())
 }
 
 pub(super) fn record_chapters(
@@ -226,11 +240,21 @@ pub(super) fn record_chapters(
     markers: &[u64],
     chapters: &[Chapter],
 ) -> Result<(), &'static str> {
+    store(path, duration_ms, markers, chapters, None)
+}
+
+fn store(
+    path: &str,
+    duration_ms: u64,
+    markers: &[u64],
+    chapters: &[Chapter],
+    operation_id: Option<&str>,
+) -> Result<(), &'static str> {
     let saved_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as i64);
     current_history()?
-        .record_chapters(path, saved_at_ms, duration_ms, markers, chapters)
+        .record_chapters(path, saved_at_ms, duration_ms, markers, chapters, operation_id)
         .map_err(report)
 }
 
@@ -280,7 +304,7 @@ pub(super) fn delete(id: i64) -> Result<(String, bool), &'static str> {
 }
 
 fn report_delete(error: io::Error) -> &'static str {
-    log::warn!("Could not delete screen recording: {error}");
+    log::warn!("error_id=TK-REC-007 stage=history-delete io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
     "historyDeleteFailed"
 }
 
@@ -432,6 +456,11 @@ mod tests {
             }
             std::fs::write(&video, b"fixture").unwrap();
             history.record(path, 1000, 2000).unwrap();
+            history.0.execute_batch("DROP TABLE recording_operations").unwrap();
+        }
+        {
+            let mut history = History::open(&db_dir).unwrap();
+            assert!(history.list().unwrap()[0].operation_id.is_none());
             history
                 .record_chapters(
                     path,
@@ -442,6 +471,7 @@ mod tests {
                         position_ms: 1000,
                         title: "准备 = #;".into(),
                     }],
+                    Some("op-0123456789abcdef0123456789abcdef"),
                 )
                 .unwrap();
         }
@@ -451,6 +481,7 @@ mod tests {
             assert_eq!(entries.len(), HISTORY_LIMIT as usize);
             assert_eq!(entries[0].path, path);
             assert_eq!(entries[0].duration_ms, 2100);
+            assert_eq!(entries[0].operation_id.as_deref(), Some("op-0123456789abcdef0123456789abcdef"));
             let markers: Vec<u64> = history
                 .0
                 .prepare("SELECT position_ms FROM recording_markers WHERE recording_id = ?1")
@@ -474,6 +505,8 @@ mod tests {
             #[cfg(windows)]
             assert!(history.titles(entries[0].id).unwrap().is_empty());
             assert!(history.path(entries[0].id).unwrap().is_none());
+            let links: i64 = history.0.query_row("SELECT COUNT(*) FROM recording_operations", [], |row| row.get(0)).unwrap();
+            assert_eq!(links, 0);
             assert_eq!(std::fs::read(&video).unwrap(), b"fixture");
         }
         std::fs::remove_file(&video).unwrap();

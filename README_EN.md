@@ -2,13 +2,13 @@
 
 <img src="assets/readme/v3.1/01-hero.webp" alt="ToolKnit Desktop: a boy and his head-perched spider make everyday desktop work simpler" width="100%" />
 
-# ToolKnit Desktop 3.4
+# ToolKnit Desktop 3.5
 
-> The current stable desktop release is 3.4.0, available as a lightweight Windows x64 installer. The CLI and MCP are distributed separately through npm. Author-owned source uses the MIT License. [Download and release notes](docs/desktop-update.md)
+> V3.5 is in development and has not been released. The current stable desktop release is 3.4.0, available as a lightweight Windows x64 installer. The CLI and MCP are distributed separately through npm. Author-owned source uses the MIT License. [Download and release notes](docs/desktop-update.md)
 
 **One toolbox for the little tasks scattered across your desktop.**
 
-92 desktop tools · 12 categories · 78 CLI / MCP capabilities · Local first
+93 desktop tools · 12 categories · 78 CLI / MCP capabilities · Local first
 
 [MIT source license and attribution](#source-license)
 
@@ -346,7 +346,7 @@ The comics share the approved Chinese-language artwork in both READMEs. Their ac
 | [Install the CLI](https://www.npmjs.com/package/@toolknit/cli) | Scripts, batch processing and MCP Agents |
 
 Requires Windows 10 **1803 / build 17134 or later**, or Windows 11, and Microsoft Edge WebView2 Runtime.
-The installer includes a bootstrapper. A missing WebView2 runtime needs an online download. Restart before using the app when requested.
+Starting in V3.5, ToolKnit setup can run entirely offline. If ToolKnit reports a missing runtime at launch, follow the bilingual guide to install WebView2 manually. You can download it on a connected computer and copy it to your offline PC. [WebView2 setup guide](toolknit-desktop/src-tauri/windows/WebView2-Setup-Guide.txt)
 Windows 7 / 8 / 8.1 are unsupported.
 Available installer versions follow the download page. See the [code signing policy](CODE_SIGNING_POLICY.md) for signing status.
 

@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../platform/feature-diagnostics.js';
 import { createLifecycleScope } from './tool-lifecycle.js';
 import { themeEngine, THEME_PRESETS, normalizeColor, normalizeThemeConfig, readAppearancePreference, applyTheme, APPEARANCE_STORAGE_KEY } from './theme-palette.js';
 
@@ -81,7 +82,7 @@ export function createThemeRuntime({ root = globalThis.document, windowRef = glo
       if (changed) notify();
     };
     if (transition && pageTransition?.run && next.mode !== config.mode) {
-      void pageTransition.run(commit, { replaceable: false, mode: 'theme' }).catch(error => console.error('[Theme] transition failed:', error));
+      void pageTransition.run(commit, { replaceable: false, mode: 'theme' }).catch(error => reportFeatureFailure('theme-settings', 'transition', error));
     } else commit();
     return { ...config };
   }

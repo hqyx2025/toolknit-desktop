@@ -78,9 +78,10 @@ function renderAudio(button, status, enabled, labels) {
   button.style.setProperty('--audio-level', String(status?.muted || status?.disconnected ? 0 : status?.level ?? 0));
 }
 
-function render(status) {
+async function render(status) {
   if (status.lang !== getLang()) {
-    setLangWithoutFade(status.lang);
+    await setLangWithoutFade(status.lang);
+    if (scope.disposed) return;
     currentPhase = '';
     cameraVisible = undefined;
   }
@@ -134,21 +135,22 @@ function render(status) {
   const disconnected = status.microphone?.disconnected ? 'microphoneDisconnected'
     : status.systemSound?.disconnected ? 'systemDisconnected' : '';
   document.body.classList.toggle('has-audio-warning', Boolean(disconnected));
-  const statusKey = disconnected || (status.lowSpace ? 'lowSpaceShort' : justMarked ? 'markerAddedAt' : status.phase);
+  const warning = status.lowSpace ? 'lowSpaceShort' : status.videoStalled ? 'videoSamplesStalledShort' : disconnected;
+  const statusKey = warning || (justMarked ? 'markerAddedAt' : status.phase);
   const statusText = translate(statusKey).replace('{time}', formatClock(status.lastMarkerMs ?? 0));
   if (phase.textContent !== statusText) {
     phase.textContent = statusText;
     phase.title = statusText;
   }
-  document.body.classList.toggle('is-marked', justMarked && !status.lowSpace);
-  document.body.classList.toggle('is-low-space', status.lowSpace || Boolean(disconnected));
+  document.body.classList.toggle('is-marked', justMarked && !warning);
+  document.body.classList.toggle('is-low-space', Boolean(warning));
   clock.textContent = formatClock(status.elapsedMs);
 }
 
 function call(action, annotation = null) {
   pending += 1;
   queue = queue.then(async () => {
-    render(await rawInvoke('screen_recording_toolbar', { action, annotation }));
+    await render(await rawInvoke('screen_recording_toolbar', { action, annotation }));
   }).catch(() => {}).finally(() => { pending -= 1; });
 }
 

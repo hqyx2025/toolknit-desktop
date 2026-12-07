@@ -8,7 +8,7 @@ mod audio_conversion_tests {
             .expect("clock must be after epoch")
             .as_nanos();
         let directory =
-            std::env::temp_dir().join(format!("toolknit-audio-convert-{}-{}", label, suffix));
+            crate::test_temp_dir().join(format!("toolknit-audio-convert-{}-{}", label, suffix));
         std::fs::create_dir_all(&directory).expect("create test directory");
         directory
     }

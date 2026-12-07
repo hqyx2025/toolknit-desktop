@@ -125,7 +125,7 @@ mod tests {
     use super::*;
     #[test]
     fn successful_remote_rechecks_keep_versions_stable_and_failure_marks_stale_once() {
-        let base=std::env::temp_dir().join(format!("toolknit-remote-generation-{}",std::process::id()));
+        let base=crate::test_temp_dir().join(format!("toolknit-remote-generation-{}",std::process::id()));
         std::fs::create_dir(&base).unwrap();let store=storage::Store::open(&base.join("cache/index.sqlite")).unwrap();
         let remote=PathBuf::from(r"\\example.invalid\documents");let shared=Shared::default();
         write_catalog(&shared,|c|c.insert(Entry{id:1,path:remote.join("a.txt").into(),name:"a.txt".into(),parent:remote.to_string_lossy().as_ref().into(),extension:"txt".into(),size:Some(1),modified:None,verified:true}));
@@ -142,7 +142,7 @@ mod tests {
     }
     #[test]
     fn unfinished_remote_scan_keeps_local_refresh_and_failure_accounting_independent() {
-        let base = std::env::temp_dir().join(format!("toolknit-remote-pump-{}", std::process::id()));
+        let base = crate::test_temp_dir().join(format!("toolknit-remote-pump-{}", std::process::id()));
         std::fs::create_dir(&base).unwrap();
         let local = base.join("local"); std::fs::create_dir(&local).unwrap();
         let local = local.canonicalize().unwrap();

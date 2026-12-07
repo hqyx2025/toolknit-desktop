@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { writeUniqueBinaryFile } from '../../platform/binary-output.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { createPdfSplitExportJob } from './export-runtime.js';
@@ -100,7 +101,7 @@ export function createPdfSplitExporter({
 
   function report(error, owner, id) {
     if (!current(owner, id) || /cancelled/i.test(String(error?.message || error))) return;
-    console.error('[PDF Split] export error:', error);
+    reportFeatureFailure('pdf-split', 'export', error);
     showError(t('common.errorOccurred', { error: String(error?.message || error) }));
   }
 
@@ -161,7 +162,7 @@ export function createPdfSplitExporter({
       const { invoke } = await tauriCorePromise;
       await invoke('open_path', { path: lastSavedPath });
     } catch (error) {
-      console.error('[PDF Split] Open folder error:', error);
+      reportFeatureFailure('pdf-split', 'output-open', error);
     }
   });
 

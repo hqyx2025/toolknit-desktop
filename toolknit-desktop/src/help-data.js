@@ -35,7 +35,7 @@ export const HELP_CONTENT = {
   'image-to-pdf': {
     title: '图像转 PDF',
     html: `<div class="help-doc"><h2>图像转 PDF</h2><p>将多张图像合并为一个 PDF，也可生成带扫描质感的图像型 PDF。无需 AI、Office 或额外模型，图像在本地处理。</p>
-      <h3>添加与排序</h3><p>支持 JPG、PNG、BMP、WebP、GIF 和 TIFF。按文件名自然排序；继续添加只追加，不打乱已有顺序。拖动页面卡片的小柄或聚焦小柄后按上下方向键可排序，可删除或旋转当前页。GIF、动态 WebP 仅取第一帧，桌面端将多页 TIFF 展开为多页。无法读取的文件会单独列出，移除后再生成，避免漏页。</p>
+      <h3>添加与排序</h3><p>支持 JPG、PNG、BMP、WebP、GIF 和 TIFF。按文件名自然排序，继续添加会追加到列表末尾。导入后拖动缩略图或排序把手即可换位。将指针停在长列表的上下边缘可连续滚动，导出按列表顺序生成。也可聚焦把手后按上下方向键排序，或删除和旋转当前页。GIF、动态 WebP 仅取第一帧，桌面端将多页 TIFF 展开为多页。无法读取的文件会单独列出，移除后再生成，避免漏页。</p>
       <h3>页面与效果</h3><p>A4 可自动选择横纵向或指定方向，等比居中、不裁切，可选无边距、8 mm 或 15 mm。原图尺寸读取 PNG、JPEG、WebP、BMP、TIFF 的有效物理分辨率，缺少元数据时按 96 DPI。透明区域铺白色。高清、均衡、小文件三档可选，清晰度始终受原图限制。原彩和灰度外，扫描件增加轻微噪点、纸色和倾斜，仍保留整张图像。结果不包含 OCR 文字层。</p>
       <h3>保存与限制</h3><p>桌面结果保存在统一输出目录的 Image_PDF 子目录，重名另存；可打开 PDF 或在文件夹中选中结果。最多 100 页；单个输入 64 MiB、合计 256 MiB，单图最多 4000 万像素、最长边 32768 像素，输出不超过 100 MiB。处理可取消，已有图像保留；最终保存阶段不再撤回。浏览器不支持 TIFF，结果通过浏览器下载。</p></div>`
   },
@@ -79,8 +79,8 @@ export const HELP_CONTENT = {
     title: '功能概览',
     html: `<div class="help-doc">
       <h2>ToolKnit 功能概览</h2>
-      <p>ToolKnit 3.4 是一款<strong>本地优先</strong>的 Windows 多功能工具箱，提供 12 个分类、92 个桌面工具，并通过 CLI / MCP 向 IDE Agent 提供 78 项能力。基础文件处理在本机完成。AI 工具仅在用户主动调用后向所选服务发送必要内容。</p>
-      <p>V3.4 Windows x64 正式版新增统一主题布局、八套配色、自选主题色及独立壁纸开关，并优化设置页滚动和排列。CLI / MCP 通过 npm 独立分发。</p>
+      <p>ToolKnit 3.5 是一款<strong>本地优先</strong>的 Windows 多功能工具箱，提供 12 个分类、93 个桌面工具，并通过 CLI / MCP 向 IDE Agent 提供 78 项能力。基础文件处理在本机完成。AI 工具仅在用户主动调用后向所选服务发送必要内容。</p>
+      <p>V3.5 Windows x64 版本新增屏幕录制、快捷键管理和运行诊断，并改进图像转 PDF 的页面排序。CLI / MCP 通过 npm 独立分发。</p>
 
       <h3>工具分类一览</h3>
       <div class="help-tool-grid">
@@ -127,6 +127,7 @@ export const HELP_CONTENT = {
       </ul>
 
       <h3>安装步骤</h3>
+      <p>V3.5 安装程序全程可离线运行。</p>
       <ol class="help-steps">
         <li>下载 ToolKnit 安装包（<code>.exe</code> 安装程序）</li>
         <li>双击运行安装程序，选择安装路径</li>
@@ -135,6 +136,7 @@ export const HELP_CONTENT = {
       </ol>
 
       <h3>首次启动</h3>
+      <p>如果启动时提示缺少 Microsoft Edge WebView2 Runtime，请点击「打开本地指南」，或在 ToolKnit 安装目录找到 <code>WebView2-Setup-Guide.txt</code>。可在联网电脑下载适配目标 Windows 架构的 Evergreen 独立安装程序，复制到此电脑运行，然后重新打开 ToolKnit。</p>
       <p>首次启动不强制下载附加组件。进入相关功能时，程序会检查并提示按需安装：FFmpeg 下载约 14 MB，推荐的 Whisper Small 模型约 465 MB，LibreOffice 下载包约 207 MB。下载进度到 100% 后仍可能继续进行校验、解压或安装，请等待完成提示。</p>
 
       <div class="help-note">
@@ -220,6 +222,15 @@ export const HELP_CONTENT = {
     html: `<div class="help-doc">
       <h2>版本与更新</h2>
       <p>设置页会显示当前桌面端版本。当前发行方式不会在后台静默下载或强制安装更新。</p>
+      <h3>V3.5 计划更新（未发布）</h3>
+      <ul>
+        <li><strong>屏幕录制。</strong>录制显示器、窗口或自选区域，按需收录系统声音、麦克风和摄像头。支持暂停、录后预览、裁剪、导出、历史和异常中断恢复。</li>
+        <li><strong>图像转 PDF。</strong>导入后可直接拖动缩略图或排序把手换位。指针停在长列表上下边缘时会连续滚动，导出遵循列表顺序。</li>
+        <li><strong>设置与诊断。</strong>集中查看和管理快捷键。开发者选项提供会话内 F12 开关、运行诊断、按编号查询和报告复制。</li>
+        <li><strong>文件与媒体工作台。</strong>快捷启动器可将文件交给兼容工具。任务中心可恢复中断的四类批量转换。文档内容搜索增量维护索引，字幕工作台可按文本选段剪辑媒体，工具串联新增两条 PDF 预设。</li>
+        <li><strong>计息、加密与日常体验。</strong>计息支持小数期限、零利率、分页明细和完整 CSV 导出。加密工具补齐英文。优化启动、任务进度刷新、更新弹窗和辅助窗口。</li>
+        <li><strong>Windows 离线安装。</strong>安装程序可全程离线运行。启动时如提示缺少 WebView2，请打开本地 <code>WebView2-Setup-Guide.txt</code> 并按指南手动安装运行时。</li>
+      </ul>
       <h3>V3.4 正式版记录</h3>
       <ul>
         <li><strong>AI PPT 草稿与密钥。</strong>模型等待时限延长至 180 秒，12 页及以上使用精简大纲。AI 密钥输入和回显均使用掩码。</li>
@@ -1079,7 +1090,7 @@ toolknit ppt draft --outline-file outline.json --output-dir out --theme minimal-
       <p>把 ToolKnit CLI 连接到支持 MCP 的 IDE 后，你可以直接用自然语言让 Agent 处理项目里的本地文件。Agent 调用的是真正的 ToolKnit 工具，不需要打开桌面端，也不应把“我已经处理好了”当成没有调用工具时的替代答案。</p>
 
       <h3>当前可用范围</h3>
-      <div class="help-agent-scope"><p>V3.4 开发源码提供 <strong>78 项</strong> MCP 能力，沿用 V3.3 的 Word 转 PDF 等功能；源码版本为 3.4.0（未发布），当前正式 npm 版本为 3.3.0。CLI 独立运行，无需打开桌面端。</p><ul>
+      <div class="help-agent-scope"><p>V3.5 开发源码提供 <strong>78 项</strong> MCP 能力，沿用 V3.3 的 Word 转 PDF 等功能；源码版本为 3.5.0（未发布），当前正式 npm 版本为 3.3.0。CLI 独立运行，无需打开桌面端。</p><ul>
         <li><strong>PDF 与 Office</strong>：检查、合并、拆分、旋转、加解密、压缩、增强、导出图像、转 Word、文本/Markdown、裁剪、页码、扫描效果、空白 PDF，以及 XLSX 转 PDF。Word 默认离线，复杂区域可保留图像；Excel 渲染需要 LibreOffice。</li>
         <li><strong>PPT</strong>：转 PDF/图像、提取素材/文字、压缩、AI 大纲和可编辑草稿。</li>
         <li><strong>图像</strong>：转 PDF、格式转换、压缩、裁剪/旋转/翻转、颜色替换、图标包、取色、长图拼接与颜色空间换算。</li>
@@ -1259,7 +1270,7 @@ toolknit ppt draft --outline-file outline.json --output-dir out --theme minimal-
 
       <div class="help-faq-item">
         <div class="help-faq-q">Q：启动时提示缺少 WebView2 怎么办？</div>
-        <div class="help-faq-a">A：Windows 10/11 通常已经包含 WebView2。若精简系统或离线设备缺失，请联网安装 Microsoft Edge WebView2 Runtime 后再启动。</div>
+        <div class="help-faq-a">A：在启动提示中点击「打开本地指南」，也可到安装目录打开 <code>WebView2-Setup-Guide.txt</code>。在联网电脑下载适配此电脑 Windows 架构的 Microsoft Edge WebView2 Evergreen 独立安装程序，复制到此电脑运行，安装后再启动 ToolKnit。</div>
       </div>
     </div>`
   },
@@ -1417,7 +1428,7 @@ toolknit ppt draft --outline-file outline.json --output-dir out --theme minimal-
 
   'developer-tools': {
     title: '开发者工具',
-    html: `<div class="help-doc"><h2>3.4 开发者工具</h2><p>这里集中介绍现有的本地工具。它们默认在需要时加载，关闭页面后会释放 Worker、Canvas 和临时任务。</p><h3>Markdown 文档编辑器</h3><p>支持 GFM、任务列表、Mermaid、数学公式、目录跳转、草稿恢复，以及 Markdown 和离线 HTML 导出。导出本地图片时会自动整理 assets 目录。</p><h3>智能颜色替换</h3><p>使用吸管选择源色和目标色，可调节感知阈值、边缘柔化、亮度保持和八连通智能保护。预览使用降采样 Worker，导出由 Rust 按原始分辨率完成。</p><h3>Hash &amp; Crypto</h3><p>覆盖常用 Hash、HMAC、国密、AES 文件加密、RSA 和 SM2。旧算法仅用于兼容，敏感输入不会写入历史或本地存储。</p></div>`
+    html: `<div class="help-doc"><h2>3.5 开发者工具</h2><p>这里集中介绍现有的本地工具。它们默认在需要时加载，关闭页面后会释放 Worker、Canvas 和临时任务。</p><h3>Markdown 文档编辑器</h3><p>支持 GFM、任务列表、Mermaid、数学公式、目录跳转、草稿恢复，以及 Markdown 和离线 HTML 导出。导出本地图片时会自动整理 assets 目录。</p><h3>智能颜色替换</h3><p>使用吸管选择源色和目标色，可调节感知阈值、边缘柔化、亮度保持和八连通智能保护。预览使用降采样 Worker，导出由 Rust 按原始分辨率完成。</p><h3>Hash &amp; Crypto</h3><p>覆盖常用 Hash、HMAC、国密、AES 文件加密、RSA 和 SM2。旧算法仅用于兼容，敏感输入不会写入历史或本地存储。</p></div>`
   },
   'taskbar-appearance': {
     title: '任务栏外观',

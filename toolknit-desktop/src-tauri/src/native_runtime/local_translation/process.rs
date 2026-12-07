@@ -2,6 +2,16 @@ use super::*;
 use std::process::{Child, Command, Stdio};
 use tokio::time::sleep;
 
+fn start_io_error(stage: &'static str, error: std::io::Error) -> String {
+    log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-001 stage={stage} reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
+    "translation:start".into()
+}
+
+fn engine_error(stage: &'static str, cause: &'static str, code: &'static str) -> String {
+    log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-002 stage={stage} reason={cause}");
+    code.into()
+}
+
 pub(super) struct Engine { child: Child, client: reqwest::Client, endpoint: String, token: String, last_used: Instant,
     #[cfg(windows)] _job: std::os::windows::io::OwnedHandle,
 }
@@ -18,17 +28,26 @@ fn own_process(child: &mut Child) -> Result<std::os::windows::io::OwnedHandle, S
         AssignProcessToJobObject(handle,HANDLE(child.as_raw_handle() as isize))?;
         Ok(job)
     }};
-    attach().map_err(|_| {let _=child.kill();let _=child.wait();"translation:start".into()})
+    attach().map_err(|error| {
+        log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-001 stage=engine-job reason=windows-api hresult=0x{:08X}", error.code().0 as u32);
+        let _=child.kill();let _=child.wait();"translation:start".into()
+    })
 }
 impl Engine { pub(super) fn idle(&self)->bool { self.last_used.elapsed()>Duration::from_secs(120) } }
 impl Drop for Engine {
     fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}
 }
 async fn start(dir: &Path) -> Result<Engine,String> {
-    if hash_file(&dir.join(ENGINE_NAME)).await?!=ENGINE_HASH {return Err("translation:checksum".into());}
-    let socket=std::net::TcpListener::bind("127.0.0.1:0").map_err(|_|"translation:start")?;
-    let port=socket.local_addr().map_err(|_|"translation:start")?.port();drop(socket);
-    let mut bytes=[0u8;32];getrandom::getrandom(&mut bytes).map_err(|_|"translation:start")?;
+    if hash_file(&dir.join(ENGINE_NAME)).await?!=ENGINE_HASH {
+        log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-001 stage=engine-verify reason=checksum-mismatch");
+        return Err("translation:checksum".into());
+    }
+    let socket=std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| start_io_error("engine-port-bind", error))?;
+    let port=socket.local_addr().map_err(|error| start_io_error("engine-port-address", error))?.port();drop(socket);
+    let mut bytes=[0u8;32];getrandom::getrandom(&mut bytes).map_err(|_| {
+        log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-001 stage=engine-token reason=random-unavailable");
+        "translation:start"
+    })?;
     let token=hex::encode(bytes);
     let mut command=Command::new(dir.join(ENGINE_NAME));
     command.current_dir(dir).args(["--host","127.0.0.1","--port",&port.to_string(),"--offline","--no-ui","--no-check-update","--worker-idle-timeout","60","--workers-per-language","1","--cache-size","0"])
@@ -36,8 +55,11 @@ async fn start(dir: &Path) -> Result<Engine,String> {
         .env("MT_API_TOKEN",&token).env("MT_LOG_CONSOLE","false").env("MT_LOG_TO_FILE","false").env("MT_LOG_REQUESTS","false")
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
-    let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_millis(500)).timeout(Duration::from_secs(30)).build().map_err(|_|"translation:start")?;
-    let mut child=command.spawn().map_err(|_|"translation:start")?;
+    let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_millis(500)).timeout(Duration::from_secs(30)).build().map_err(|_| {
+        log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-001 stage=engine-client reason=client-build");
+        "translation:start"
+    })?;
+    let mut child=command.spawn().map_err(|error| start_io_error("engine-spawn", error))?;
     #[cfg(windows)] let job=own_process(&mut child)?;
     Ok(Engine{child,client,endpoint:format!("http://127.0.0.1:{port}/translate/batch"),token,last_used:Instant::now(),
         #[cfg(windows)] _job: job,
@@ -48,28 +70,40 @@ async fn batch(engine: &mut Engine,texts:&[String],from:&str,to:&str,cancel:&Ato
     let deadline=Instant::now()+Duration::from_secs(30);
     let mut response=loop {
         check_cancel(cancel)?;
-        if engine.child.try_wait().map_err(|_|"translation:start")?.is_some(){return Err("translation:start".into());}
+        if let Some(status) = engine.child.try_wait().map_err(|error| start_io_error("engine-wait", error))? {
+            log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-001 stage=engine-ready reason=process-exit exit_code={:?}", status.code());
+            return Err("translation:start".into());
+        }
         let sending=engine.client.post(&engine.endpoint).bearer_auth(&engine.token).header("Content-Type","application/json").body(request.to_string()).send();
         tokio::pin!(sending);
-        let result=loop {tokio::select!{result=&mut sending=>break result,_=sleep(Duration::from_millis(50))=>{check_cancel(cancel)?;if Instant::now()>deadline{return Err("translation:timeout".into());}}}};
+        let result=loop {tokio::select!{result=&mut sending=>break result,_=sleep(Duration::from_millis(50))=>{check_cancel(cancel)?;if Instant::now()>deadline{return Err(engine_error("engine-request", "deadline", "translation:timeout"));}}}};
         match result {
             Ok(response)=>break response,
             Err(e) if e.is_connect() && Instant::now()<deadline=>sleep(Duration::from_millis(100)).await,
-            Err(e)=>return Err(if e.is_timeout(){"translation:timeout"}else{"translation:start"}.into()),
+            Err(e)=> {
+                let cause = if e.is_timeout() { "timeout" } else if e.is_connect() { "connect" } else { "request" };
+                log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-001 stage=engine-ready reason={cause} timeout_ms=30000");
+                return Err(if e.is_timeout(){"translation:timeout"}else{"translation:start"}.into());
+            }
         }
     };
-    if !response.status().is_success(){return Err("translation:engine".into());}
+    if !response.status().is_success(){
+        log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-002 stage=engine-response reason=http-status http_status={}", response.status().as_u16());
+        return Err("translation:engine".into());
+    }
     let mut bytes=Vec::new();
     loop {
         check_cancel(cancel)?;
-        if Instant::now()>deadline{return Err("translation:timeout".into());}
-        let chunk=cancellable(response.chunk(),cancel).await?.map_err(|_|"translation:engine")?;
+        if Instant::now()>deadline{return Err(engine_error("engine-response-read", "deadline", "translation:timeout"));}
+        let chunk=cancellable(response.chunk(),cancel).await?.map_err(|error| {
+            engine_error("engine-response-read", if error.is_timeout() { "timeout" } else { "body-read" }, "translation:engine")
+        })?;
         let Some(chunk)=chunk else {break};
-        if bytes.len()+chunk.len()>256_000{return Err("translation:engine".into());}bytes.extend(chunk);
+        if bytes.len()+chunk.len()>256_000{return Err(engine_error("engine-response-size", "size-limit", "translation:engine"));}bytes.extend(chunk);
     }
     #[derive(Deserialize)] struct Response { results: Vec<String> }
-    let response:Response=serde_json::from_slice(&bytes).map_err(|_|"translation:engine")?;
-    if response.results.len()!=texts.len()||response.results.iter().any(|t|t.is_empty()||t.len()>16_000){return Err("translation:engine".into());}
+    let response:Response=serde_json::from_slice(&bytes).map_err(|_|engine_error("engine-response-parse", "invalid-json", "translation:engine"))?;
+    if response.results.len()!=texts.len()||response.results.iter().any(|t|t.is_empty()||t.len()>16_000){return Err(engine_error("engine-response-validate", "invalid-results", "translation:engine"));}
     engine.last_used=Instant::now();Ok(response.results)
 }
 pub(super) async fn smoke(dir:&Path,cancel:&AtomicBool) -> Result<(),String> {
@@ -110,7 +144,7 @@ pub(super) async fn translate(dir:&Path,state:&TranslationState,texts:&[String],
     async fn translation_existing_runtime_bidirectional_smoke() {
         let source = PathBuf::from(std::env::var_os("TOOLKNIT_TRANSLATION_QA_RUNTIME").expect("explicit runtime fixture"));
         assert!(complete(&source), "fixture must be the complete pinned runtime");
-        let directory = std::env::temp_dir().join(format!("toolknit-translation-offline-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let directory = crate::test_temp_dir().join(format!("toolknit-translation-offline-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         safe_dir(&directory).unwrap();
         struct Cleanup(PathBuf);
         impl Drop for Cleanup {
@@ -131,7 +165,7 @@ pub(super) async fn translate(dir:&Path,state:&TranslationState,texts:&[String],
     #[tokio::test] #[ignore = "Downloads and executes the pinned optional local translation engine"]
     async fn translation_real_install_and_bidirectional_smoke(){
         let state=TranslationState::default();
-        let root=std::env::temp_dir().join(format!("toolknit-translation-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root=crate::test_temp_dir().join(format!("toolknit-translation-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         if !complete(&installed(&root)) {
             let last=Mutex::new((String::new(),0));
             // Cover both bounded engine-source attempts before testing CDN models.

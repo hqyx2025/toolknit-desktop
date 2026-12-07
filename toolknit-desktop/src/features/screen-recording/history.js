@@ -1,6 +1,7 @@
 import { loadTauriDialog } from '../../platform/tauri-runtime.js';
+import { showCaptureReport, validCaptureOperation } from '../../platform/capture-diagnostics.js';
 
-export function createRecordingHistory({ element, call, t, getLang, clock, displayFilesystemPath, scope, onReview }) {
+export function createRecordingHistory({ element, call, t, getLang, clock, displayFilesystemPath, scope, onReview, getSession = () => scope }) {
   const list = element.querySelector('[data-history-list]');
   const message = element.querySelector('[data-history-message]');
   const refresh = element.querySelector('[data-history-refresh]');
@@ -12,6 +13,8 @@ export function createRecordingHistory({ element, call, t, getLang, clock, displ
   let busy = false;
   let writeFailed = false;
   let request = 0;
+  const isCurrent = session => Boolean(session) && session === getSession() && !session.disposed
+    && !scope.disposed && !element.closest('[inert]');
 
   function showMessage() {
     const key = error || (writeFailed ? 'historyWriteFailed' : loading ? 'historyLoading' : entries.length ? '' : 'historyEmpty');
@@ -36,19 +39,20 @@ export function createRecordingHistory({ element, call, t, getLang, clock, displ
       label.append(filename, detail);
       const actions = doc.createElement('div');
       actions.className = 'screen-recording-actions';
-      for (const [action, key] of [
-        ['review', 'review'],
-        ['playHistory', 'play'],
-        ['revealHistory', 'reveal'],
-        ['removeHistory', 'historyRemove'],
-        ['deleteHistory', 'historyDelete']
+      for (const [action, title] of [
+        ['review', tr('review')],
+        ['playHistory', tr('play')],
+        ['revealHistory', tr('reveal')],
+        ...(validCaptureOperation(entry.operationId) ? [['diagnosis', t('captureDiagnostics.open')]] : []),
+        ['removeHistory', tr('historyRemove')],
+        ['deleteHistory', tr('historyDelete')]
       ]) {
         const button = doc.createElement('button');
         button.type = 'button';
         button.dataset.historyAction = action;
         button.dataset.historyId = entry.id;
-        button.textContent = tr(key);
-        button.setAttribute('aria-label', `${tr(key)} · ${name}`);
+        button.textContent = title;
+        button.setAttribute('aria-label', `${title} · ${name}`);
         actions.append(button);
       }
       row.append(label, actions);
@@ -58,18 +62,25 @@ export function createRecordingHistory({ element, call, t, getLang, clock, displ
     showMessage();
   }
 
-  async function deleteRecording(entry, button) {
+  async function deleteRecording(entry, button, session) {
     const { confirm } = await loadTauriDialog();
+    if (!isCurrent(session)) return;
     const confirmed = await confirm(tr('historyDeleteConfirm', { path: displayFilesystemPath(entry.path) }), {
       title: tr('historyDelete'),
       kind: 'warning',
       okLabel: tr('historyDelete'),
       cancelLabel: t('common.cancel')
     });
-    if (!confirmed || scope.disposed || element.closest('[inert]')) return;
+    if (!confirmed || !isCurrent(session)) return;
 
     button.setAttribute('aria-disabled', 'true');
     const { fileDeleted } = await call('deleteHistory', { id: entry.id });
+    if (!isCurrent(session)) {
+      // A submitted deletion may finish after navigation. Re-read the current
+      // list without carrying the old confirmation, focus or toast into it.
+      await load();
+      return;
+    }
     entries = entries.filter(row => row.id !== entry.id);
     if (doc.activeElement === button) refresh.focus();
     render();
@@ -80,18 +91,21 @@ export function createRecordingHistory({ element, call, t, getLang, clock, displ
   }
 
   async function load() {
+    const session = getSession();
+    if (!isCurrent(session)) return;
     const token = ++request;
+    const current = () => token === request && isCurrent(session);
     refresh.disabled = true;
     loading = true;
     error = '';
     showMessage();
     try {
       const rows = await call('history');
-      if (token === request) entries = rows;
+      if (current()) entries = rows;
     } catch {
-      if (token === request) error = 'historyUnavailable';
+      if (current()) error = 'historyUnavailable';
     } finally {
-      if (token === request) {
+      if (current()) {
         refresh.disabled = false;
         loading = false;
         render();
@@ -102,10 +116,16 @@ export function createRecordingHistory({ element, call, t, getLang, clock, displ
   scope.event(refresh, 'click', load);
   scope.event(list, 'click', async event => {
     const button = event.target.closest('[data-history-action]');
-    if (!button || busy) return;
+    const session = getSession();
+    if (!button || busy || !isCurrent(session)) return;
     const { historyAction, historyId } = button.dataset;
     if (historyAction === 'review') {
       await onReview(Number(historyId), button);
+      return;
+    }
+    if (historyAction === 'diagnosis') {
+      const entry = entries.find(row => String(row.id) === historyId);
+      await showCaptureReport(entry?.operationId);
       return;
     }
     busy = true;
@@ -114,15 +134,20 @@ export function createRecordingHistory({ element, call, t, getLang, clock, displ
     try {
       if (historyAction === 'deleteHistory') {
         const entry = entries.find(row => String(row.id) === historyId);
-        if (entry) await deleteRecording(entry, button);
+        if (entry) await deleteRecording(entry, button, session);
         return;
       }
       await call(historyAction, { id: Number(historyId) });
+      if (!isCurrent(session)) {
+        if (historyAction === 'removeHistory') await load();
+        return;
+      }
       if (historyAction === 'removeHistory') {
         if (doc.activeElement === button) refresh.focus();
         await load();
       }
     } catch (reason) {
+      if (!isCurrent(session)) return;
       if (historyAction === 'deleteHistory') {
         const key = reason === 'historyUnavailable' || reason === 'historyFileUnavailable'
           ? reason : 'historyDeleteFailed';
@@ -142,6 +167,11 @@ export function createRecordingHistory({ element, call, t, getLang, clock, displ
   return {
     load,
     render,
+    close() {
+      request++;
+      loading = false;
+      error = '';
+    },
     showWriteFailure(failed) {
       if (writeFailed === failed) return;
       writeFailed = failed;

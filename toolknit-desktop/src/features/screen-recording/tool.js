@@ -2,6 +2,7 @@ import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { applyTranslations } from '../../i18n.js';
 import { loadTauriDialog, tauriCorePromise } from '../../platform/tauri-runtime.js';
 import { moveFocusOutOfHiddenRegion } from '../../shared/tool-page-shell.js';
+import { newCaptureOperation, renderCaptureChecks, showCaptureReport, validCaptureOperation } from '../../platform/capture-diagnostics.js';
 import { createRecordingHistory } from './history.js';
 import { createRecordingReview } from './review.js';
 import { recordingSizeEstimate } from './output-estimate.js';
@@ -59,11 +60,21 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
   let devices = [];
   let levels = [];
   let metering = false;
+  let audioRevision = 0;
   let diskLow = false;
-  let recoveries = [];
+  let recoveryActionError = '';
+  const recoveryReads = {
+    recoveries: { items: [], version: 0, loading: false, failed: false },
+    interruptions: { items: [], version: 0, loading: false, failed: false }
+  };
+  let checks = [];
+  let diagnosticId = null;
   let profiles = { items: [], selected: null };
+  let profilesRevision = 0;
   let renderedMarkers = [];
   let markerLabel = '';
+
+  const isCurrent = owner => Boolean(owner) && owner === openScope && !owner.disposed && !scope.disposed;
 
   async function call(action, fields = {}) {
     const { invoke } = await tauriCorePromise;
@@ -123,14 +134,24 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
     onSaved: () => history?.load()
   });
   const history = isTauri ? createRecordingHistory({
-    element: find('history'), call, t, getLang, clock, displayFilesystemPath, scope, onReview: review.open
+    element: find('history'), call, t, getLang, clock, displayFilesystemPath, scope,
+    getSession: () => openScope, onReview: review.open
   }) : null;
   find('history').hidden = !history;
 
   function updateStatus(current) {
     const justSaved = current.phase === 'saved' && (status.phase !== 'saved' || current.path !== status.path);
     const justFailed = current.phase === 'failed' && status.phase !== 'failed';
+    const previousOperation = status.operationId;
+    const previousError = status.error;
     status = current;
+    if (current.operationId !== previousOperation && activePhases.has(current.phase)) {
+      diagnosticId = null;
+    }
+    if (current.error && validCaptureOperation(current.operationId)
+      && (current.operationId !== previousOperation || current.error !== previousError)) {
+      diagnosticId = current.operationId;
+    }
     if (current.cameraRect) video.syncCamera(current.cameraRect);
     history?.showWriteFailure(Boolean(current.historyWriteFailed));
     if (justSaved) {
@@ -150,6 +171,12 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
 
   function text(element, value) {
     if (element.textContent !== value) element.textContent = value;
+  }
+
+  function reportOperation() {
+    const current = validCaptureOperation(status.operationId) ? status.operationId : null;
+    if (activePhases.has(status.phase)) return current;
+    return diagnosticId ?? (['saved', 'failed'].includes(status.phase) ? current : null);
   }
 
   function refreshOptions() {
@@ -290,7 +317,19 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
     find('review').hidden = !saved;
     renderMarkers(!countdownEnd && (active || saved) ? status.markers ?? [] : [],
       status.phase === 'recording');
-    find('recoveries').hidden = active || !recoveries.length;
+    const retryableRecoveryReads = recoveryReadsToRetry();
+    const hasRecoveryError = retryableRecoveryReads.length > 0;
+    find('recoveries').hidden = active || !(hasRecoveryError || Object.values(recoveryReads).some(read => read.items.length));
+    for (const [action, key] of [['recoveries', 'recoveryListReadFailed'], ['interruptions', 'interruptionListReadFailed']]) {
+      showMessage(find(`${action}-error`), recoveryReads[action].failed ? key : '');
+    }
+    showMessage(find('recovery-action-error'), recoveryActionError);
+    const retryRecoveryRead = find('retry-recovery-read');
+    if (!hasRecoveryError && retryRecoveryRead === overlay.ownerDocument.activeElement) {
+      (find('recoveries').hidden ? find('start') : find('recovery-title')).focus();
+    }
+    retryRecoveryRead.hidden = !hasRecoveryError;
+    retryRecoveryRead.setAttribute('aria-disabled', String(retryableRecoveryReads.every(action => recoveryReads[action].loading)));
     find('reveal').hidden = !saved;
     find('play').disabled = busy;
     find('reveal').disabled = busy;
@@ -301,43 +340,64 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
     const volumeCount = find('volume-count');
     volumeCount.hidden = !saved || (status.volumeCount ?? 0) <= 1;
     text(volumeCount, volumeCount.hidden ? '' : tr('volumesSaved').replace('{count}', status.volumeCount));
+    const liveHealth = status.audioDisconnected || (status.videoStalled ? 'videoSamplesStalled' : '');
+    showMessage(find('health'), active ? liveHealth : '');
+    const failure = actionError || status.error || checks.find(check => check.blocking && check.error)?.error;
     showMessage(find('message'), actionError || status.error || (status.toolbarExclusionFailed ? 'toolbarExclusionFailed' : ''));
+    const microphoneFailed = ['microphoneFailed', 'audioFailed', 'audioInterrupted'].includes(failure)
+      && microphone.checked;
+    find('fix-microphone').hidden = find('disable-microphone').hidden = !configuring || !microphoneFailed;
+    const outputFailure = actionError || checks.find(check => check.key === 'directory' && check.blocking)?.error
+      || (!saved ? status.error : null);
+    find('fix-output').hidden = !configuring || !['invalidPath', 'fileExists', 'saveFailed', 'diskSpaceFailed', 'lowSpaceStopped'].includes(outputFailure);
+    find('retry-save').hidden = !saved || status.error !== 'savedTemporary';
+    find('retry-save').disabled = busy;
+    find('preflight').disabled = find('start').disabled;
+    find('diagnosis').hidden = !validCaptureOperation(reportOperation());
+    renderCaptureChecks(find('checks'), checks, tr);
   }
 
   async function refreshSources() {
-    if (!isTauri || loading) return;
+    if (!isTauri || loading || !openScope) return;
+    const owner = openScope;
     clearPreview();
     loading = true;
     sourceError = '';
     refreshOptions();
     render();
     try {
-      sources = await call('sources');
+      const result = await call('sources');
+      if (!isCurrent(owner)) return;
+      sources = result;
       if (!sources.length) sourceError = 'noSources';
     } catch (error) {
+      if (!isCurrent(owner)) return;
       sources = [];
       sourceError = ['unsupported', 'unavailable'].includes(error) ? error : 'sourcesFailed';
     } finally {
-      loading = false;
-      refreshOptions();
-      render();
+      if (isCurrent(owner)) {
+        loading = false;
+        refreshOptions();
+        render();
+      }
     }
   }
 
   async function poll() {
-    if (!isTauri || polling || busy) return;
+    if (!isTauri || polling || busy || !openScope) return;
+    const owner = openScope;
     polling = true;
     const token = revision;
     try {
       const current = await call('status');
-      if (token === revision && openScope) {
+      if (token === revision && isCurrent(owner)) {
         updateStatus(current);
         render();
       }
     } catch {
       // A later poll can recover from a transient IPC failure.
     } finally {
-      polling = false;
+      if (isCurrent(owner)) polling = false;
     }
   }
 
@@ -355,23 +415,32 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
   }
 
   async function loadDevices() {
-    try { devices = await call('audioDevices'); } catch { devices = []; }
-    renderDevices();
+    const owner = openScope;
+    try {
+      const result = await call('audioDevices');
+      if (isCurrent(owner)) devices = result;
+    } catch { if (isCurrent(owner)) devices = []; }
+    if (isCurrent(owner)) renderDevices();
   }
 
   async function pollLevels() {
     if (!openScope || metering || busy || countdownEnd || activePhases.has(status.phase) || (!systemSound.checked && !microphone.checked)) return;
     metering = true;
+    const owner = openScope;
     const token = revision;
+    const audioToken = audioRevision;
     const device = find('microphone-device').value;
+    const current = () => isCurrent(owner) && token === revision && audioToken === audioRevision;
     try {
       const result = await call('audioLevels', { systemSound: systemSound.checked, microphone: microphone.checked, microphoneId: device || null });
-      if (token === revision && openScope && device === find('microphone-device').value) levels = result;
+      if (current()) levels = result;
     } catch {
-      if (token === revision) levels = [null, null];
+      if (current()) levels = [null, null];
     } finally {
-      metering = false;
-      if (openScope) render();
+      if (isCurrent(owner)) {
+        metering = false;
+        render();
+      }
     }
   }
 
@@ -388,10 +457,11 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
     render();
     try {
       const preview = await call('previewSource', { source: source.value });
-      if (owner !== openScope) return;
+      if (!isCurrent(owner)) return;
       video.preview(preview);
-    } catch (error) { actionError = error === 'maskGeometryChanged' ? error : 'previewFailed'; }
-    finally { busy = false; render(); }
+    } catch (error) {
+      if (isCurrent(owner)) actionError = error === 'maskGeometryChanged' ? error : 'previewFailed';
+    } finally { busy = false; if (openScope) render(); }
   }
 
   function renderProfiles() {
@@ -408,69 +478,190 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
   }
 
   async function profileAction(action, fields) {
-    if (busy) return;
+    if (busy || !openScope) return;
+    const owner = openScope;
+    const token = ++profilesRevision;
     busy = true;
     actionError = '';
     render();
     try {
-      profiles = await call(action, fields);
+      const result = await call(action, fields);
+      if (!isCurrent(owner) || token !== profilesRevision) return;
+      profiles = result;
       if (action === 'saveProfile') find('profile-name').value = '';
     } catch (error) {
-      actionError = typeof error === 'string' ? error : 'profilesFailed';
+      if (isCurrent(owner) && token === profilesRevision) actionError = typeof error === 'string' ? error : 'profilesFailed';
     } finally {
       busy = false;
-      renderProfiles();
+      if (isCurrent(owner) && token === profilesRevision) renderProfiles();
+      else if (openScope) render();
     }
   }
 
-  async function loadRecoveries() {
-    try { recoveries = await call('recoveries'); } catch { recoveries = []; }
+  async function loadProfiles() {
+    const owner = openScope;
+    const token = ++profilesRevision;
+    try {
+      const result = await call('profiles');
+      if (!isCurrent(owner) || token !== profilesRevision) return;
+      profiles = result;
+      renderProfiles();
+    } catch { /* Existing profiles remain available when a refresh fails. */ }
+  }
+
+  function recoveryReadsToRetry() {
+    return Object.keys(recoveryReads).filter(action =>
+      recoveryReads[action].failed || (action === 'recoveries'
+        && recoveryReads.recoveries.items.some(job => job.sourceUnavailable))
+    );
+  }
+
+  async function loadRecoveries(actions = Object.keys(recoveryReads)) {
+    const owner = openScope;
+    if (!isTauri || !isCurrent(owner)) return;
+    const reads = actions.map(async action => {
+      const read = recoveryReads[action];
+      const version = ++read.version;
+      const current = () => isCurrent(owner) && version === read.version;
+      read.loading = true;
+      try {
+        const items = await call(action);
+        if (current()) {
+          if (!Array.isArray(items)) throw new TypeError('Invalid recording recovery response');
+          read.items = action === 'interruptions' ? items.filter(validCaptureOperation) : items;
+          read.failed = false;
+        }
+      } catch {
+        if (current()) read.failed = true;
+      } finally {
+        if (current()) {
+          read.loading = false;
+          renderRecoveries();
+        }
+      }
+    });
     renderRecoveries();
+    await Promise.all(reads);
   }
 
   function renderRecoveries() {
+    const { recoveries, interruptions } = recoveryReads;
     const list = find('recovery-list');
-    list.replaceChildren(...recoveries.map(job => {
+    list.replaceChildren(...recoveries.items.map(job => {
       const row = overlay.ownerDocument.createElement('li');
       const name = overlay.ownerDocument.createElement('span');
       const recover = overlay.ownerDocument.createElement('button');
+      const actions = overlay.ownerDocument.createElement('div');
+      const pendingSave = job.kind === 'pending-save';
+      name.className = 'screen-recording-history-file';
       name.textContent = job.name;
+      if (pendingSave) {
+        const label = overlay.ownerDocument.createElement('small');
+        label.className = 'screen-recording-meta';
+        label.textContent = tr('pendingSave');
+        name.append(label);
+      }
       recover.type = 'button';
-      recover.textContent = tr('recover');
+      recover.disabled = Boolean(job.sourceUnavailable);
+      recover.textContent = tr(pendingSave ? 'resaveRecording' : 'recover');
       recover.dataset.recoveryId = job.id;
-      row.append(name, recover);
+      const saveAs = overlay.ownerDocument.createElement('button');
+      saveAs.type = 'button';
+      saveAs.disabled = Boolean(job.sourceUnavailable);
+      saveAs.textContent = tr(pendingSave ? 'saveRecordingAs' : 'recoverTo');
+      saveAs.dataset.recoveryId = job.id;
+      saveAs.dataset.recoverySaveAs = 'true';
+      actions.className = 'screen-recording-actions';
+      actions.append(recover, saveAs);
+      if (validCaptureOperation(job.operationId)) actions.append(diagnosticButton(job.operationId));
+      if (job.sourceUnavailable) {
+        const warning = overlay.ownerDocument.createElement('small');
+        warning.className = 'screen-recording-meta';
+        warning.setAttribute('role', 'status');
+        warning.textContent = tr('recoverySourceUnavailable');
+        name.append(warning);
+      }
+      row.append(name, actions);
+      return row;
+    }));
+    const missing = interruptions.items.filter(id => !recoveries.items.some(job => job.operationId === id));
+    find('interruption-list').replaceChildren(...missing.map(id => {
+      const row = overlay.ownerDocument.createElement('li');
+      const message = overlay.ownerDocument.createElement('span');
+      message.textContent = recoveries.failed || recoveries.loading
+        ? tr('interruptionPartsUnknown') : t('captureDiagnostics.noParts');
+      const dismiss = overlay.ownerDocument.createElement('button');
+      dismiss.type = 'button';
+      dismiss.textContent = t('captureDiagnostics.dismiss');
+      dismiss.addEventListener('click', async () => {
+        const owner = openScope;
+        dismiss.disabled = true;
+        recoveryActionError = '';
+        render();
+        try {
+          await call('acknowledgeInterruption', { operationId: id });
+          if (isCurrent(owner)) {
+            interruptions.items = interruptions.items.filter(item => item !== id);
+            await loadRecoveries();
+          }
+        } catch {
+          if (isCurrent(owner)) { recoveryActionError = 'interruptionDismissFailed'; render(); }
+        }
+        finally { dismiss.disabled = false; }
+      });
+      row.append(message, diagnosticButton(id), dismiss);
       return row;
     }));
     render();
   }
 
+  function diagnosticButton(id) {
+    const button = overlay.ownerDocument.createElement('button');
+    button.type = 'button';
+    button.textContent = t('captureDiagnostics.open');
+    button.addEventListener('click', () => void showCaptureReport(id));
+    return button;
+  }
+
   async function run(action, fields) {
-    if (busy) return;
+    if (busy || !openScope) return;
+    const owner = openScope;
     busy = true;
     revision += 1;
     actionError = '';
     render();
     try {
-      updateStatus(await call(action, fields));
+      const current = await call(action, fields);
+      if (isCurrent(owner)) updateStatus(current);
     } catch (error) {
-      actionError = typeof error === 'string' && /^[a-zA-Z]+$/.test(error) ? error : 'captureFailed';
+      if (isCurrent(owner)) {
+        if (validCaptureOperation(fields?.operationId)) diagnosticId = fields.operationId;
+        actionError = typeof error === 'string' && /^[a-zA-Z]+$/.test(error) ? error : 'captureFailed';
+      }
     } finally {
       busy = false;
-      render();
+      if (openScope) {
+        render();
+        if (!isCurrent(owner)) void poll();
+      }
     }
   }
 
   async function choose() {
-    if (busy) return;
+    if (busy || !openScope) return;
+    const owner = openScope;
     busy = true;
     actionError = '';
     render();
     try {
       const dialog = await loadTauriDialog();
+      if (!isCurrent(owner)) return;
       const extension = container.value;
       const name = defaultFilename(extension);
       const defaultPath = path || await call('defaultVideoPath', { name }).catch(() => name) || name;
+      if (!isCurrent(owner)) return;
       const selected = await dialog.save({ defaultPath, filters: videoSaveFilters(extension) });
+      if (!isCurrent(owner)) return;
       if (selected) {
         const selectedExtension = videoExtension(selected);
         if (selectedExtension && selectedExtension !== extension) {
@@ -481,14 +672,61 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
         customPath = true;
         path = selectedExtension ? selected : `${selected}.${extension}`;
         diskLow = false;
-        try { diskLow = (await call('diskSpace', { path })).low; }
-        catch (error) { actionError = typeof error === 'string' ? error : 'diskSpaceFailed'; }
+        try {
+          const disk = await call('diskSpace', { path });
+          if (isCurrent(owner)) diskLow = Boolean(disk.low);
+          if (isCurrent(owner)) {
+            checks = [];
+            return true;
+          }
+        } catch (error) {
+          if (isCurrent(owner)) actionError = typeof error === 'string' ? error : 'diskSpaceFailed';
+        }
       }
     } catch {
-      actionError = 'saveFailed';
+      if (isCurrent(owner)) actionError = 'saveFailed';
     } finally {
       busy = false;
-      render();
+      if (openScope) render();
+    }
+  }
+
+  async function alternateSavePath(owner, original, suggested) {
+    const extension = videoExtension(original);
+    if (!extension) throw 'invalidVideoOutput';
+    const dialog = await loadTauriDialog();
+    if (!isCurrent(owner)) return null;
+    const name = suggested ?? defaultFilename(extension);
+    const defaultPath = await call('defaultVideoPath', { name }).catch(() => name) || name;
+    if (!isCurrent(owner)) return null;
+    const selected = await dialog.save({ defaultPath, filters: videoSaveFilters(extension) });
+    if (!selected) return null;
+    const selectedExtension = videoExtension(selected);
+    if (selectedExtension && selectedExtension !== extension) throw 'invalidVideoOutput';
+    return selectedExtension ? selected : `${selected}.${extension}`;
+  }
+
+  async function saveCompletedRecording() {
+    if (busy || !openScope || status.error !== 'savedTemporary') return;
+    const owner = openScope;
+    const operationId = status.operationId;
+    busy = true;
+    revision++;
+    render();
+    try {
+      const destination = await alternateSavePath(owner, status.path);
+      if (!destination || !isCurrent(owner)) return;
+      actionError = '';
+      const current = await call('retrySave', { path: destination });
+      if (isCurrent(owner)) updateStatus(current);
+    } catch (error) {
+      if (isCurrent(owner)) {
+        diagnosticId = operationId;
+        actionError = typeof error === 'string' && /^[a-zA-Z]+$/.test(error) ? error : 'saveFailed';
+      }
+    } finally {
+      busy = false;
+      if (openScope) render();
     }
   }
 
@@ -498,27 +736,60 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
     render();
   }
 
+  async function runPreflight(fields, showResults) {
+    const owner = openScope;
+    busy = true;
+    checks = [];
+    diagnosticId = null;
+    actionError = '';
+    render();
+    try {
+      const result = await call('preflight', { ...fields, testEncoder: true });
+      if (!isCurrent(owner)) return false;
+      const items = Array.isArray(result?.checks) ? result.checks : [];
+      const failed = items.find(item => item.error && item.blocking);
+      if (showResults || items.some(item => item.error)) {
+        checks = items;
+        diagnosticId = result?.operationId ?? fields.operationId;
+      }
+      if (failed && !showResults) actionError = failed.error;
+      return !failed;
+    } catch {
+      if (isCurrent(owner)) {
+        actionError = 'captureFailed';
+        diagnosticId = fields.operationId;
+      }
+      return false;
+    } finally {
+      busy = false;
+      if (openScope) render();
+    }
+  }
+
   async function startRecording() {
-    if (find('start').disabled) return;
+    if (!openScope || find('start').disabled) return;
+    const owner = openScope;
     const separateTracks = separateTracksSelected();
     const recoverable = find('recovery').checked;
     const splitting = Number(find('split-mb').value) > 0;
     if ((separateTracks || recoverable || splitting || needsEncoding()) && ensureFfmpegAvailable) {
-      const owner = openScope;
       busy = true;
       render();
       let available;
       try { available = await ensureFfmpegAvailable(); }
       catch { available = false; }
-      finally { busy = false; render(); }
-      if (owner !== openScope) return;
+      finally { busy = false; if (openScope) render(); }
+      if (!isCurrent(owner)) return;
       if (!available) {
-        if (showDependencyGate) showDependencyGate({ openFn: startRecording, needsFfmpeg: true });
+        if (showDependencyGate) showDependencyGate({
+          openFn: () => { if (isCurrent(owner)) return startRecording(); }, needsFfmpeg: true
+        });
         else { actionError = 'needsFfmpeg'; render(); }
         return;
       }
     }
-    const fields = settings();
+    const fields = { ...settings(), operationId: newCaptureOperation() };
+    if (!await runPreflight(fields, false) || !isCurrent(owner)) return;
     clearPreview();
     review.close();
     const delay = Number(find('countdown').value);
@@ -603,7 +874,7 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
   scope.event(source, 'change', () => { video.reset(); render(); });
   scope.event(find('preview-source'), 'click', previewSource);
   for (const input of [systemSound, microphone, find('microphone-device')]) {
-    scope.event(input, 'change', () => { levels = []; render(); void pollLevels(); });
+    scope.event(input, 'change', () => { audioRevision++; levels = []; render(); void pollLevels(); });
   }
   scope.event(find('choose'), 'click', choose);
   scope.event(find('pick-region'), 'click', () => { video.reset(); void run('pickRegion'); });
@@ -623,30 +894,76 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
   scope.event(find('profile-save'), 'click', () => profileAction('saveProfile', { ...settings(), name: find('profile-name').value }));
   scope.event(find('profile-remove'), 'click', () => profileAction('deleteProfile', { id: profiles.selected }));
   scope.event(find('profile-start'), 'click', () => run('startProfile', { id: profiles.selected }));
+  scope.event(find('preflight'), 'click', () => void runPreflight({ ...settings(), operationId: newCaptureOperation() }, true));
+  scope.event(find('diagnosis'), 'click', () => void showCaptureReport(reportOperation()));
+  scope.event(find('fix-microphone'), 'click', async () => {
+    const owner = openScope;
+    await loadDevices();
+    if (isCurrent(owner)) find('microphone-device').focus();
+  });
+  scope.event(find('disable-microphone'), 'click', () => {
+    microphone.checked = false;
+    audioRevision++;
+    levels = [];
+    render();
+    void startRecording();
+  });
+  scope.event(find('fix-output'), 'click', async () => { if (await choose()) void startRecording(); });
+  scope.event(find('retry-save'), 'click', saveCompletedRecording);
   scope.event(pauseToggle, 'click', () => run(status.phase === 'paused' ? 'resume' : 'pause'));
   scope.event(find('play'), 'click', () => run('play'));
   scope.event(find('review'), 'click', event => { void review.open(null, event.currentTarget); });
   scope.event(find('reveal'), 'click', () => openOutputFolder(status.path));
+  scope.event(find('retry-recovery-read'), 'click', () => {
+    const actions = recoveryReadsToRetry().filter(action => !recoveryReads[action].loading);
+    if (actions.length) void loadRecoveries(actions);
+  });
   scope.event(find('recovery-list'), 'click', async event => {
     const button = event.target.closest('[data-recovery-id]');
-    if (!button || busy) return;
+    if (!button || busy || !openScope) return;
+    const job = recoveryReads.recoveries.items.find(job => job.id === button.dataset.recoveryId);
+    if (!job || job.sourceUnavailable) return;
+    const owner = openScope;
     busy = true;
     button.disabled = true;
-    actionError = '';
+    recoveryActionError = '';
     render();
     try {
-      await call('recover', { id: button.dataset.recoveryId });
+      const destination = button.dataset.recoverySaveAs ? await alternateSavePath(owner, job.name, job.name) : null;
+      if (!isCurrent(owner) || (button.dataset.recoverySaveAs && !destination)) return;
+      await call('recover', {
+        id: job.id,
+        ...(destination ? { path: destination } : {}),
+        ...(job.operationId ? { operationId: job.operationId } : {}),
+      });
+      if (!isCurrent(owner)) return;
+      recoveryReads.recoveries.items = recoveryReads.recoveries.items.filter(item => item.id !== job.id);
+      if (job.operationId) recoveryReads.interruptions.items = recoveryReads.interruptions.items.filter(id => id !== job.operationId);
       await Promise.all([loadRecoveries(), history?.load()]);
-    } catch (error) { actionError = error === 'needsFfmpeg' ? error : 'recoveryFailed'; }
-    finally { button.disabled = false; busy = false; render(); }
+    } catch (error) {
+      if (isCurrent(owner)) {
+        diagnosticId = job.operationId ?? null;
+        const fallback = job.kind === 'pending-save' ? 'saveFailed' : 'recoveryFailed';
+        recoveryActionError = typeof error === 'string' && /^[a-zA-Z]+$/.test(error) ? error : fallback;
+        if (recoveryActionError === 'recoverySourceUnavailable') {
+          recoveryReads.recoveries.items = recoveryReads.recoveries.items.map(item =>
+            item.id === job.id ? { ...item, sourceUnavailable: true } : item
+          );
+          recoveryActionError = '';
+          renderRecoveries();
+          find('retry-recovery-read').focus();
+        }
+      }
+    } finally { button.disabled = false; busy = false; if (openScope) render(); }
   });
   scope.use(onLangChange(() => {
     refreshOptions(); renderDevices(); renderRecoveries(); renderProfiles(); history?.render(); review.render();
   }));
 
   function open() {
-    if (openScope) return;
+    if (openScope || scope.disposed) return;
     openScope = createLifecycleScope();
+    recoveryActionError = '';
     overlay.classList.add('visible');
     overlay.inert = false;
     overlay.setAttribute('aria-hidden', 'false');
@@ -661,15 +978,28 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
       if (!customPath && !activePhases.has(status.phase)) void refreshDefaultPath();
       void loadDevices();
       void loadRecoveries();
-      void call('profiles').then(result => { profiles = result; renderProfiles(); }).catch(() => {});
+      void loadProfiles();
       openScope.interval(poll, 400);
       openScope.interval(pollLevels, 170);
+    }
+  }
+
+  async function openRecovery() {
+    const owner = openScope;
+    await loadRecoveries();
+    const section = find('recoveries');
+    if (isCurrent(owner) && !section.hidden) {
+      section.scrollIntoView({ block: 'nearest' });
+      section.querySelector('button:not([hidden])')?.focus({ preventScroll: true });
     }
   }
 
   function close() {
     openScope?.dispose();
     openScope = null;
+    loading = polling = metering = false;
+    levels = [];
+    history?.close();
     pathRevision++;
     cancelCountdown();
     clearPreview();
@@ -681,5 +1011,5 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
     overlay.classList.remove('visible');
   }
 
-  return { open, close, dispose() { close(); scope.dispose(); } };
+  return { open, openRecovery, close, dispose() { close(); scope.dispose(); } };
 }

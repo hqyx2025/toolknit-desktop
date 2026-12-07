@@ -27,7 +27,8 @@ import { diagnoseInvoke } from '../src/platform/invoke-diagnostics.js';
   }, () => true);
   assert.equal(await diagnosticInvoke('convert_word_to_pdf', { password: 'secret' }), result);
   await assert.rejects(diagnosticInvoke('save_file'), error => error === privateFailure);
-  assert.deepEqual(reports, [
+  assert.ok(reports.every(report => /^tk-[a-f0-9-]+$/.test(report.incidentId) && report.durationMs >= 0 && report.action === null));
+  assert.deepEqual(reports.map(({ incidentId, durationMs, action, ...report }) => report), [
     { operation: 'convert_word_to_pdf', outcome: 'batch-failed', codes: ['word-render:temp-dir-create', 'word-render:output-publish', 'unclassified'] },
     { operation: 'save_file', outcome: 'rejected', codes: ['unclassified'] },
   ]);

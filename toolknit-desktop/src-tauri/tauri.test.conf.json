@@ -34,7 +34,8 @@
             "main"
           ],
           "permissions": [
-            "core:webview:allow-internal-toggle-devtools"
+            "core:webview:allow-internal-toggle-devtools",
+            "core:path:allow-resolve-directory"
           ]
         }
       ]

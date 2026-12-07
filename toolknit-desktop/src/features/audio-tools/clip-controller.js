@@ -1,3 +1,5 @@
+import { readLimitedBinaryFile, binaryInputBuffer } from '../../platform/binary-input.js';
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { onLangChange } from '../../i18n.js';
 import { loadTauriDialog, loadTauriWebview, tauriCorePromise } from '../../platform/tauri-runtime.js';
@@ -36,7 +38,7 @@ export function createAudioClipController({
 
   const document = documentRef;
   const window = windowRef || globalThis.window;
-  const lifecycle = createLifecycleScope({ onError: error => console.error('[Audio Clip] cleanup:', error) });
+  const lifecycle = createLifecycleScope({ onError: error => reportFeatureFailure('audio-clip', 'dispose', error) });
   const byId = id => document.getElementById(id) || overlay.querySelector(`#${id}`);
   const audioClipBack = byId('audioClipBack');
   const audioClipCta = byId('audioClipCta');
@@ -417,9 +419,9 @@ export function createAudioClipController({
         const size = Number(await invoke('get_file_size', { path: sourcePath }));
         assertAudioClipInput({ name: fileName, size });
         if (!currentLoad(runId)) return;
-        const bytes = await invoke('read_file_bytes_limited', { path: sourcePath, maxBytes: 100 * 1024 * 1024 });
+        const bytes = await readLimitedBinaryFile(invoke, { path: sourcePath, maxBytes: 100 * 1024 * 1024 });
         if (!currentLoad(runId)) return;
-        arrayBuffer = new Uint8Array(bytes).buffer;
+        arrayBuffer = binaryInputBuffer(bytes);
       } else {
         fileName = filePathOrFile?.name || '';
         assertAudioClipInput(filePathOrFile);
@@ -429,9 +431,9 @@ export function createAudioClipController({
           const size = Number(await invoke('get_file_size', { path: sourcePath }));
           assertAudioClipInput({ name: fileName, size });
           if (!currentLoad(runId)) return;
-          const bytes = await invoke('read_file_bytes_limited', { path: sourcePath, maxBytes: 100 * 1024 * 1024 });
+          const bytes = await readLimitedBinaryFile(invoke, { path: sourcePath, maxBytes: 100 * 1024 * 1024 });
           if (!currentLoad(runId)) return;
-          arrayBuffer = new Uint8Array(bytes).buffer;
+          arrayBuffer = binaryInputBuffer(bytes);
         } else arrayBuffer = await filePathOrFile.arrayBuffer();
       }
       if (!currentLoad(runId)) return;
@@ -460,8 +462,10 @@ export function createAudioClipController({
       if (audioClipProcessBarFill) audioClipProcessBarFill.style.width = '100%';
       scheduleRedraw(); refreshIcons();
     } catch (error) {
-      console.error('Audio clip load error:', error);
-      if (currentLoad(runId)) notify(errorMessage(error));
+      if (currentLoad(runId)) {
+        reportFeatureFailure('audio-clip', 'file-load', error);
+        notify(errorMessage(error));
+      }
     } finally {
       if (currentLoad(runId)) { audioClipProcessMask?.classList.remove('visible'); if (audioClipProcessBarFill) audioClipProcessBarFill.style.width = '0%'; clipState.isLoading = false; }
     }
@@ -500,7 +504,7 @@ export function createAudioClipController({
       if (audioClipSuccessPath) audioClipSuccessPath.textContent = displayFilesystemPath(result.output_path);
       audioClipSuccessOverlay?.classList.add('visible');
     } catch (error) {
-      if (currentExport(runId)) { console.error('Audio clip export error:', error); notify(errorMessage(error)); }
+      if (currentExport(runId)) { reportFeatureFailure('audio-clip', 'export', error); notify(errorMessage(error)); }
     } finally {
       if (currentExport(runId)) { audioClipProcessMask?.classList.remove('visible'); if (audioClipProcessBarFill) audioClipProcessBarFill.style.width = '0%'; if (audioClipProcessText) audioClipProcessText.textContent = t('home.audioClip.loading'); clipState.isExporting = false; if (audioClipExportBtn) { audioClipExportBtn.disabled = false; audioClipExportBtn.style.opacity = ''; } }
     }
@@ -524,7 +528,7 @@ export function createAudioClipController({
         }
       });
       if (disposed) unlisten?.(); else lifecycle.use(unlisten);
-    } catch (error) { console.warn('[Audio Clip] native drop unavailable:', error); }
+    } catch (error) { reportFeatureFailure('audio-clip', 'drag-register', error); }
   }
 
   function bindActions() {

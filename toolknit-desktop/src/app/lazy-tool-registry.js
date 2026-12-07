@@ -2,6 +2,7 @@ import { createLifecycleScope, normalizeToolInstance } from './tool-lifecycle.js
 import { mountTrustedTemplate } from './trusted-template-runtime.js';
 import { moveFocusOutOfHiddenRegion } from '../shared/tool-page-shell.js';
 import { prepareToolPageChrome } from '../shared/tool-page-chrome.js';
+import { reportFrontendFailure } from '../platform/frontend-diagnostics.js';
 
 function validateSpec(toolId, spec) {
   if (!spec || typeof spec !== 'object') throw new TypeError(`Missing lazy tool spec for ${toolId}`);
@@ -35,21 +36,24 @@ export function createLazyToolRegistry({
   createContext = () => ({}),
   refreshIcons = null,
   beforeOpen = () => true,
-  onError = (error, toolId) => console.error(`Cannot open ${toolId}:`, error),
+  onError = () => {},
   pageTransition = null
 } = {}) {
   const specEntries = validateLazyToolSpecs(specs);
   const instances = new Map();
   const instanceOverlays = new WeakMap();
   const pendingLoads = new Map();
-  const bindings = createLifecycleScope({ onError: error => onError(error, 'lazy-tool-registry') });
+  const bindings = createLifecycleScope({ onError: error => report(error, 'lazy-tool-registry', 'close') });
   let activeInstance = null;
   let activeToolId = '';
   let requestRevision = 0;
   let bound = false;
   let disposed = false;
 
-  function report(error, toolId) {
+  function report(error, toolId, stage = 'open') {
+    reportFrontendFailure(stage === 'template' || stage === 'module' ? 'module'
+      : stage === 'initialize' || stage === 'icons' ? 'initialize' : stage === 'close' ? 'close' : 'open',
+    { stage, tool: toolId });
     try { onError(error, toolId); } catch { /* error reporting is best effort */ }
   }
 
@@ -61,7 +65,7 @@ export function createLazyToolRegistry({
       ? context.refreshIcons
       : refreshIcons;
     if (typeof refresh !== 'function') return;
-    try { refresh(); } catch (error) { report(error, toolId); }
+    try { refresh(); } catch (error) { report(error, toolId, 'icons'); }
   }
 
   async function closeActive({ invalidate = true, transition = true } = {}) {
@@ -84,14 +88,14 @@ export function createLazyToolRegistry({
         activeInstance = null;
         activeToolId = '';
       }
-    } catch (error) { report(error, toolId); }
+    } catch (error) { report(error, toolId, 'close'); }
   }
 
   function closeFromChrome(overlay) {
     // Inner editors/dialogs keep their own Back action. Registered page roots
     // close once through the registry, preserving a feature's close veto.
     if (!pageTransition?.run || !activeInstance || instanceOverlays.get(activeInstance) !== overlay) return false;
-    void closeActive().catch(error => report(error, activeToolId));
+    void closeActive().catch(error => report(error, activeToolId, 'close'));
     return true;
   }
 
@@ -102,12 +106,23 @@ export function createLazyToolRegistry({
 
     let pending = pendingLoads.get(instanceKey);
     if (!pending) {
+      let stage = 'template';
+      let resourceFailure;
+      const loadResource = (loader, resourceStage) => Promise.resolve().then(loader).catch(error => {
+        // Both requests start together; retain the failing resource's stage
+        // rather than whichever stage DOM initialization happens to be in.
+        resourceFailure ||= { error, stage: resourceStage };
+        throw error;
+      });
       pending = Promise.resolve().then(async () => {
         let overlay = root?.getElementById?.(spec.overlayId) || null;
         let mountedTemplate = false;
+        const [templateModule, module] = await Promise.all([
+          !overlay && spec.markup ? loadResource(spec.markup, 'template') : null,
+          loadResource(spec.load, 'module')
+        ]);
+        if (disposed) return null;
         if (!overlay && spec.markup) {
-          const templateModule = await spec.markup();
-          if (disposed) return null;
           const markup = templateModule?.default ?? templateModule;
           mountTrustedTemplate(markup, { root, host: root?.body });
           overlay = root?.getElementById?.(spec.overlayId) || null;
@@ -115,10 +130,10 @@ export function createLazyToolRegistry({
         }
         if (!overlay) throw new Error(`Missing overlay ${spec.overlayId}`);
         if (mountedTemplate) refreshMountedIcons(null, toolId);
-        const module = await spec.load();
-        if (disposed) return null;
+        stage = 'module';
         const initializer = module?.[spec.init];
         if (typeof initializer !== 'function') throw new Error(`Missing ${spec.init}`);
+        stage = 'initialize';
         const context = await createContext({ toolId, spec, overlay });
         if (disposed) return null;
         const created = normalizeToolInstance(initializer({ ...context, overlay }), toolId);
@@ -130,6 +145,9 @@ export function createLazyToolRegistry({
         // same icon guarantee, including tools without a feature-local call.
         refreshMountedIcons(context, toolId);
         return created;
+      }).catch(error => {
+        report(resourceFailure?.error ?? error, toolId, resourceFailure?.stage ?? stage);
+        return null;
       }).finally(() => pendingLoads.delete(instanceKey));
       pendingLoads.set(instanceKey, pending);
     }
@@ -216,7 +234,7 @@ export function createLazyToolRegistry({
     instances.clear();
     pendingLoads.clear();
     for (const [instanceKey, instance] of ownedInstances) {
-      try { await instance.dispose(); } catch (error) { report(error, instanceKey); }
+      try { await instance.dispose(); } catch (error) { report(error, instanceKey, 'close'); }
     }
   }
 

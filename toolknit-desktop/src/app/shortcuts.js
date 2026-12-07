@@ -1,3 +1,4 @@
+import { getLocalStorage } from '../platform/safe-storage.js';
 import inputMethodShortcuts from './system-input-shortcuts.json' with { type: 'json' };
 
 const STORAGE_KEY = 'toolknit.shortcuts.focus.v1';
@@ -85,7 +86,7 @@ export function conflictsWithInputMethod(shortcut) {
   return inputMethodShortcuts.includes(normalizeShortcut(shortcut));
 }
 
-export function readFocusShortcuts(storage = globalThis.localStorage) {
+export function readFocusShortcuts(storage = getLocalStorage()) {
   try {
     const stored = JSON.parse(storage?.getItem(STORAGE_KEY) || '{}');
     return Object.fromEntries(Object.keys(FOCUS_SHORTCUTS).flatMap(id => {
@@ -99,7 +100,7 @@ export function readFocusShortcuts(storage = globalThis.localStorage) {
   }
 }
 
-export function setFocusShortcut(id, value, storage = globalThis.localStorage) {
+export function setFocusShortcut(id, value, storage = getLocalStorage()) {
   const bindings = readFocusShortcuts(storage);
   if (value === undefined) delete bindings[id];
   else bindings[id] = value;

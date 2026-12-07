@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { tauriCorePromise, tauriEventPromise } from '../../platform/tauri-runtime.js';
 import { bindPointerSortableFileList } from '../../shared/sortable-file-list.js';
@@ -319,7 +320,7 @@ export function createImageBatchController({
       if (!Array.isArray(selected)) return;
       addFiles(selected.map(path => ({ name: fileNameFromPath(path), path, size: 0 })));
     } catch (error) {
-      console.error(`${mode === 'convert' ? 'Image' : 'Image compress'} file selection error`, error);
+      reportFeatureFailure(mode === 'convert' ? 'image-convert' : 'image-compress', 'file-open', error);
     }
   }
 
@@ -328,7 +329,7 @@ export function createImageBatchController({
     try {
       const { getCurrentWebview } = await import('@tauri-apps/api/webview');
       const unlisten = await getCurrentWebview().onDragDropEvent(event => {
-        if (!isOpenSession(owner) || processing || performance.now() < nativeDropGuardUntil) return;
+        if (document.querySelector('#quickLauncherOverlay.visible') || !isOpenSession(owner) || processing || performance.now() < nativeDropGuardUntil) return;
         const payload = event.payload || {};
         if (payload.type === 'enter' || payload.type === 'over') showDropZone();
         else if (payload.type === 'leave') hideDropZone();
@@ -342,7 +343,7 @@ export function createImageBatchController({
       });
       owner.use(unlisten);
     } catch (error) {
-      if (isOpenSession(owner)) console.error(`Cannot register ${mode} image drag and drop:`, error);
+      if (isOpenSession(owner)) reportFeatureFailure(mode === 'convert' ? 'image-convert' : 'image-compress', 'drag-register', error);
     }
   }
 
@@ -360,7 +361,7 @@ export function createImageBatchController({
     if (isTauri && invokeNative && wasProcessing) {
       void tauriCore
         .then(({ invoke }) => invoke('cancel_convert', { toolknitTaskTool: mode === 'convert' ? 'image-convert' : 'image-compress' }))
-        .catch(error => console.error('Cancel failed:', error));
+        .catch(error => reportFeatureFailure(mode === 'convert' ? 'image-convert' : 'image-compress', 'cancel', error));
     }
   }
 
@@ -509,7 +510,7 @@ export function createImageBatchController({
       showSuccess(result);
     } catch (error) {
       if (!isCurrentOperation(operation)) return;
-      console.error(`Image ${mode === 'convert' ? 'conversion' : 'compression'} failed:`, error);
+      reportFeatureFailure(mode === 'convert' ? 'image-convert' : 'image-compress', 'convert', error);
       releaseOperation(operation);
       setProcessing(false);
       showError(t('common.errorOccurred', { error: error?.message || error }));
@@ -608,6 +609,7 @@ export function createImageBatchController({
 
   return {
     open,
+    openFiles(values) { if (disposed || processing) return false; addFiles(values); },
     close,
     dispose() {
       if (disposed) return;

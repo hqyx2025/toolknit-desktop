@@ -117,7 +117,7 @@ fn synthetic_query_and_cache_benchmark() {
                 times[10], times[18]
             );
         }
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::test_temp_dir().join(format!(
             "toolknit-synthetic-bench-{}-{count}",
             std::process::id()
         ));

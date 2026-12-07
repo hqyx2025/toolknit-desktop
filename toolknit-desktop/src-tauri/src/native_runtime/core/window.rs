@@ -49,7 +49,7 @@ pub(crate) fn build_tray_menu(
     let startup_i = tauri::menu::CheckMenuItem::with_id(app, "autostart-toggle", if lang == "zh" { "开机自启动" } else { "Start with Windows" }, true, false, None::<&str>)?;
     if register_autostart_tray(app, startup_i.clone()).is_err() {
         let _ = startup_i.set_enabled(false);
-        log::warn!("Unable to read Windows startup setting");
+        log::warn!("error_id=TK-SYS-004 stage=autostart-read reason=settings-read-failed");
     }
     let stop_recording = tauri::menu::MenuItem::with_id(
         app, "screen-recording-stop",

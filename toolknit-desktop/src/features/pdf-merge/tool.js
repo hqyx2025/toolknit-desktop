@@ -1,3 +1,5 @@
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { createModalSession, setModalInteractivity } from '../../app/modal-runtime.js';
 import { PDF_MERGE_LIMITS, assertPdfMergeSelection } from '../../pdf-merge-core.js';
@@ -234,7 +236,7 @@ export function initPdfMergeTool({
       });
       owner.use(unlisten);
     } catch (error) {
-      if (isOpenSession(owner)) console.error('[PDF Merge] native drop registration failed:', error);
+      if (isOpenSession(owner)) reportFeatureFailure('pdf-merge', 'drag-register', error);
     }
   }
 
@@ -251,7 +253,7 @@ export function initPdfMergeTool({
           addFiles(selected.map(path => ({ name: fileNameFromPath(path), path, size: 0 })));
         }
       } catch (error) {
-        console.error('[PDF Merge] file selection failed:', error);
+        reportFeatureFailure('pdf-merge', 'file-open', error);
       }
       return;
     }
@@ -335,7 +337,7 @@ export function initPdfMergeTool({
   async function readFileData(file) {
     if (isTauri && file.path) {
       const { invoke } = await tauriCorePromise;
-      return normalizeBytes(await invoke('read_file_bytes', { path: file.path }), file.name);
+      return normalizeBytes(await readLimitedBinaryFile(invoke, { path: file.path, maxBytes: PDF_MERGE_LIMITS.maxTotalBytes }), file.name);
     }
     return new Uint8Array(await file.arrayBuffer());
   }
@@ -378,7 +380,7 @@ export function initPdfMergeTool({
         processModal.close();
         setProgress(0);
         if (!/cancelled/i.test(String(error?.message || error))) {
-          console.error('[PDF Merge] source load error:', error);
+          reportFeatureFailure('pdf-merge', 'source-load', error);
           showError(t('common.errorOccurred', { error: String(error?.message || error) }));
         }
       }
