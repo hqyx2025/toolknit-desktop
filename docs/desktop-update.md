@@ -1,6 +1,6 @@
 # ToolKnit Desktop 3.5.0
 
-此版本面向 Windows x64，涵盖屏幕录制、文件工作台、快捷键与运行诊断，以及离线安装。
+3.5.0 是 Windows x64 发布候选版。当前稳定下载仍为 [3.4.0](#toolknit-desktop-340)。
 
 ## V3.5 正式版记录
 
@@ -14,8 +14,9 @@
 
 ## 安装与使用
 
-- Windows x64 轻量安装包及配套的 SHA-256 校验文件随 GitHub Release 分发。系统要求为 Windows 10 1803（内部版本 17134）或更新的 x64 版本，包括 Windows 11。屏幕采集需要 Windows 10 2004 或更新版本。
-- 安装包可全程离线运行。若 ToolKnit 启动时提示缺少 Microsoft Edge WebView2 Runtime，请打开安装目录中的 `WebView2-Setup-Guide.txt`。在联网电脑下载与目标 Windows 架构匹配的 Evergreen 独立安装程序，复制到离线电脑运行，完成后重新打开 ToolKnit。[中英文 WebView2 安装指南](https://github.com/ZihangDong/toolknit-desktop/blob/main/toolknit-desktop/src-tauri/windows/WebView2-Setup-Guide.txt)
+- 3.5.0 Windows x64 轻量安装包计划通过七彩云分发。安装包下载链接与 SHA-256 校验文件链接将在上传并核验后公布。
+- 系统要求为 Windows 10 1803（内部版本 17134）或更新的 x64 版本，包括 Windows 11。屏幕采集需要 Windows 10 2004 或更新版本。
+- 安装包可全程离线运行。若 ToolKnit 启动时提示缺少 Microsoft Edge WebView2 Runtime，请打开安装目录中的 `WebView2-Setup-Guide.txt`。在联网电脑下载与目标 Windows 架构匹配的 Evergreen 独立安装程序，复制到离线电脑运行，完成后重新打开 ToolKnit。[中英文 WebView2 安装指南](../toolknit-desktop/src-tauri/windows/WebView2-Setup-Guide.txt)
 - **卸载与数据清理**。卸载默认保留用户数据。勾选清理后可先预览范围，结果中可查看清理明细，失败项可以重试。录屏、批量转换或本地转写仍在运行时，可等待完成、停止并保存已完成的结果，或取消卸载。
 - 部分录制格式、媒体处理和其他可选功能使用按需安装的 FFmpeg、LibreOffice 或本地模型。
 - CLI / MCP 源码扩展至 78 项能力。npm CLI / MCP 3.3.0 已于 2026-11-15 发布，可独立安装。[npm 包](https://www.npmjs.com/package/@toolknit/cli/v/3.3.0)

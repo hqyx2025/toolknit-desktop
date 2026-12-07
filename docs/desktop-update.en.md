@@ -1,6 +1,6 @@
 # ToolKnit Desktop 3.5.0
 
-This Windows x64 release is in preparation. Version 3.4.0 is the current stable desktop download.
+3.5.0 is a Windows x64 release candidate. [Version 3.4.0](#toolknit-desktop-340) remains the current stable download.
 
 ## What's in 3.5
 
@@ -14,8 +14,9 @@ This Windows x64 release is in preparation. Version 3.4.0 is the current stable 
 
 ## Setup and usage
 
-- The lightweight Windows x64 installer and its SHA-256 checksum will accompany the release. The app requires Windows 10 version 1803 (build 17134) or later on x64, including Windows 11. Screen capture requires Windows 10 version 2004 or later.
-- The installer runs entirely offline. If ToolKnit reports a missing Microsoft Edge WebView2 Runtime at launch, open `WebView2-Setup-Guide.txt` in the installation folder. Download the Evergreen Standalone Installer for the target Windows architecture on a connected PC, copy it to the offline PC, run it, then reopen ToolKnit. [Bilingual WebView2 setup guide](https://github.com/ZihangDong/toolknit-desktop/blob/main/toolknit-desktop/src-tauri/windows/WebView2-Setup-Guide.txt)
+- The lightweight 3.5.0 Windows x64 installer is planned for distribution through Qicaiyun. Links to the installer and the SHA-256 checksum file will be published after the files are uploaded and verified.
+- The app requires Windows 10 version 1803 (build 17134) or later on x64, including Windows 11. Screen capture requires Windows 10 version 2004 or later.
+- The installer runs entirely offline. If ToolKnit reports a missing Microsoft Edge WebView2 Runtime at launch, open `WebView2-Setup-Guide.txt` in the installation folder. Download the Evergreen Standalone Installer for the target Windows architecture on a connected PC, copy it to the offline PC, run it, then reopen ToolKnit. [Bilingual WebView2 setup guide](../toolknit-desktop/src-tauri/windows/WebView2-Setup-Guide.txt)
 - **Uninstall and data cleanup.** Uninstall keeps user data by default. Optional cleanup shows a preview and reports what was removed, with a retry option if cleanup fails. If screen recording, batch conversion, or local transcription is active, you can wait, stop and keep completed outputs, or cancel uninstall.
 - Some recording formats, media processing, and other optional features use on-demand FFmpeg, LibreOffice, or local models.
 - The source offers 78 CLI/MCP capabilities. The npm CLI/MCP package is distributed independently. Version 3.3.0 was published on November 15, 2026. [Published npm version](https://www.npmjs.com/package/@toolknit/cli/v/3.3.0)
