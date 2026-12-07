@@ -1,7 +1,7 @@
 import { readFile, mkdtemp, rm, stat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { testTempDir } from './lib/test-workspace.mjs';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -68,7 +68,7 @@ async function worker() {
 await Promise.all([worker(), worker(), worker()]);
 const verified = [];
 if (process.argv.includes('--verify-small') || process.argv.includes('--verify-office') || process.argv.includes('--verify-ocr')) {
-  const directory = await mkdtemp(join(tmpdir(), 'toolknit-source-audit-'));
+  const directory = await mkdtemp(join(testTempDir(), 'toolknit-source-audit-'));
   try {
     const ffmpegBytes = Number(dependencies.match(/FFMPEG_ARCHIVE_BYTES: u64 = ([\d_]+)/)[1].replaceAll('_', ''));
     const ffmpegHash = dependencies.match(/FFMPEG_ARCHIVE_SHA256: &str =\s*"([a-f\d]+)"/)[1];

@@ -7,7 +7,7 @@ mod audio_clip_backend_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock must be after epoch")
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!("toolknit-audio-clip-{}", suffix));
+        let directory = crate::test_temp_dir().join(format!("toolknit-audio-clip-{}", suffix));
         std::fs::create_dir_all(&directory).expect("create test directory");
         directory
     }

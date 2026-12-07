@@ -1,4 +1,5 @@
 use super::quick_screenshot::Rect;
+use super::core_runtime::capture_diagnostics as trace;
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{
@@ -14,10 +15,13 @@ mod annotation_input;
 #[cfg(windows)]
 mod annotation_overlay;
 mod format;
+pub(super) mod diagnostics;
 mod history;
 pub(super) mod hotkeys;
 #[cfg(windows)]
 mod media;
+#[cfg(windows)]
+mod pending_save;
 #[cfg(windows)]
 mod profiles;
 mod timeline;
@@ -28,6 +32,8 @@ mod visuals;
 mod webcam;
 #[cfg(windows)]
 mod windows_capture;
+#[cfg(windows)]
+pub(super) use windows_capture::dispatch_encoder_preflight;
 use format::VideoOutput;
 use timeline::RecordingTimeline;
 
@@ -179,6 +185,10 @@ struct Recording {
     controls: Option<Arc<Mutex<LiveControls>>>,
     toolbar_exclusion_failed: bool,
     volume_count: usize,
+    operation_id: Option<String>,
+    interruptions: Vec<String>,
+    #[cfg(windows)]
+    pending_save_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -208,6 +218,10 @@ struct AudioStatus {
 #[derive(Default)]
 struct LiveControls {
     annotation: Annotation,
+    #[cfg(all(test, windows))]
+    fail_encoder_start: bool,
+    #[cfg(all(test, windows))]
+    fail_encoder_checkpoint: bool,
     #[cfg(windows)]
     toolbar_window: windows::Win32::Foundation::HWND,
     clear_annotations: bool,
@@ -228,6 +242,38 @@ impl RecordingState {
     }
 }
 
+pub(super) fn initialize_interruptions(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let state = app.state::<RecordingState>();
+        let pending = trace::pending();
+        for id in &pending {
+            trace::worker(Some(id.clone()), || trace::failure("TK-REC-006", "interrupted", "previous-process-exited"));
+        }
+        state.lock().interruptions = pending;
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+fn acknowledge_interruption(state: &RecordingState, id: &str) -> Result<(), &'static str> {
+    #[cfg(windows)]
+    {
+        let mut recording = state.lock();
+        if !recording.interruptions.iter().any(|value| value == id) { return Ok(()); }
+        let path = trace::markers().map_err(|_| "recoveryFailed")?.join(id);
+        match std::fs::remove_file(path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return Err("recoveryFailed"),
+        }
+        recording.interruptions.retain(|value| value != id);
+    }
+    #[cfg(not(windows))]
+    let _ = (state, id);
+    Ok(())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Status {
@@ -240,12 +286,16 @@ struct Status {
     marker_count: usize,
     markers: Vec<u64>,
     low_space: bool,
+    video_stalled: bool,
+    audio_disconnected: Option<&'static str>,
     annotation: Annotation,
     camera_visible: bool,
     camera_configured: bool,
     camera_rect: Option<NormalizedRect>,
     toolbar_exclusion_failed: bool,
     volume_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation_id: Option<String>,
 }
 
 impl Recording {
@@ -273,6 +323,16 @@ impl Recording {
             marker_count: self.markers.len(),
             markers: self.markers.clone(),
             low_space: self.low_space(),
+            video_stalled: self.timeline.video_stalled(elapsed_ms, self.phase == Phase::Recording),
+            audio_disconnected: controls.as_ref().and_then(|value| {
+                if value.microphone.disconnected {
+                    Some("microphoneDisconnected")
+                } else if value.system_sound.disconnected {
+                    Some("systemDisconnected")
+                } else {
+                    None
+                }
+            }),
             annotation: controls
                 .as_ref()
                 .map_or(Annotation::Off, |value| value.annotation),
@@ -283,11 +343,15 @@ impl Recording {
             camera_rect: controls.as_ref().and_then(|value| value.camera),
             toolbar_exclusion_failed: self.toolbar_exclusion_failed,
             volume_count: self.volume_count,
+            operation_id: self.operation_id.clone(),
         }
     }
 
     fn stop(&mut self) {
         if let Some(stop) = &self.stop {
+            if self.phase != Phase::Saving {
+                trace::worker(self.operation_id.clone(), || trace::stage("recording", "save", "started"));
+            }
             self.timeline.lock().stop(Instant::now());
             stop.store(true, Ordering::Release);
             self.phase = Phase::Saving;
@@ -296,6 +360,7 @@ impl Recording {
 
     fn pause(&mut self) {
         if self.phase == Phase::Recording {
+            trace::worker(self.operation_id.clone(), || trace::stage("recording", "pause", "ok"));
             self.timeline.lock().pause(Instant::now());
             self.phase = Phase::Paused;
         }
@@ -303,6 +368,7 @@ impl Recording {
 
     fn resume(&mut self) {
         if self.phase == Phase::Paused {
+            trace::worker(self.operation_id.clone(), || trace::stage("recording", "resume", "ok"));
             self.timeline.lock().resume(Instant::now());
             self.phase = Phase::Recording;
         }
@@ -451,6 +517,11 @@ pub(super) fn request_stop(app: &AppHandle) {
     update_tray(app);
 }
 
+#[cfg(windows)]
+pub(super) fn has_active_recording(app: &AppHandle) -> bool {
+    app.state::<RecordingState>().lock().stop.is_some()
+}
+
 fn toggle_pause(app: &AppHandle) {
     let state = app.state::<RecordingState>();
     let mut recording = state.lock();
@@ -498,6 +569,7 @@ pub(super) fn on_exit_requested(
 pub(crate) enum RecordingRequest {
     Sources,
     PickRegion,
+    #[serde(rename_all = "camelCase")]
     Start {
         source: String,
         path: String,
@@ -505,7 +577,23 @@ pub(crate) enum RecordingRequest {
         audio: AudioOptions,
         #[serde(default)]
         options: RecordingOptions,
+        operation_id: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    Preflight {
+        source: String,
+        path: String,
+        #[serde(default)]
+        audio: AudioOptions,
+        #[serde(default)]
+        options: RecordingOptions,
+        operation_id: Option<String>,
+        #[serde(default)]
+        test_encoder: bool,
+    },
+    Interruptions,
+    #[serde(rename_all = "camelCase")]
+    AcknowledgeInterruption { operation_id: String },
     AudioDevices,
     #[serde(rename_all = "camelCase")]
     AudioLevels {
@@ -583,6 +671,8 @@ pub(crate) enum RecordingRequest {
     #[serde(rename_all = "camelCase")]
     Trim {
         id: Option<i64>,
+        #[serde(default)]
+        input_path: Option<String>,
         path: String,
         start_ms: u64,
         end_ms: u64,
@@ -627,6 +717,10 @@ pub(crate) enum RecordingRequest {
     Recoveries,
     Recover {
         id: String,
+        path: Option<String>,
+    },
+    RetrySave {
+        path: String,
     },
 }
 
@@ -635,7 +729,7 @@ fn allow_preview(app: &AppHandle, input: &std::path::Path) -> Result<(), &'stati
     app.asset_protocol_scope()
         .allow_file(input)
         .map_err(|error| {
-            log::warn!("Screen recording preview: {error}");
+            diagnostics::warn("TK-REC-001", "source-preview", error);
             "previewFailed"
         })
 }
@@ -675,6 +769,65 @@ fn edit_input(
     Ok((history::file(&path)?, Vec::new(), None))
 }
 
+#[cfg(all(test, windows))]
+mod edit_input_tests {
+    use super::{edit_input, history, RecordingRequest};
+
+    #[test]
+    fn trim_request_preserves_the_previewed_path_and_accepts_legacy_requests() {
+        let mut request = serde_json::json!({
+            "action": "trim", "id": null, "inputPath": "C:/Videos/preview.mp4",
+            "path": "C:/Videos/trim.mp4", "startMs": 0, "endMs": 2000
+        });
+        let parsed: RecordingRequest = serde_json::from_value(request.clone()).unwrap();
+        assert!(matches!(parsed, RecordingRequest::Trim { input_path: Some(path), .. }
+            if path == "C:/Videos/preview.mp4"));
+        request.as_object_mut().unwrap().remove("inputPath");
+        let parsed: RecordingRequest = serde_json::from_value(request).unwrap();
+        assert!(matches!(parsed, RecordingRequest::Trim { input_path: None, .. }));
+    }
+
+    #[test]
+    fn explicit_edit_path_cannot_be_replaced_by_a_newer_recording() {
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = crate::test_temp_dir().join(format!(
+            "recording-edit-input-{}-{run}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let previewed = root.join("previewed.mp4");
+        let latest = root.join("latest.mp4");
+        std::fs::write(&previewed, b"previewed recording").unwrap();
+        std::fs::write(&latest, b"newer recording").unwrap();
+        let current = Some((latest.to_string_lossy().into_owned(), vec![500]));
+        let (input, markers, id) = edit_input(
+            None,
+            current.clone(),
+            Some(previewed.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        assert_eq!(input, history::file(previewed.to_str().unwrap()).unwrap());
+        assert!(
+            markers.is_empty(),
+            "newer recording markers must not leak into the edit"
+        );
+        assert_eq!(id, None);
+
+        std::fs::remove_file(&previewed).unwrap();
+        assert_eq!(
+            edit_input(None, current, Some(previewed.to_string_lossy().into_owned())),
+            Err("historyFileUnavailable"),
+            "a missing preview must fail instead of editing the latest recording"
+        );
+        assert_eq!(std::fs::read(&latest).unwrap(), b"newer recording");
+        std::fs::remove_file(&latest).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn screen_recording(
     app: AppHandle,
@@ -710,7 +863,7 @@ pub(crate) async fn screen_recording(
             let mut recording = state.lock();
             recording.picking_region = false;
             if let Some(region) = selection.map_err(|error| {
-                log::warn!("Recording region picker: {error}");
+                diagnostics::warn("TK-REC-001", "region-picker", error);
                 "regionPickerFailed"
             })? {
                 recording.region = Some(region);
@@ -721,7 +874,39 @@ pub(crate) async fn screen_recording(
             path,
             audio,
             options,
-        } => start_with_options(&app, source, path, audio, options)?,
+            operation_id,
+        } => {
+            let id = trace::operation(operation_id.as_deref());
+            trace::scope(id, async {
+                trace::stage("recording", "start", "started");
+                start_with_options(&app, source, path, audio, options)
+                    .inspect_err(|code| trace::failure(diagnostics::recording_id(code), "start", code))
+            }).await?;
+        }
+        RecordingRequest::Preflight { source, path, audio, options, operation_id, test_encoder } => {
+            #[cfg(windows)]
+            {
+                let id = trace::operation(operation_id.as_deref());
+                let region = state.lock().region.clone();
+                let worker_id = id.clone();
+                let checks = blocking(move || trace::worker(worker_id, || {
+                    Ok(windows_capture::preflight(&source, &path, audio, &options, region.as_ref(), test_encoder))
+                })).await?;
+                return Ok(serde_json::json!({ "operationId": id, "checks": checks }));
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (source, path, audio, options, operation_id, test_encoder);
+                return Err("unavailable");
+            }
+        }
+        RecordingRequest::Interruptions => {
+            return Ok(serde_json::json!(state.lock().interruptions));
+        }
+        RecordingRequest::AcknowledgeInterruption { operation_id } => {
+            acknowledge_interruption(&state, &operation_id)?;
+            return Ok(serde_json::Value::Null);
+        }
         RecordingRequest::Mark => mark(&app),
         RecordingRequest::CycleAnnotation => cycle_annotation(&app),
         RecordingRequest::ShowToolbar => {
@@ -920,6 +1105,7 @@ pub(crate) async fn screen_recording(
         #[cfg(windows)]
         RecordingRequest::Trim {
             id,
+            input_path,
             path,
             start_ms,
             end_ms,
@@ -927,7 +1113,7 @@ pub(crate) async fn screen_recording(
         } => {
             let current = last_recording(&state);
             let output = blocking(move || {
-                let (input, markers, id) = edit_input(id, current, None)?;
+                let (input, markers, id) = edit_input(id, current, input_path)?;
                 media::edit(
                     &input,
                     &path,
@@ -1050,7 +1236,7 @@ pub(crate) async fn screen_recording(
             return Ok(serde_json::json!(blocking(media::recoveries).await?));
         }
         #[cfg(windows)]
-        RecordingRequest::Recover { id } => {
+        RecordingRequest::Recover { id, path } => {
             {
                 let mut recording = state.lock();
                 if recording.stop.is_some() || recording.recovering {
@@ -1058,15 +1244,88 @@ pub(crate) async fn screen_recording(
                 }
                 recording.recovering = true;
             }
+            let pending_id = pending_save::matches(&id).then(|| id.clone());
             let recovered = blocking(move || {
-                let path = media::recover(&id)?;
-                let duration = media::duration(&path).unwrap_or_default();
-                let _ = history::record(&path.to_string_lossy(), duration);
-                Ok(path)
+                if pending_save::matches(&id) {
+                    let job = pending_save::load(&id)?;
+                    let operation_id = job.operation_id.clone().filter(|id| trace::valid(id));
+                    return trace::worker(operation_id, || {
+                        trace::stage("recording", "recover-pending-save", "started");
+                        let path = job.save(path.as_deref()).inspect_err(|code| {
+                            trace::failure(diagnostics::recording_id(code), "recover-pending-save", code);
+                        })?;
+                        let history_failed = history::record_capture(
+                            &path.to_string_lossy(), job.duration_ms, &job.markers,
+                        ).is_err();
+                        clear_pending_save(&id);
+                        trace::stage("recording", "recover-pending-save", "ok");
+                        Ok((path, None, history_failed))
+                    });
+                }
+                let operation_id = media::recovery_operation(&id);
+                let path = trace::worker(operation_id.clone(), || {
+                    let path = media::recover(&id, path.as_deref())?;
+                    let duration = media::duration(&path).unwrap_or_default();
+                    let _ = history::record_capture(&path.to_string_lossy(), duration, &[]);
+                    Ok::<_, &'static str>(path)
+                })?;
+                Ok((path, operation_id, false))
             })
             .await;
-            state.lock().recovering = false;
-            return Ok(serde_json::json!(recovered?));
+            let (path, operation_id) = {
+                let mut recording = state.lock();
+                recording.recovering = false;
+                let (path, operation_id, history_failed) = recovered?;
+                if pending_id.is_some() && recording.pending_save_id == pending_id {
+                    recording.pending_save_id = None;
+                    recording.path = Some(path.to_string_lossy().into_owned());
+                    recording.error = None;
+                    recording.history_write_failed = history_failed;
+                }
+                (path, operation_id)
+            };
+            if let Some(id) = operation_id { let _ = acknowledge_interruption(&state, &id); }
+            return Ok(serde_json::json!(path));
+        }
+        #[cfg(windows)]
+        RecordingRequest::RetrySave { path } => {
+            let (source, operation_id, markers, elapsed, pending_id) = {
+                let mut recording = state.lock();
+                if recording.stop.is_some() || recording.recovering {
+                    return Err("busy");
+                }
+                if recording.phase != Phase::Saved || recording.error != Some("savedTemporary") {
+                    return Err("recoveryUnavailable");
+                }
+                let source = std::path::PathBuf::from(recording.path.as_deref().ok_or("recoveryUnavailable")?);
+                let elapsed = recording.timeline.lock().elapsed(Instant::now()).as_millis() as u64;
+                recording.recovering = true;
+                (source, recording.operation_id.clone(), recording.markers.clone(), elapsed, recording.pending_save_id.clone())
+            };
+            let saved = blocking(move || trace::worker(operation_id, || {
+                trace::stage("recording", "retry-save", "started");
+                let result = (|| -> Result<_, &'static str> {
+                    pending_save::save_copy(&source, &path)?;
+                    let history_failed = history::record_capture(&path, elapsed, &markers).is_err();
+                    if let Some(id) = pending_id.as_deref() {
+                        clear_pending_save(id);
+                    }
+                    Ok((path, history_failed))
+                })();
+                match &result {
+                    Ok(_) => trace::stage("recording", "retry-save", "ok"),
+                    Err(code) => trace::failure("TK-REC-004", "retry-save", code),
+                }
+                result
+            })).await;
+            let mut recording = state.lock();
+            recording.recovering = false;
+            let (path, history_failed) = saved?;
+            recording.pending_save_id = None;
+            recording.path = Some(path);
+            recording.error = None;
+            recording.history_write_failed = history_failed;
+            return Ok(serde_json::json!(recording.status()));
         }
         #[cfg(not(windows))]
         RecordingRequest::Profiles
@@ -1090,7 +1349,8 @@ pub(crate) async fn screen_recording(
         | RecordingRequest::SaveChapterTitles { .. }
         | RecordingRequest::ExportChapters { .. }
         | RecordingRequest::Recoveries
-        | RecordingRequest::Recover { .. } => return Err("unavailable"),
+        | RecordingRequest::Recover { .. }
+        | RecordingRequest::RetrySave { .. } => return Err("unavailable"),
         RecordingRequest::Pause => state.lock().pause(),
         RecordingRequest::Resume => state.lock().resume(),
         RecordingRequest::Stop => request_stop(&app),
@@ -1133,6 +1393,10 @@ pub(crate) async fn screen_recording(
                 recording.error = None;
                 recording.history_write_failed = false;
                 recording.volume_count = 0;
+                #[cfg(windows)]
+                {
+                    recording.pending_save_id = None;
+                }
             }
             return Ok(serde_json::json!({ "fileDeleted": file_deleted }));
         }
@@ -1164,6 +1428,13 @@ fn start_with_options(
 }
 
 #[cfg(windows)]
+fn clear_pending_save(id: &str) {
+    if let Err(code) = pending_save::clear(id) {
+        trace::warning("TK-REC-006", "pending-save-clear", code);
+    }
+}
+
+#[cfg(windows)]
 fn begin(
     app: &AppHandle,
     source: String,
@@ -1173,6 +1444,7 @@ fn begin(
     profile_region: Option<Region>,
 ) -> Result<(), &'static str> {
     options.validate_limits()?;
+    let operation_id = trace::current().or_else(|| trace::operation(None));
     let state = app.state::<RecordingState>();
     let stop = Arc::new(AtomicBool::new(false));
     let free_space = Arc::new(AtomicU64::new(u64::MAX));
@@ -1191,7 +1463,8 @@ fn begin(
     }));
     let (region, timeline) = {
         let mut recording = state.lock();
-        if recording.stop.is_some()
+        if super::uninstall::blocks_new_work()
+            || recording.stop.is_some()
             || recording.picking_region
             || recording.exiting
             || recording.recovering
@@ -1208,9 +1481,11 @@ fn begin(
             None
         };
         recording.phase = Phase::Starting;
+        recording.operation_id = operation_id.clone();
         recording.stop = Some(stop.clone());
         recording.timeline = Arc::new(RecordingTimeline::default());
         recording.path = None;
+        recording.pending_save_id = None;
         recording.error = None;
         recording.history_write_failed = false;
         recording.toolbar_exclusion_failed = false;
@@ -1229,9 +1504,12 @@ fn begin(
         stop.clone(),
         Some(capture_source.to_owned()),
         options.include_toolbar,
+        operation_id.clone(),
     );
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || trace::worker(operation_id, || {
+        let interruption = trace::Interruption::begin();
+        trace::stage("recording", "capture-worker", "started");
         let mut published = Vec::new();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             windows_capture::record_with_controls(
@@ -1254,6 +1532,7 @@ fn begin(
                     let state = app.state::<RecordingState>();
                     let mut recording = state.lock();
                     if recording.phase == Phase::Starting {
+                        trace::stage("recording", "capture", "ok");
                         recording.phase = Phase::Recording;
                     }
                 },
@@ -1264,6 +1543,16 @@ fn begin(
             )
         }))
         .unwrap_or(Err("captureFailed"));
+        match &result {
+            Ok(Some((_, warning))) => {
+                trace::stage("recording", "output", "ok");
+                if let Some(code) = warning.filter(|code| *code != "sourceDisconnected") {
+                    trace::warning(diagnostics::recording_id(code), "recording-result", code);
+                }
+            }
+            Ok(None) => trace::stage("recording", "output", "cancelled"),
+            Err(code) => trace::failure(diagnostics::recording_id(code), "recording-result", code),
+        }
         let error = match result {
             Ok(Some((path, warning))) => {
                 if !published.last().is_some_and(|part| part.0 == path) {
@@ -1278,9 +1567,9 @@ fn begin(
         let all_markers = app.state::<RecordingState>().lock().markers.clone();
         let volume_count = published.len();
         let mut history_write_failed = false;
+        let mut pending_id = None;
         let mut last = None;
-        for (index, (path, from, to)) in published.into_iter().enumerate() {
-            let path = path.to_string_lossy().into_owned();
+        for (index, (output, from, to)) in published.into_iter().enumerate() {
             let (from, to) = (from.as_millis() as u64, to.as_millis() as u64);
             let markers: Vec<_> = all_markers
                 .iter()
@@ -1291,11 +1580,19 @@ fn begin(
                 })
                 .map(|marker| marker - from)
                 .collect();
-            history_write_failed |=
-                history::record_marked(&path, to.saturating_sub(from), &markers).is_err();
-            last = Some((path, markers));
+            let duration = to.saturating_sub(from);
+            if error == Some("savedTemporary") && index + 1 == volume_count {
+                match pending_save::remember(&output, std::path::Path::new(&path), duration, &markers) {
+                    Ok(id) => pending_id = Some(id),
+                    Err(code) => trace::warning("TK-REC-006", "pending-save-write", code),
+                }
+            }
+            let output = output.to_string_lossy().into_owned();
+            history_write_failed |= history::record_capture(&output, duration, &markers).is_err();
+            last = Some((output, markers));
         }
 
+        drop(interruption);
         let state = app.state::<RecordingState>();
         {
             let mut recording = state.lock();
@@ -1303,6 +1600,7 @@ fn begin(
             recording.stop = None;
             recording.controls = None;
             recording.error = error;
+            recording.pending_save_id = pending_id;
             if let Some((path, markers)) = last {
                 recording.path = Some(path);
                 recording.markers = markers;
@@ -1318,6 +1616,6 @@ fn begin(
             }
         }
         update_tray(&app);
-    });
+    }));
     Ok(())
 }

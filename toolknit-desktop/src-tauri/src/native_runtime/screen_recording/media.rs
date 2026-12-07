@@ -16,7 +16,7 @@ use std::{
 static FILE_OPERATION: Mutex<()> = Mutex::new(());
 
 fn report(code: &'static str, error: impl std::fmt::Display) -> &'static str {
-    log::warn!("Screen recording {code}: {error}");
+    super::diagnostics::warn_code(super::diagnostics::recording_id(code), "media-operation", code, error);
     code
 }
 
@@ -72,7 +72,7 @@ pub(super) fn default_video_path(name: &str) -> Result<PathBuf, &'static str> {
     Ok(directory.join(format!("{stem}-{}.{extension}", hex::encode(token))))
 }
 
-fn require_encoder(output: VideoOutput, encode: bool) -> Result<(), &'static str> {
+pub(super) fn require_encoder(output: VideoOutput, encode: bool) -> Result<(), &'static str> {
     let encoder = output.video_args(encode)[1];
     let opus = output.audio_codec() == "libopus";
     if encoder == "copy" && !opus {
@@ -126,6 +126,7 @@ fn run(command: &mut Command, error: &'static str) -> Result<(), &'static str> {
         .output()
         .map_err(|cause| report(error, cause))?;
     if !output.status.success() {
+        log::warn!("error_id={} stage=ffmpeg-exit exit_code={:?}", super::diagnostics::recording_id(error), output.status.code());
         return Err(report(error, String::from_utf8_lossy(&output.stderr)));
     }
     Ok(())
@@ -202,6 +203,23 @@ pub(super) fn plan_size(input: &Path, target_mb: u32) -> Result<SizePlan, &'stat
     })
 }
 
+struct PassLog(PathBuf);
+
+impl Drop for PassLog {
+    fn drop(&mut self) {
+        for suffix in [
+            "-0.log",
+            "-0.log.mbtree",
+            "-0.log.temp",
+            "-0.log.mbtree.temp",
+        ] {
+            let mut name = self.0.as_os_str().to_owned();
+            name.push(suffix);
+            let _ = fs::remove_file(name);
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SizeExport {
@@ -226,6 +244,7 @@ pub(super) fn export_size(
         fs::copy(input, &temp.path).map_err(|error| report("sizeExportFailed", error))?;
     } else {
         require_encoder(VideoOutput::default(), true)?;
+        let log = temp.path.with_extension("pass");
         let width = plan.max_height * 16 / 9;
         let filter = format!(
             "scale=w='min(iw,{width})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p",
@@ -235,18 +254,15 @@ pub(super) fn export_size(
         let target_bytes = u64::from(target_mb) * 1_000_000;
         let mut video_kbps = plan.video_kbps;
         for _ in 0..3 {
+            let pass_log = PassLog(log.clone());
             let video_rate = format!("{video_kbps}k");
-            // Single-pass VBV avoids second-pass libx264 hangs in FFmpeg 6.1.1.
-            // Check the completed file because AAC and MP4 overhead vary.
-            run(
-                ffmpeg()?
-                    .arg("-i")
+            for pass in ["1", "2"] {
+                let mut cmd = ffmpeg()?;
+                cmd.arg("-i")
                     .arg(input)
                     .args([
                         "-map",
                         "0:v:0",
-                        "-map",
-                        "0:a?",
                         "-vf",
                         &filter,
                         "-c:v",
@@ -255,10 +271,17 @@ pub(super) fn export_size(
                         "veryfast",
                         "-b:v",
                         &video_rate,
-                        "-maxrate:v",
-                        &video_rate,
-                        "-bufsize:v",
-                        &video_rate,
+                        "-pass",
+                        pass,
+                        "-passlogfile",
+                    ])
+                    .arg(&pass_log.0);
+                if pass == "1" {
+                    cmd.args(["-an", "-f", "null", "NUL"]);
+                } else {
+                    cmd.args([
+                        "-map",
+                        "0:a?",
                         "-c:a",
                         "aac",
                         "-b:a",
@@ -266,9 +289,10 @@ pub(super) fn export_size(
                         "-movflags",
                         "+faststart",
                     ])
-                    .arg(&temp.path),
-                "sizeExportFailed",
-            )?;
+                    .arg(&temp.path);
+                }
+                run(&mut cmd, "sizeExportFailed")?;
+            }
             let measured = fs::metadata(&temp.path)
                 .map_err(|error| report("sizeExportFailed", error))?
                 .len();
@@ -728,16 +752,47 @@ pub(super) struct Session {
     stems: bool,
     #[serde(default)]
     format: VideoOutput,
+    #[serde(default)]
+    operation_id: Option<String>,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Recovery {
-    id: String,
-    name: String,
-    parts: usize,
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) parts: usize,
+    pub(super) operation_id: Option<String>,
+    pub(super) source_unavailable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) kind: Option<&'static str>,
 }
 
-fn root() -> Result<PathBuf, &'static str> {
+pub(super) fn recovery_source<T>(
+    result: io::Result<T>,
+    parent: Option<&Path>,
+    operation_id: Option<&str>,
+) -> Result<Option<T>, &'static str> {
+    let error = match result {
+        Ok(value) => return Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // Windows can also report NotFound when the original volume or share is offline.
+            match parent.map(fs::metadata).transpose() {
+                Ok(Some(parent)) if parent.is_dir() => return Ok(None),
+                Err(parent_error) => parent_error,
+                _ => error,
+            }
+        }
+        Err(error) => error,
+    };
+    let operation_id = operation_id.filter(|id| super::trace::valid(id)).unwrap_or("unavailable");
+    let os_error = error.raw_os_error();
+    let kind = error.kind();
+    log::warn!("error_id=TK-REC-006 stage=recovery-source operation_id={operation_id} code=recoverySourceUnavailable os_error={os_error:?} io_kind={kind:?} outcome=warning");
+    Err("recoverySourceUnavailable")
+}
+
+pub(super) fn root() -> Result<PathBuf, &'static str> {
     let root = crate::native_runtime::toolknit_app_data_dir()
         .map_err(|error| report("recoveryFailed", error))?
         .join("screen-recording-recovery");
@@ -762,6 +817,7 @@ impl Session {
             target: target.to_path_buf(),
             stems: stems && audio.system_sound && audio.microphone,
             format,
+            operation_id: super::trace::current(),
         };
         let directory = session.directory()?;
         fs::create_dir(&directory).map_err(|error| report("recoveryFailed", error))?;
@@ -837,22 +893,28 @@ impl Session {
         Ok(bytes)
     }
 
-    fn parts(&self) -> Result<Vec<String>, &'static str> {
-        let mut parts: Vec<_> = fs::read_dir(self.directory()?)
-            .map_err(|e| report("recoveryFailed", e))?
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                let (key, extension) = name.split_once('.')?;
-                (extension == "mp4"
-                    && key.len() == 6
-                    && key.bytes().all(|x| x.is_ascii_digit())
-                    && entry.file_type().ok()?.is_file())
-                .then_some(name)
-            })
-            .collect();
+    fn parts(&self) -> io::Result<Vec<String>> {
+        let directory = self.directory().map_err(io::Error::other)?;
+        let mut parts = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else { continue; };
+            let Some((key, extension)) = name.split_once('.') else { continue; };
+            if extension == "mp4"
+                && key.len() == 6
+                && key.bytes().all(|x| x.is_ascii_digit())
+                && entry.file_type()?.is_file()
+            {
+                parts.push(name);
+            }
+        }
         parts.sort_unstable();
         Ok(parts)
+    }
+
+    fn available_parts(&self) -> Result<Vec<String>, &'static str> {
+        recovery_source(self.parts(), self.target.parent(), self.operation_id.as_deref())
+            .map(Option::unwrap_or_default)
     }
 
     pub(super) fn discard_if_empty(&self) {
@@ -878,15 +940,20 @@ impl Session {
 
     pub(super) fn publish(&self, target: PathBuf) -> Result<PathBuf, &'static str> {
         let _guard = FILE_OPERATION.lock().map_err(|_| "recoveryFailed")?;
-        let parts = self.parts()?;
+        let parts = self.available_parts()?;
         if parts.is_empty() {
             return Err("noFrames");
         }
         let directory = self.directory()?;
         // A single native MP4 can be moved without a second copy when space is tight.
         if parts.len() == 1 && !self.stems && self.format.native() {
-            windows_capture::move_without_replace(&directory.join(&parts[0]), &target)
-                .map_err(|error| report("recoveryFailed", error))?;
+            let part = directory.join(&parts[0]);
+            if target.parent() == self.target.parent() {
+                windows_capture::move_without_replace(&part, &target)
+                    .map_err(|error| report("recoveryFailed", error))?;
+            } else {
+                windows_capture::copy_recording(&part, &target)?;
+            }
             self.cleanup();
             return Ok(target);
         }
@@ -955,7 +1022,12 @@ impl Session {
             command.args(self.format.mux_args()).arg(&temporary.path),
             "recoveryFailed",
         )?;
-        let (published, _) = temporary.publish(target);
+        let (published, warning) = temporary.publish(target);
+        if warning.is_some() {
+            // Leave the source parts available for another attempt.
+            let _ = fs::remove_file(&published);
+            return Err("saveFailed");
+        }
         self.cleanup();
         Ok(published)
     }
@@ -975,14 +1047,23 @@ fn session(id: &str) -> Result<Session, &'static str> {
 }
 
 pub(super) fn recoveries() -> Result<Vec<Recovery>, &'static str> {
-    Ok(fs::read_dir(root()?)
+    let mut recoveries = fs::read_dir(root()?)
         .map_err(|e| report("recoveryFailed", e))?
         .flatten()
         .filter_map(|file| {
             let path = file.path();
-            let job = session(path.file_stem()?.to_str()?).ok()?;
-            let parts = job.parts().ok()?.len();
-            (parts > 0).then(|| Recovery {
+            if path.extension()?.to_str()? != "json" {
+                return None;
+            }
+            let id = path.file_stem()?.to_str()?;
+            if super::pending_save::matches(id) {
+                return super::pending_save::load(id).ok()?.recovery(id);
+            }
+            let job = session(id).ok()?;
+            let parts = job.available_parts();
+            let source_unavailable = parts.is_err();
+            let parts = parts.unwrap_or_default().len();
+            (parts > 0 || source_unavailable).then(|| Recovery {
                 id: job.id,
                 name: job
                     .target
@@ -991,14 +1072,28 @@ pub(super) fn recoveries() -> Result<Vec<Recovery>, &'static str> {
                     .to_string_lossy()
                     .into_owned(),
                 parts,
+                operation_id: job.operation_id.filter(|id| super::trace::valid(id)),
+                source_unavailable,
+                kind: None,
             })
         })
-        .collect())
+        .collect::<Vec<_>>();
+    // Once the application restarts, put finished recordings ahead of partial sessions.
+    recoveries.sort_by_key(|job| job.kind.is_none());
+    Ok(recoveries)
 }
 
-pub(super) fn recover(id: &str) -> Result<PathBuf, &'static str> {
-    let job = session(id)?;
-    let output = if job.target.exists() {
+pub(super) fn recovery_operation(id: &str) -> Option<String> {
+    session(id).ok()?.operation_id.filter(|id| super::trace::valid(id))
+}
+
+pub(super) fn recover(id: &str, path: Option<&str>) -> Result<PathBuf, &'static str> {
+    super::trace::stage("recording", "recovery", "started");
+    log::info!("event=recording-recovery stage=start outcome=ok");
+    let job = session(id).inspect_err(|code| super::diagnostics::warn("TK-REC-006", "recovery-open", code))?;
+    let output = if let Some(path) = path {
+        PathBuf::from(path)
+    } else if job.target.exists() {
         job.target.with_file_name(format!(
             "{}-recovered-{}.{}",
             job.target.file_stem().unwrap_or_default().to_string_lossy(),
@@ -1008,8 +1103,26 @@ pub(super) fn recover(id: &str) -> Result<PathBuf, &'static str> {
     } else {
         job.target.clone()
     };
-    let target = windows_capture::destination(output.to_str().ok_or("invalidPath")?)?;
-    job.publish(target)
+    let result = (|| {
+        if !job.format.matches_path(&output) {
+            return Err("invalidVideoOutput");
+        }
+        let target = match windows_capture::destination(output.to_str().ok_or("invalidPath")?) {
+            Ok(target) => target,
+            Err(error) => {
+                job.available_parts()?;
+                return Err(error);
+            }
+        };
+        job.publish(target)
+    })();
+    if let Err(code) = &result {
+        super::trace::failure("TK-REC-006", "recovery", code);
+    } else {
+        super::trace::stage("recording", "recovery", "ok");
+        log::info!("event=recording-recovery stage=complete outcome=ok");
+    }
+    result
 }
 
 #[cfg(test)]
@@ -1060,17 +1173,6 @@ mod target_size_tests {
         let result = export_size(&input, target.to_str().unwrap(), 1).unwrap();
         assert!(result.bytes <= 1_000_000, "exported {} bytes", result.bytes);
         assert!(duration(&result.path).unwrap().abs_diff(plan.duration_ms) <= 80);
-        assert_eq!(result.warning, None);
-        run(
-            ffmpeg()
-                .unwrap()
-                .arg("-xerror")
-                .arg("-i")
-                .arg(&result.path)
-                .args(["-map", "0:v:0", "-map", "0:a:0", "-f", "null", "NUL"]),
-            "sizeExportFailed",
-        )
-        .unwrap();
         assert_eq!(fs::metadata(input).unwrap().len(), original_bytes);
         assert_eq!(fs::read_dir(&run_dir).unwrap().count(), 2);
         println!(

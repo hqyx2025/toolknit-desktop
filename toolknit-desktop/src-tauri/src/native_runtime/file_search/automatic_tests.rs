@@ -17,7 +17,7 @@ fn ordinary_discovery_publishes_results_and_cancels_without_service() {
         assert!(std::fs::metadata(&location.root).unwrap().is_dir());
     }
     println!("ORDINARY_DISCOVERY scopes={} ntfs={} elapsed_ms={}", locations.len(), locations.iter().filter(|v| v.fast).count(), started.elapsed().as_millis());
-    let base = std::env::temp_dir().join(format!("toolknit-auto-ordinary-{}", std::process::id()));
+    let base = crate::test_temp_dir().join(format!("toolknit-auto-ordinary-{}", std::process::id()));
     std::fs::create_dir(&base).unwrap();
     struct Cleanup(PathBuf);
     impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
@@ -63,7 +63,7 @@ fn automatic_discovery_indexes_local_volumes_and_resumes() {
     let locations = discovery::discover(&[], &cancel).unwrap();
     println!("AUTO_DISCOVERY scopes={} accelerated_volumes={} elapsed_ms={}", locations.len(), locations.iter().filter(|v| v.fast).count(), started.elapsed().as_millis());
     assert!(!locations.is_empty());
-    let base = std::env::temp_dir().join(format!("toolknit-auto-index-test-{}", std::process::id()));
+    let base = crate::test_temp_dir().join(format!("toolknit-auto-index-test-{}", std::process::id()));
     std::fs::create_dir(&base).unwrap();
     struct Cleanup(PathBuf);
     impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
@@ -135,7 +135,7 @@ fn remote_smb_index_tracks_changes_and_recovers() {
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let name = format!("toolknit-smb-{}-{nonce}", std::process::id());
     let remote = share.join(&name);
-    let local = std::env::temp_dir().join(&name);
+    let local = crate::test_temp_dir().join(&name);
     const REMOTE_FILES: [&str; 3] = ["tkseed.txt", "tkadded.txt", "tkrenamed.txt"];
     struct Fixture(PathBuf, &'static [&'static str]);
     impl Drop for Fixture {

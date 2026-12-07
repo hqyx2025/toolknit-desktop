@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdir } from 'node:fs/promises';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { preview } from 'vite';
 
@@ -10,9 +9,14 @@ const releaseSeries = require('../package.json').version.split('.').slice(0, 2).
 const browserRequire = process.env.TOOLKNIT_TEST_MODULES
   ? createRequire(path.join(process.env.TOOLKNIT_TEST_MODULES, 'package.json')) : require;
 const { chromium } = browserRequire('playwright');
-const output = path.resolve('tmp/home-settings-browser');
-await mkdir(output, { recursive: true });
-const server = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 0, open: false } });
+const testRuns = path.resolve('tmp/test-runs');
+await mkdir(testRuns, { recursive: true });
+const output = await mkdtemp(path.join(testRuns, 'home-settings-browser-'));
+const server = await preview({
+  configFile: false,
+  build: { outDir: process.env.TOOLKNIT_TEST_DIST || 'dist' },
+  preview: { host: '127.0.0.1', port: 0, open: false },
+});
 const browser = await chromium.launch({ headless: true,
   ...(process.env.TOOLKNIT_TEST_BROWSER ? { executablePath: process.env.TOOLKNIT_TEST_BROWSER }
     : process.platform === 'win32' ? { channel: 'msedge' } : {}) });
@@ -24,7 +28,9 @@ const settle = () => page.waitForFunction(() => {
   const veil = document.querySelector('[data-tk-page-transition-veil]');
   return !veil || getComputedStyle(veil).visibility === 'hidden';
 });
-const newTools = ['batch-rename','clipboard-history','content-search','disk-space','document-compare','duplicate-file-cleanup','file-search','folder-automation','image-to-pdf','meeting-notes','ocr-editor','pdf-object-remove','pdf-to-ppt','pdf-to-scan','pdf-to-word','quick-launcher','quick-screenshot','subtitle-workbench','task-center','tool-workflows','word-to-pdf','xml-tools'];
+const newTools = ['batch-rename','clipboard-history','content-search','disk-space','document-compare','duplicate-file-cleanup','file-search','folder-automation','image-to-pdf','meeting-notes','ocr-editor','pdf-object-remove','pdf-redact','pdf-to-ppt','pdf-to-scan','pdf-to-word','quick-launcher','quick-screenshot','screen-recording','subtitle-workbench','table-scan','task-center','tool-workflows','word-to-pdf','xml-tools'];
+const releaseGroups = ['3.5', '3.4', '3.3', '3.2'];
+const releaseHeadings = releaseGroups.map(version => `V${version}`);
 const expandNewFeatures=async()=>{while(!await page.locator('#homeToolLoadMore').evaluate(node=>node.hidden))await page.locator('#homeToolLoadMoreButton').click();};
 const visibleTools = () => page.locator('#homeToolGrid [data-home-tool]').evaluateAll(nodes => nodes.map(node => node.dataset.homeTool).sort());
 const visibleReleaseGroups = () => page.locator('#homeToolGrid [data-release-version]').evaluateAll(nodes => nodes.map(node => node.dataset.releaseVersion));
@@ -54,14 +60,19 @@ const checkNewFeatures = async () => {
   await page.keyboard.press('Enter');
   await expandNewFeatures();
   assert.deepEqual(await visibleTools(), newTools);
-  assert.deepEqual(await visibleReleaseGroups(), ['3.4', '3.3', '3.2'], 'release groups list newest first');
-  assert.deepEqual(await page.locator('#homeToolGrid [data-release-version="3.4"] [data-home-tool]').evaluateAll(nodes => nodes.map(node => node.dataset.homeTool)), ['pdf-object-remove','pdf-to-ppt','ocr-editor','subtitle-workbench','meeting-notes','quick-launcher','content-search','document-compare','folder-automation','batch-rename','task-center','tool-workflows','disk-space','xml-tools']);
+  assert.deepEqual(await visibleReleaseGroups(), releaseGroups, 'release groups list newest first');
+  assert.equal(await page.locator('#homeToolGrid [data-release-version="3.5"] [data-home-tool="screen-recording"]').count(), 1);
+  assert.equal(await page.locator('#homeToolGrid [data-release-version="3.5"] [data-home-tool]').count(), 1);
+  assert.deepEqual(await page.locator('#homeToolGrid [data-release-version="3.4"] [data-home-tool]').evaluateAll(nodes => nodes.map(node => node.dataset.homeTool)), ['pdf-object-remove','pdf-to-ppt','pdf-redact','ocr-editor','table-scan','subtitle-workbench','meeting-notes','quick-launcher','content-search','document-compare','folder-automation','batch-rename','task-center','tool-workflows','disk-space','xml-tools']);
   assert.deepEqual(await page.locator('#homeToolGrid [data-release-version="3.3"] [data-home-tool]').evaluateAll(nodes => nodes.map(node => node.dataset.homeTool)), ['word-to-pdf', 'file-search']);
   assert.deepEqual(await page.locator('#homeToolGrid [data-release-version="3.2"] [data-home-tool]').evaluateAll(nodes => nodes.map(node => node.dataset.homeTool)),
     ['pdf-to-word', 'image-to-pdf', 'pdf-to-scan', 'quick-screenshot', 'duplicate-file-cleanup', 'clipboard-history']);
-  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-heading h3').allTextContents(), ['V3.4', 'V3.3', 'V3.2']);
+  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-heading h3').allTextContents(), releaseHeadings);
   const english = (await page.locator('html').getAttribute('lang') || '').startsWith('en');
-  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-count').allTextContents(), english ? ['14 tools', '2 tools', '6 tools'] : ['14 项工具', '2 项工具', '6 项工具']);
+  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-subtitle').allTextContents(), english
+    ? ['Planned update', 'Current version', 'Previous version', 'Previous version']
+    : ['计划更新', '当前版本', '往期版本', '往期版本']);
+  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-count').allTextContents(), english ? ['1 tool', '16 tools', '2 tools', '6 tools'] : ['1 项工具', '16 项工具', '2 项工具', '6 项工具']);
   assert.equal(await chip.getAttribute('aria-pressed'), 'true');
   assert.equal(await chip.locator('svg').count(), 1, 'new category uses a rendered icon');
   assert.equal(await page.locator('#homeToolLoadMore').evaluate(node => node.hidden), true);
@@ -69,7 +80,9 @@ const checkNewFeatures = async () => {
   assert.equal(await clearSearch.isHidden(), true, 'empty search hides the clear action');
   await search.fill('PDF');
   assert.equal(await clearSearch.isVisible(), true, 'query exposes the clear action');
-  assert.deepEqual(await visibleTools(), ['content-search','image-to-pdf', 'pdf-object-remove', 'pdf-to-ppt', 'pdf-to-scan', 'pdf-to-word', 'tool-workflows', 'word-to-pdf']);
+  assert.deepEqual(await visibleTools(), ['content-search','image-to-pdf', 'pdf-object-remove', 'pdf-redact', 'pdf-to-ppt', 'pdf-to-scan', 'pdf-to-word', 'tool-workflows', 'word-to-pdf']);
+  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-subtitle').allTextContents(), english
+    ? ['Current version', 'Previous version', 'Previous version'] : ['当前版本', '往期版本', '往期版本']);
   await search.fill('no-matching-tool-123');
   assert.equal(await page.locator('#homeToolGrid .tool-result-empty').count(), 1);
   await clearSearch.focus(); await page.keyboard.press('Enter');
@@ -95,9 +108,23 @@ const checkNewFeatures = async () => {
   assert.equal(await page.locator('#homeToolGrid .tool-result-card').count(), 12);
   assert.equal(await page.locator('#transitionMask .tk-mascot-lg').evaluate(node => getComputedStyle(node).animationPlayState), 'paused', 'hidden transition must not run its sprite');
   assert.equal(await page.locator('#marqueeTrack').evaluate(node => getComputedStyle(node).animationPlayState), 'paused', 'hidden feedback must not run its wide marquee');
+  await page.locator('#homeV2Settings').click();
+  await settle();
+  await page.locator('#helpLink').click();
+  await page.locator('#helpOverlay.visible').waitFor();
+  await page.locator('#helpNav [data-help-section="update"]').click();
+  const headings = await page.locator('#helpContentBody h3').allTextContents();
+  assert.deepEqual(headings.slice(0, 2), english
+    ? ['V3.5 planned update (unreleased)', 'V3.4 stable release']
+    : ['V3.5 计划更新（未发布）', 'V3.4 正式版记录']);
+  await page.locator('#helpBackBtn').click();
+  await page.locator('#settingsOverlay.visible').waitFor();
+  await page.locator('#settingsBack').click();
+  await settle();
 };
 const checkSupport = async (background, trigger, exit = 'escape') => {
   await page.locator(trigger).click();
+  await page.locator('#donationOverlay').waitFor({ state: 'attached' });
   await page.waitForFunction(() => getComputedStyle(document.querySelector('#donationOverlay')).opacity === '1');
   assert.equal(await page.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('#donationOverlay')?.id), 'donationOverlay', 'support is above the current page');
   assert.equal(await page.locator(background).evaluate(n => n.inert), true, 'background is suspended');
@@ -276,8 +303,8 @@ try {
     }
     await page.locator('[data-home-category="new"]').click();
     await expandNewFeatures();
-    assert.deepEqual(await visibleReleaseGroups(), ['3.4', '3.3', '3.2'], `${theme}: newest release first`);
-    assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-heading h3').allTextContents(), ['V3.4', 'V3.3', 'V3.2']);
+    assert.deepEqual(await visibleReleaseGroups(), releaseGroups, `${theme}: newest release first`);
+    assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-heading h3').allTextContents(), releaseHeadings);
     for (const width of [1440, 1100, 1024, 720, 640]) {
       await page.setViewportSize({ width, height: width === 1440 ? 900 : 640 });
       await page.evaluate(() => document.fonts.ready);
@@ -285,7 +312,7 @@ try {
       await checkSponsorLayout();
       assert.deepEqual(await visibleTools(), newTools);
       assert.equal(await page.locator('#homeToolGrid .tool-result-card:visible').count(), newTools.length);
-      assert.equal(await page.locator('#homeToolGrid .tool-result-release-group:visible').count(), 3, `${theme} ${width}: release sections remain visible`);
+      assert.equal(await page.locator('#homeToolGrid .tool-result-release-group:visible').count(), releaseGroups.length, `${theme} ${width}: release sections remain visible`);
       await page.locator('#homeToolGrid').scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(output, `home-${theme}-${width}.png`), fullPage: true });
     }
@@ -306,11 +333,6 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await checkNewFeatures();
-  await page.locator('[data-home-category="new"]').click();
-  await expandNewFeatures();
-  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-heading h3').allTextContents(), ['V3.4', 'V3.3', 'V3.2']);
-  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-subtitle').allTextContents(), ['Current version', 'Previous version', 'Previous version']);
-  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-count').allTextContents(), ['14 tools', '2 tools', '6 tools']);
   await page.locator('#homeCustomTools').click();
   assert.equal(await page.locator('#customToolsTitle').innerText(), 'Tools tailored to your work');
   await page.keyboard.press('Escape');

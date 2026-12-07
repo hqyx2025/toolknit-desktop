@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { bindSortableFileList } from '../../shared/sortable-file-list.js';
 import { formatFileSize } from '../../shared/file-size.js';
@@ -46,7 +47,7 @@ export function createVideoConvertController({
   const successFormat = byId('videoConvertSuccessFormat');
   const successCount = byId('videoConvertSuccessCount');
   const plasmaBackground = byId('videoConvertPlasmaBg');
-  const lifecycle = createLifecycleScope({ onError: error => console.error('[Video Convert] cleanup:', error) });
+  const lifecycle = createLifecycleScope({ onError: error => reportFeatureFailure('video-convert', 'dispose', error) });
   let session = null;
   let queueScope = createLifecycleScope();
   let plasma = null;
@@ -174,7 +175,7 @@ export function createVideoConvertController({
         const { open } = await loadTauriDialog();
         const selected = await open({ multiple: true, filters: [{ name: 'Video Files', extensions: VIDEO_EXTENSIONS }] });
         if (Array.isArray(selected)) addFiles(selected.map(path => ({ name: fileNameFromPath(path), path, size: 0 })));
-      } catch (error) { console.error('[Video Convert] file picker failed:', error); }
+      } catch (error) { reportFeatureFailure('video-convert', 'file-open', error); }
       return;
     }
     const input = documentRef.createElement('input');
@@ -192,7 +193,7 @@ export function createVideoConvertController({
     if (completionTimer !== null) { clearTimeout(completionTimer); completionTimer = null; }
     setProgress(0, t('home.videoConvert.processing'), false);
     if (isTauri && wasProcessing) {
-      void tauriCorePromise.then(({ invoke }) => invoke('cancel_convert', { toolknitTaskTool: 'video-convert' })).catch(error => console.error('[Video Convert] cancel failed:', error));
+      void tauriCorePromise.then(({ invoke }) => invoke('cancel_convert', { toolknitTaskTool: 'video-convert' })).catch(error => reportFeatureFailure('video-convert', 'cancel', error));
     }
   }
 
@@ -328,15 +329,16 @@ export function createVideoConvertController({
     isTauri,
     overlay,
     scope: lifecycle,
-    isActive: () => overlay.classList.contains('visible'),
+    isActive: () => overlay.classList.contains('visible') && !document.querySelector('#quickLauncherOverlay.visible'),
     isBusy: () => processing,
     onVisibility: visible => setDropVisible(overlay, dropZone, visible),
     onDrop: path => addFiles([{ name: fileNameFromPath(path), path, size: 0 }]),
     onUnsupported: () => notify(t('home.videoConvert.selectionError'))
-  }).then(unlisten => { if (!disposed) nativeDropUnlisten = unlisten; else unlisten?.(); }).catch(error => console.warn('[Video Convert] native drop unavailable:', error));
+  }).then(unlisten => { if (!disposed) nativeDropUnlisten = unlisten; else unlisten?.(); }).catch(error => reportFeatureFailure('video-convert', 'drag-register', error));
 
   return {
     open,
+    openFiles(values) { if (disposed || processing) return false; addFiles(values); },
     close,
     dispose() {
       if (disposed) return;

@@ -1,3 +1,34 @@
+# ToolKnit Desktop 3.5.0
+
+This Windows x64 release is in preparation. Version 3.4.0 is the current stable desktop download.
+
+## What's in 3.5
+
+- **93 tools across 12 categories.**
+- **Screen recording.** Capture a display, window, or custom area with optional system audio, microphone, camera, and cursor effects. Pause, annotate, add markers, and recover interrupted recordings. Preview, trim, export, or send recordings to Subtitle Workbench.
+- **Images to PDF.** Drag a thumbnail or its handle to reorder pages as soon as they are imported. Hold the pointer at the top or bottom of a long list to keep it scrolling. The exported PDF follows the new page order.
+- **Shortcuts and diagnostics.** Manage global and in-app shortcuts in Settings. Check for conflicts or restore defaults. Screenshot and screen recording diagnostics show timelines and error IDs. Developers can enable F12 for the current session.
+- **Files, tasks, and subtitles.** Quick Launcher hands files off to compatible tools. Task Center recovers interrupted image conversion, image compression, audio conversion, and video conversion queues. Document Search updates its index incrementally. Subtitle Workbench can preview and cut media using text selections or burn subtitles into a video. Workflows adds two PDF presets.
+- **Interest and everyday tools.** Interest Calculator supports fractional terms, zero rates, paged schedules, and full CSV export. Crypto tools now have English translations. This release also improves large-file transfers, specific error messages, Markdown math and diagram loading, startup, and the update dialog.
+- **Reliability fixes.** Restored local meeting drafts, batch rename records and interrupted-operation recovery, and the safe-removal notice while a disk scan stops.
+
+## Setup and usage
+
+- The lightweight Windows x64 installer and its SHA-256 checksum will accompany the release. The app requires Windows 10 version 1803 (build 17134) or later on x64, including Windows 11. Screen capture requires Windows 10 version 2004 or later.
+- The installer runs entirely offline. If ToolKnit reports a missing Microsoft Edge WebView2 Runtime at launch, open `WebView2-Setup-Guide.txt` in the installation folder. Download the Evergreen Standalone Installer for the target Windows architecture on a connected PC, copy it to the offline PC, run it, then reopen ToolKnit. [Bilingual WebView2 setup guide](https://github.com/ZihangDong/toolknit-desktop/blob/main/toolknit-desktop/src-tauri/windows/WebView2-Setup-Guide.txt)
+- **Uninstall and data cleanup.** Uninstall keeps user data by default. Optional cleanup shows a preview and reports what was removed, with a retry option if cleanup fails. If screen recording, batch conversion, or local transcription is active, you can wait, stop and keep completed outputs, or cancel uninstall.
+- Some recording formats, media processing, and other optional features use on-demand FFmpeg, LibreOffice, or local models.
+- The source offers 78 CLI/MCP capabilities. The npm CLI/MCP package is distributed independently. Version 3.3.0 was published on November 15, 2026. [Published npm version](https://www.npmjs.com/package/@toolknit/cli/v/3.3.0)
+- Author-owned code uses MIT. File processing runs locally where supported. Explicit AI actions send the selected content to the configured provider. [Full changelog](https://github.com/ZihangDong/toolknit-desktop/blob/main/changelog.md)
+
+---
+
+## ToolKnit Desktop 3.4.0
+
+Released November 30, 2026. The lightweight installer was updated December 1, 2026. The Windows x64 stable release added PDF to PPT, meeting recording and notes, a document workspace, and Windows settings. It also improved AI PPT drafts, Word to PDF, and OCR text editing. [3.4 release notes and download](desktop-update.md#toolknit-desktop-340)
+
+---
+
 # ToolKnit Desktop 3.3.0
 
 Released November 15, 2026. Windows x64 production installer with F12 / DevTools disabled.

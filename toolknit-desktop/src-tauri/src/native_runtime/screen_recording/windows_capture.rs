@@ -10,7 +10,9 @@ use audio::AudioCapture;
 use serde::Serialize;
 use std::{
     fs::{self, OpenOptions},
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -27,6 +29,7 @@ use windows::{
             Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
         },
         Storage::FileSystem::{GetDiskFreeSpaceExW, MoveFileExW, MOVE_FILE_FLAGS},
+        System::Com::CoIncrementMTAUsage,
         System::SystemInformation::OSVERSIONINFOW,
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
@@ -72,7 +75,20 @@ struct Apartment;
 impl Apartment {
     fn enter() -> windows_recording::core::Result<Self> {
         unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-        Ok(Self)
+        let apartment = Self;
+        // windows-rs stores agile activation factories for the life of the process.
+        // Retain one MTA reference for the same lifetime so those caches survive idle workers.
+        static MTA: std::sync::OnceLock<Result<(), i32>> = std::sync::OnceLock::new();
+        if let Err(code) = *MTA.get_or_init(|| unsafe {
+            CoIncrementMTAUsage()
+                .map(|_| ())
+                .map_err(|error| error.code().0)
+        }) {
+            return Err(windows_recording::core::Error::from_hresult(
+                windows_recording::core::HRESULT(code),
+            ));
+        }
+        Ok(apartment)
     }
 }
 
@@ -98,7 +114,7 @@ fn check_support() -> Result<Apartment, &'static str> {
 }
 
 fn report(code: &'static str, error: impl std::fmt::Display) -> &'static str {
-    log::warn!("Screen recording ({code}): {error}");
+    super::diagnostics::warn_code(super::diagnostics::recording_id(code), "recording-operation", code, error);
     code
 }
 
@@ -366,6 +382,17 @@ pub(super) fn move_without_replace(source: &Path, target: &Path) -> windows::cor
     }
 }
 
+pub(super) fn copy_recording(source: &Path, target: &Path) -> Result<(), &'static str> {
+    let parent = target.parent().ok_or("invalidPath")?;
+    let extension = target.extension().and_then(|value| value.to_str()).ok_or("invalidPath")?;
+    let temp = TemporaryMp4::create_for(parent, extension)?;
+    fs::copy(source, &temp.path).map_err(|error| report("saveFailed", error))?;
+    OpenOptions::new().write(true).open(&temp.path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| report("saveFailed", error))?;
+    move_without_replace(&temp.path, target).map_err(|error| report("saveFailed", error))
+}
+
 impl Drop for TemporaryMp4 {
     fn drop(&mut self) {
         if !self.keep {
@@ -430,6 +457,158 @@ pub(super) fn audio_levels(
 ) -> Result<[Option<f32>; 2], &'static str> {
     let _apartment = check_support()?;
     audio::levels(system, mic, id).map_err(|error| report("audioFailed", error))
+}
+
+pub(super) fn preflight(source: &str, path: &str, audio: AudioOptions, options: &RecordingOptions, region: Option<&Region>, test_encoder: bool) -> Vec<super::trace::Check> {
+    let check = |key, id, result, blocking| super::trace::check("recording", key, id, result, blocking);
+    let apartment = check_support();
+    let bounds = apartment.as_ref().map_err(|code| *code).and_then(|_| {
+        let target = capture_item(if source == "region" {
+            &region.ok_or("invalidRegion")?.display
+        } else {
+            source
+        })?;
+        if let Some(region) = region.filter(|_| source == "region") {
+            if !matches!(&target, CaptureTarget::Monitor(monitor) if monitor_bounds(monitor).as_ref() == Some(&region.bounds)) {
+                return Err("regionDisplayChanged");
+            }
+            Ok(region.crop.clone())
+        } else {
+            target.bounds().ok_or("sourceGone")
+        }
+    });
+    let mut checks = vec![check("source", "TK-REC-001", bounds.as_ref().map(|_| ()).map_err(|code| *code), true)];
+    let output = check_output(path, options);
+    checks.push(check("directory", "TK-REC-004", output, true));
+    if apartment.is_ok() && (audio.system_sound || audio.microphone) {
+        let levels = audio::levels(audio.system_sound, audio.microphone, options.microphone_id.as_deref())
+            .map_err(|error| report("audioFailed", error));
+        if audio.system_sound {
+            checks.push(check("system-audio", "TK-REC-003", levels.and_then(|levels| levels[0].map(|_| ()).ok_or("systemSoundFailed")), true));
+        }
+        if audio.microphone {
+            checks.push(check("microphone", "TK-REC-003", levels.and_then(|levels| levels[1].map(|_| ()).ok_or("microphoneFailed")), true));
+        }
+    }
+    if options.recoverable || options.split_size_mb > 0 || options.separate_tracks || !options.output.native() {
+        checks.push(check("ffmpeg", "TK-REC-002", media::require_encoder(options.output, false), true));
+    }
+    if test_encoder {
+        if let Ok(bounds) = bounds {
+            let size = size_for_quality((bounds.width, bounds.height), options.quality);
+            let result = run_encoder_preflight(size, audio.system_sound || audio.microphone, options.quality);
+            let blocking = result == Err("nativeEncoderUnavailable");
+            checks.push(check("encoder", "TK-REC-002", result, blocking));
+        }
+    }
+    checks
+}
+
+fn check_output(path: &str, options: &RecordingOptions) -> Result<(), &'static str> {
+    destination(path).and_then(|path| {
+        if !options.output.valid() || !options.output.matches_path(&path) {
+            return Err("invalidVideoOutput");
+        }
+        if disk_space(&path)? < STOP_SPACE { return Err("lowSpaceStopped"); }
+        TemporaryMp4::create(path.parent().ok_or("invalidPath")?)?;
+        Ok(())
+    })
+}
+
+const ENCODER_PREFLIGHT_FLAG: &str = "--toolknit-encoder-preflight";
+const ENCODER_PROBE_ERROR: i32 = 2;
+const ENCODER_PROBE_INVALID: i32 = 3;
+
+fn run_encoder_preflight(size: (u32, u32), has_audio: bool, quality: Quality) -> Result<(), &'static str> {
+    let probe = TemporaryMp4::create(&std::env::temp_dir()).map_err(|_| "encoderProbeUnavailable")?;
+    let exe = std::env::current_exe().map_err(|_| "encoderProbeUnavailable")?;
+    let quality = match quality { Quality::Compact => "compact", Quality::Standard => "standard", Quality::High => "high" };
+    let mut child = Command::new(exe)
+        .arg(ENCODER_PREFLIGHT_FLAG)
+        .arg(&probe.path)
+        .arg(size.0.to_string())
+        .arg(size.1.to_string())
+        .arg(if has_audio { "audio" } else { "silent" })
+        .arg(quality)
+        .creation_flags(crate::native_runtime::core_runtime::CREATE_NO_WINDOW)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            super::diagnostics::warn("TK-REC-002", "encoder-probe-spawn", error);
+            "encoderProbeUnavailable"
+        })?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                let code = status.code().unwrap_or(ENCODER_PROBE_INVALID);
+                let system = format!("0x{:08X}", code as u32);
+                super::diagnostics::warn("TK-REC-002", "encoder-probe-exit", system);
+                return Err(encoder_probe_result(code));
+            }
+            Ok(None) if started.elapsed() < Duration::from_secs(8) => thread::sleep(Duration::from_millis(25)),
+            result => {
+                let code = if result.is_err() { "wait-failed" } else { "timeout" };
+                let _ = child.kill();
+                let _ = child.wait();
+                super::trace::failure("TK-REC-002", "encoder-probe-wait", code);
+                return Err("encoderProbeUnavailable");
+            }
+        }
+    }
+}
+
+fn encoder_probe_result(code: i32) -> &'static str {
+    // HRESULTs returned by Media Foundation identify a failed encode. An
+    // unexpected worker termination does not establish encoder availability.
+    if code == ENCODER_PROBE_ERROR || (code as u32 >> 16) == 0xC00D {
+        "nativeEncoderUnavailable"
+    } else {
+        "encoderProbeUnavailable"
+    }
+}
+
+pub(in crate::native_runtime) fn dispatch_encoder_preflight() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()?.to_str()? != ENCODER_PREFLIGHT_FLAG { return None; }
+    Some(encoder_preflight_worker(args).unwrap_or(ENCODER_PROBE_INVALID))
+}
+
+fn encoder_preflight_worker(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<i32> {
+    let path = PathBuf::from(args.next()?);
+    let width = args.next()?.to_str()?.parse::<u32>().ok()?;
+    let height = args.next()?.to_str()?.parse::<u32>().ok()?;
+    let has_audio = match args.next()?.to_str()? { "audio" => true, "silent" => false, _ => return None };
+    let quality = match args.next()?.to_str()? {
+        "compact" => Quality::Compact, "standard" => Quality::Standard, "high" => Quality::High, _ => return None,
+    };
+    let name = path.file_name()?.to_str()?.strip_prefix("ToolKnit-")?.strip_suffix(".partial.mp4")?;
+    if path.parent()? != std::env::temp_dir() || name.len() != 16 || !name.bytes().all(|b| b.is_ascii_hexdigit())
+        || !(MIN_ENCODED_EDGE..=2560).contains(&width) || !(MIN_ENCODED_EDGE..=2560).contains(&height)
+        || !path.symlink_metadata().ok()?.file_type().is_file() || args.next().is_some()
+    {
+        return None;
+    }
+    let result = (|| -> Result<(), CaptureError> {
+        let _apartment = Apartment::enter()?;
+        let mut encoder = Video::encoder(&path, (width, height), has_audio, quality)?;
+        let frame = vec![0; width as usize * height as usize * 4];
+        encoder.send_frame_buffer(&frame, 0)?;
+        if has_audio { encoder.send_audio_buffer(&[0; 6400], 0)?; }
+        encoder.finish()?;
+        Ok(())
+    })();
+    Some(match result {
+        Ok(()) => 0,
+        Err(error) => super::diagnostics::hresult(&error.to_string()).map_or(ENCODER_PROBE_ERROR, |code| code as i32),
+    })
+}
+
+#[test]
+fn encoder_preflight_distinguishes_media_errors_from_worker_crashes() {
+    assert_eq!(encoder_probe_result(0xC00D6D60u32 as i32), "nativeEncoderUnavailable");
+    assert_eq!(encoder_probe_result(0xC0000005u32 as i32), "encoderProbeUnavailable");
 }
 
 struct SourcePreview {
@@ -542,10 +721,13 @@ struct Capture {
     region: Option<Region>,
     quality: Quality,
     video: Option<Video>,
+    encoder_start_failed: bool,
     options: RecordingOptions,
     camera: Option<Arc<webcam::Camera>>,
     controls: Arc<Mutex<LiveControls>>,
     geometry_changed: bool,
+    source_closed: bool,
+    operation_id: Option<String>,
     captures_desktop_annotations: bool,
 }
 
@@ -969,6 +1151,7 @@ impl GraphicsCaptureApiHandler for Capture {
         Option<Arc<webcam::Camera>>,
         Arc<Mutex<LiveControls>>,
         bool,
+        Option<String>,
     );
     type Error = CaptureError;
 
@@ -983,8 +1166,11 @@ impl GraphicsCaptureApiHandler for Capture {
             camera: context.flags.5,
             controls: context.flags.6,
             geometry_changed: false,
+            source_closed: false,
+            operation_id: context.flags.8,
             captures_desktop_annotations: context.flags.7,
             video: None,
+            encoder_start_failed: false,
         })
     }
 
@@ -1009,7 +1195,11 @@ impl GraphicsCaptureApiHandler for Capture {
         }
         if self.video.is_none() {
             let size = size_for_quality(source_size, self.quality);
-            self.video = Some(
+            let result = (|| {
+                #[cfg(test)]
+                if self.controls.lock().unwrap().fail_encoder_start {
+                    return Err("Media Foundation test failure (0xC00D6D60)".into());
+                }
                 Video::new(
                     &self.path,
                     size,
@@ -1020,8 +1210,24 @@ impl GraphicsCaptureApiHandler for Capture {
                     self.controls.clone(),
                     self.captures_desktop_annotations,
                 )
-                .map_err(|error| format!("Start MP4 encoder: {error}"))?,
-            );
+            })();
+            self.video = Some(match result {
+                Ok(video) => {
+                    super::trace::worker(self.operation_id.clone(), || {
+                        super::trace::stage("recording", "encoder-ready", "ok");
+                    });
+                    video
+                }
+                Err(error) => {
+                    self.encoder_start_failed = true;
+                    super::trace::worker(self.operation_id.clone(), || {
+                        super::diagnostics::warn_code(
+                            "TK-REC-002", "encoder-init", "nativeEncoderStartFailed", &error,
+                        );
+                    });
+                    return Err(error);
+                }
+            });
         }
         let video = self.video.as_mut().expect("video initialized");
         let observed = Instant::now();
@@ -1031,11 +1237,25 @@ impl GraphicsCaptureApiHandler for Capture {
         let mut timeline = self.timeline.lock();
         if video.last_sample.is_none() {
             if timeline.start(Instant::now()) {
+                drop(timeline);
                 video.file_sample(Duration::ZERO, true)?;
             }
         } else if timeline.active_at(observed) {
-            video.repeat_if_due(timeline.elapsed(observed), true)?;
+            let position = timeline.elapsed(observed);
+            drop(timeline);
+            video.repeat_if_due(position, true)?;
         }
+        if let Some(last) = video.last_sample {
+            self.timeline.video_sample(last);
+        }
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), Self::Error> {
+        self.source_closed = true;
+        super::trace::worker(self.operation_id.clone(), || {
+            super::trace::warning("TK-REC-001", "source-closed", "sourceDisconnected");
+        });
         Ok(())
     }
 }
@@ -1083,7 +1303,10 @@ pub(super) fn record_with_controls(
     on_started: impl Fn(),
     on_saving: impl FnOnce(),
 ) -> Result<Option<(PathBuf, Option<&'static str>)>, &'static str> {
-    let _apartment = check_support()?;
+    super::trace::stage("recording", "capture-setup", "started");
+    let _apartment = check_support().inspect_err(|code| {
+        super::diagnostics::warn("TK-REC-001", "capture-support", code);
+    })?;
     options.validate_limits()?;
     let requested = PathBuf::from(path);
     let destination = destination(path)?;
@@ -1153,7 +1376,10 @@ pub(super) fn record_with_controls(
         options.microphone_id.as_deref(),
         application_pid,
         stems,
-    )?;
+    ).inspect_err(|code| {
+        super::diagnostics::warn("TK-REC-003", "audio-start", code);
+    })?;
+    super::trace::stage("recording", "audio", if audio.is_some() { "ok" } else { "skipped" });
     let temp = if session.is_none() {
         Some(TemporaryMp4::create(
             destination.parent().ok_or("invalidPath")?,
@@ -1188,6 +1414,7 @@ pub(super) fn record_with_controls(
             camera,
             controls.clone(),
             matches!(item, CaptureTarget::Monitor(_)),
+            super::trace::current(),
         ),
     ))
     .map_err(|error| report("captureFailed", error))?;
@@ -1196,19 +1423,27 @@ pub(super) fn record_with_controls(
     let mut announced = false;
     let mut write_error = None;
     let mut next_disk_check = started + Duration::from_secs(2);
+    let mut disk_warning = available < LOW_SPACE;
+    let mut disk_check_failed = false;
+    if disk_warning {
+        super::trace::warning("TK-REC-004", "disk-space", "lowSpace");
+    }
     let mut part = 0;
     type PublishJob = (Arc<media::Session>, PathBuf, Duration, Duration);
     let (publish_tx, publish_rx) = std::sync::mpsc::channel::<PublishJob>();
     let (result_tx, result_rx) = std::sync::mpsc::channel();
     let publisher = (split_bytes > 0).then(|| {
-        thread::spawn(move || {
+        let operation_id = super::trace::current();
+        thread::spawn(move || super::trace::worker(operation_id, || {
             for (session, path, from, to) in publish_rx {
                 let result = session.publish(path).map(|path| (path, from, to));
+                if let Err(code) = &result { super::trace::failure("TK-REC-004", "publish-volume", code); }
+                else { super::trace::stage("recording", "publish-volume", "ok"); }
                 if result_tx.send(result).is_err() {
                     break;
                 }
             }
-        })
+        }))
     });
     type FinishedChunk = (u64, Duration, bool);
     let mut finalizing: Option<thread::JoinHandle<Result<FinishedChunk, &'static str>>> = None;
@@ -1243,11 +1478,28 @@ pub(super) fn record_with_controls(
         }
         if now >= next_disk_check {
             next_disk_check = now + Duration::from_secs(2);
-            if let Ok(available) = disk_space(&destination) {
-                free_space.store(available, Ordering::Release);
-                if available < STOP_SPACE {
-                    write_error = Some("lowSpaceStopped");
-                    break;
+            match disk_space(&destination) {
+                Ok(available) => {
+                    free_space.store(available, Ordering::Release);
+                    if available < STOP_SPACE {
+                        super::trace::failure("TK-REC-004", "disk-space", "lowSpaceStopped");
+                        write_error = Some("lowSpaceStopped");
+                        break;
+                    }
+                    let low = available < LOW_SPACE;
+                    if low && !disk_warning {
+                        super::trace::warning("TK-REC-004", "disk-space", "lowSpace");
+                    } else if !low && (disk_warning || disk_check_failed) {
+                        super::trace::stage("recording", "disk-space", "ok");
+                    }
+                    disk_warning = low;
+                    disk_check_failed = false;
+                }
+                Err(_) => {
+                    if !disk_check_failed {
+                        super::trace::warning("TK-REC-004", "disk-space", "diskSpaceFailed");
+                    }
+                    disk_check_failed = true;
                 }
             }
         }
@@ -1278,8 +1530,12 @@ pub(super) fn record_with_controls(
             }
         }
         if !announced {
-            if !timeline.lock().segments().is_empty() {
+            let first_sample = callback.try_lock().is_some_and(|capture| {
+                capture.video.as_ref().is_some_and(|video| video.last_sample.is_some())
+            });
+            if first_sample {
                 on_started();
+                super::trace::stage("recording", "first-frame", "ok");
                 announced = true;
             } else if started.elapsed() >= Duration::from_secs(10) {
                 break;
@@ -1298,9 +1554,11 @@ pub(super) fn record_with_controls(
                 break;
             }
             if let Some(video) = &mut capture.video {
-                let timeline = timeline.lock();
                 let now = Instant::now();
-                let position = timeline.elapsed(now);
+                let (position, active) = {
+                    let timeline = timeline.lock();
+                    (timeline.elapsed(now), timeline.active_at(now))
+                };
                 let (annotation, cleared, undone, toolbar_window) = controls.lock().map_or(
                     (Annotation::Off, false, 0, HWND::default()),
                     |mut value| {
@@ -1319,7 +1577,6 @@ pub(super) fn record_with_controls(
                         .strokes
                         .truncate(video.strokes.len().saturating_sub(undone));
                 }
-                let active = timeline.active_at(now);
                 let drawing = active
                     && matches!(
                         annotation,
@@ -1332,9 +1589,7 @@ pub(super) fn record_with_controls(
                     match annotation_overlay::Overlay::create() {
                         Ok(window) => overlay = Some(window),
                         Err(error) => {
-                            log::warn!(
-                                "Could not create the recording annotation preview: {error}"
-                            );
+                            super::diagnostics::warn("TK-REC-005", "annotation-create", error);
                             overlay_failed = true;
                         }
                     }
@@ -1344,7 +1599,7 @@ pub(super) fn record_with_controls(
                     match annotation_input::Input::start() {
                         Ok(input) => drawing_input = Some(input),
                         Err(error) => {
-                            log::warn!("Could not start recording annotation input: {error}");
+                            super::diagnostics::warn("TK-REC-005", "annotation-input", error);
                             input_failed = true;
                         }
                     }
@@ -1418,7 +1673,7 @@ pub(super) fn record_with_controls(
                         GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0
                             || GetAsyncKeyState(i32::from(VK_RBUTTON.0)) < 0
                     };
-                    if pressed && !was_pressed && timeline.active_at(now) {
+                    if pressed && !was_pressed && active {
                         let mut point = POINT::default();
                         if unsafe { GetCursorPos(&mut point) }.is_ok() {
                             if let Some((mut x, mut y)) = item.origin() {
@@ -1435,7 +1690,7 @@ pub(super) fn record_with_controls(
                         }
                     }
                     was_pressed = pressed;
-                    if !timeline.active_at(now) {
+                    if !active {
                         video.highlight = None;
                     }
                 }
@@ -1454,7 +1709,7 @@ pub(super) fn record_with_controls(
                         );
                 let recovery_checkpoint = options.recoverable && chunk_elapsed >= RECOVERY_INTERVAL;
                 let checkpoint_due = size_checkpoint || recovery_checkpoint;
-                if timeline.active_at(now) && finalizing.is_none() && (split_due || checkpoint_due)
+                if active && finalizing.is_none() && (split_due || checkpoint_due)
                 {
                     let rotated = (|| {
                         let current = session.as_ref().ok_or("saveFailed")?;
@@ -1483,9 +1738,20 @@ pub(super) fn record_with_controls(
                         let setup = (|| {
                             let next = next_session.as_ref().unwrap_or(current);
                             let path = next.working_part(next_part)?;
-                            let replacement =
+                            let replacement = (|| {
+                                #[cfg(test)]
+                                if controls.lock().unwrap().fail_encoder_checkpoint {
+                                    return Err("Media Foundation test failure (0xC00D6D60)".into());
+                                }
                                 Video::encoder(&path, video.size, audio.is_some(), options.quality)
-                                    .map_err(|error| report("saveFailed", error))?;
+                            })()
+                            .map_err(|error| {
+                                // The current encoder is still active and can finish this recording.
+                                super::diagnostics::warn_code(
+                                    "TK-REC-002", "encoder-checkpoint-init", "nativeEncoderInterrupted", error,
+                                );
+                                "nativeEncoderInterrupted"
+                            })?;
                             let stems = next_session
                                 .as_ref()
                                 .map(|session| session.stems())
@@ -1515,11 +1781,13 @@ pub(super) fn record_with_controls(
                         let publish = next_target
                             .as_ref()
                             .map(|_| (publish_tx.clone(), target.clone(), volume_start));
-                        finalizing = Some(thread::spawn(move || {
+                        let operation_id = super::trace::current();
+                        finalizing = Some(thread::spawn(move || super::trace::worker(operation_id, || {
                             encoder
                                 .finish()
                                 .map_err(|error| report("saveFailed", error))?;
                             let bytes = job.finish_part(completed)?;
+                            super::trace::stage("recording", "checkpoint", "ok");
                             let split = publish.is_some();
                             if let Some((sender, previous, from)) = publish {
                                 sender
@@ -1527,7 +1795,7 @@ pub(super) fn record_with_controls(
                                     .map_err(|_| "saveFailed")?;
                             }
                             Ok((bytes, chunk_elapsed, split))
-                        }));
+                        })));
                         if let (Some(next), Some(next_target)) = (next_session, next_target) {
                             target = next_target;
                             volume_start = position;
@@ -1548,11 +1816,14 @@ pub(super) fn record_with_controls(
                 }
                 // Regular samples keep the encoder's frame-rate conversion
                 // from extending a still image across a new content update.
-                if timeline.active_at(now) {
+                if active {
                     if let Err(error) = video.repeat_if_due(position, true) {
                         write_error = Some(report("savedInterrupted", error));
                         break;
                     }
+                }
+                if let Some(last) = video.last_sample {
+                    timeline.video_sample(last);
                 }
                 if let Some(audio) = &mut audio {
                     if let Err(error) = audio.write(&mut video.encoder, position, false) {
@@ -1575,7 +1846,7 @@ pub(super) fn record_with_controls(
                 Ok(())
             };
             if let Err(error) = result {
-                log::warn!("Could not show the recording annotation preview: {error}");
+                super::diagnostics::warn("TK-REC-005", "annotation-show", error);
                 overlay = None;
                 overlay_failed = true;
                 if let Some(input) = &drawing_input {
@@ -1600,6 +1871,10 @@ pub(super) fn record_with_controls(
     if capture.geometry_changed {
         write_error = Some("maskGeometryChanged");
     }
+    if capture.source_closed && !cancelled {
+        write_error.get_or_insert("sourceDisconnected");
+    }
+    let encoder_start_failed = capture.encoder_start_failed;
     let video = capture.video.take();
     drop(capture);
     let wrote_frame = video
@@ -1608,15 +1883,16 @@ pub(super) fn record_with_controls(
     if let Some(mut video) = video {
         let elapsed = timeline.lock().elapsed(Instant::now());
         if let Err(error) = video.repeat_if_due(elapsed, false) {
-            write_error = Some(report("savedInterrupted", error));
+            write_error.get_or_insert(report("savedInterrupted", error));
         }
         if let Some(mut audio) = audio {
             audio.read(timeline.lock().segments(), false, &controls);
             if let Err(error) = audio.write(&mut video.encoder, elapsed, true) {
-                write_error = Some(report("audioInterrupted", error));
+                write_error.get_or_insert(report("audioInterrupted", error));
             }
         }
         if let Err(error) = video.encoder.finish() {
+            super::diagnostics::warn("TK-REC-002", "encoder-finalize", &error);
             write_error = Some(report("saveFailed", error));
         }
     }
@@ -1647,6 +1923,9 @@ pub(super) fn record_with_controls(
     if !wrote_frame {
         if let Some(session) = &session {
             session.discard_if_empty();
+        }
+        if encoder_start_failed {
+            return Err("nativeEncoderStartFailed");
         }
         capture_result.map_err(|error| report("captureFailed", error))?;
         return if let Some(error) = write_error {
@@ -1683,6 +1962,8 @@ pub(super) fn record_with_controls(
     } else {
         requested
     };
+    let stage = if publish_warning.is_some() { "retained-temporary" } else { "published" };
+    super::trace::stage("recording", stage, "ok");
     Ok(Some((output, publish_warning.or(warning).or(write_error))))
 }
 
@@ -1702,6 +1983,426 @@ mod split_tests {
             },
         },
     };
+
+    const HEALTH_OPERATION: &str = "op-0123456789abcdef0123456789abcdef";
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop and FFmpeg"]
+    fn native_encoder_failure_reports_stage_and_saves_current_segment() {
+        struct TestLog(Mutex<Vec<String>>);
+        impl log::Log for TestLog {
+            fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+                metadata.level() <= log::Level::Warn
+            }
+
+            fn log(&self, record: &log::Record<'_>) {
+                if self.enabled(record.metadata()) {
+                    self.0.lock().unwrap().push(record.args().to_string());
+                }
+            }
+
+            fn flush(&self) {}
+        }
+        static LOG: TestLog = TestLog(Mutex::new(Vec::new()));
+        log::set_logger(&LOG).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
+
+        const START_OPERATION: &str = "op-11111111111111111111111111111111";
+        const CHECKPOINT_OPERATION: &str = "op-22222222222222222222222222222222";
+        let work = std::env::temp_dir().join("recording-native-encoder-failure");
+        fs::create_dir_all(&work).unwrap();
+        crate::native_runtime::core_runtime::TEST_TOOLKNIT_APP_DATA_DIR
+            .set(work.clone())
+            .unwrap();
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST, w!("STATIC"), w!("ToolKnit Encoder Failure Test"),
+                WS_POPUP, 20, 80, 640, 360, None, None, None, None,
+            )
+        };
+        assert_ne!(window.0, 0);
+        unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+        let source = window_id(&Window::from_raw_hwnd(window.0 as *mut _)).unwrap();
+        let (start, checkpoint) = thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let run = |path: &Path, operation: &str, fail_at_start: bool| {
+                    let options = RecordingOptions {
+                        split_size_mb: if fail_at_start { 0 } else { 2 },
+                        stop_after_seconds: 8,
+                        ..Default::default()
+                    };
+                    let controls = LiveControls {
+                        fail_encoder_start: fail_at_start,
+                        fail_encoder_checkpoint: !fail_at_start,
+                        ..Default::default()
+                    };
+                    super::super::trace::worker(Some(operation.to_owned()), || {
+                        record_with_controls(
+                            &AtomicBool::new(false),
+                            &Arc::new(RecordingTimeline::default()),
+                            &source,
+                            path.to_str().unwrap(),
+                            AudioOptions::default(),
+                            &options,
+                            None,
+                            &AtomicU64::new(u64::MAX),
+                            Arc::new(Mutex::new(controls)),
+                            |_, _, _| {},
+                            || {},
+                            || {},
+                        )
+                    })
+                };
+                let start_path = work.join("startup.mp4");
+                let start = run(&start_path, START_OPERATION, true);
+                assert!(!start_path.exists());
+                let checkpoint = run(&work.join("checkpoint.mp4"), CHECKPOINT_OPERATION, false);
+                (start, checkpoint)
+            });
+            let mut message = MSG::default();
+            while !worker.is_finished() {
+                while unsafe { PeekMessageW(&mut message, window, 0, 0, PM_REMOVE).as_bool() } {
+                    unsafe { DispatchMessageW(&message) };
+                }
+                thread::sleep(Duration::from_millis(16));
+            }
+            unsafe { DestroyWindow(window).unwrap() };
+            worker.join().unwrap()
+        });
+        assert_eq!(start, Err("nativeEncoderStartFailed"));
+        let (path, warning) = checkpoint.unwrap().expect("saved recording");
+        assert_eq!(warning, Some("nativeEncoderInterrupted"));
+        let duration = media::duration(&path).unwrap();
+        assert!((1_500..4_000).contains(&duration), "duration: {duration} ms");
+        let decode = Command::new("ffmpeg")
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(&path)
+            .args(["-map", "0:v:0", "-f", "null", "-"])
+            .output()
+            .unwrap();
+        assert!(decode.status.success(), "{}", String::from_utf8_lossy(&decode.stderr));
+        assert!(media::recoveries().unwrap().is_empty());
+        let logs = LOG.0.lock().unwrap();
+        for (operation, stage, code) in [
+            (START_OPERATION, "encoder-init", "nativeEncoderStartFailed"),
+            (CHECKPOINT_OPERATION, "encoder-checkpoint-init", "nativeEncoderInterrupted"),
+        ] {
+            let line = logs.iter().find(|line| {
+                line.contains(&format!("operation_id={operation}"))
+                    && line.contains(&format!("stage={stage} "))
+                    && line.contains(&format!("code={code} "))
+                    && line.contains("error_id=TK-REC-002")
+                    && line.contains("reason=media-transform-type-not-set hresult=0xC00D6D60")
+            }).expect("encoder diagnostic with operation ID, stage and HRESULT");
+            println!("{line}");
+        }
+        println!("Saved and decoded {duration} ms after checkpoint encoder failure");
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn native_window_preflight_handles_unavailable_output() {
+        let work = std::env::temp_dir().join("recording-window-preflight");
+        fs::create_dir_all(&work).unwrap();
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST, w!("STATIC"), w!("ToolKnit Preflight Acceptance"),
+                WS_POPUP, 20, 80, 640, 360, None, None, None, None,
+            )
+        };
+        assert_ne!(window.0, 0);
+        unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+        let source = window_id(&Window::from_raw_hwnd(window.0 as *mut _)).unwrap();
+        let options = RecordingOptions::default();
+        let output = work.join("missing").join("test.mp4");
+        let valid_output = work.join("test.mp4");
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                // The first preflight tears down its thread apartment before the second.
+                for path in [&output, &valid_output] {
+                    let checks = preflight(&source, path.to_str().unwrap(), AudioOptions::default(), &options, None, false);
+                    assert_eq!(checks[0].error, None);
+                    assert_eq!(checks[1].error, (path == &output).then_some("saveFailed"));
+                }
+                // Device listing and preflight also reuse activation factories across workers.
+                thread::scope(|scope| scope.spawn(sources).join().unwrap()).unwrap();
+                let microphone = AudioOptions { microphone: true, system_sound: false };
+                let missing_microphone = RecordingOptions {
+                    microphone_id: Some("toolknit-missing-endpoint".into()),
+                    ..options.clone()
+                };
+                let checks = preflight(&source, valid_output.to_str().unwrap(), microphone, &missing_microphone, None, false);
+                assert_eq!(checks[2].key, "microphone");
+                assert_eq!(checks[2].error, Some("microphoneFailed"));
+            });
+            let mut message = MSG::default();
+            while !worker.is_finished() {
+                while unsafe { PeekMessageW(&mut message, window, 0, 0, PM_REMOVE).as_bool() } {
+                    unsafe { DispatchMessageW(&message) };
+                }
+                thread::sleep(Duration::from_millis(16));
+            }
+            unsafe { DestroyWindow(window).unwrap() };
+            worker.join().unwrap();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop and FFmpeg"]
+    fn native_capture_failure_and_checkpoint_recovery() {
+        let work = std::env::temp_dir().join("recording-native-acceptance");
+        let run = std::env::var("TOOLKNIT_RECORDING_ACCEPTANCE_CASE").ok();
+        fs::create_dir_all(&work).unwrap();
+        crate::native_runtime::core_runtime::TEST_TOOLKNIT_APP_DATA_DIR
+            .set(work.clone())
+            .unwrap();
+
+        let original = work.join("original");
+        fs::create_dir_all(&original).unwrap();
+        if run.is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "native_runtime::screen_recording::windows_capture::split_tests::native_capture_failure_and_checkpoint_recovery",
+                    "--ignored", "--nocapture"])
+                .env("TOOLKNIT_RECORDING_ACCEPTANCE_CASE", "terminate")
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(50) {
+                if media::recoveries().unwrap().iter().any(|job| {
+                    media::recovery_operation(&job.id).as_deref() == Some(HEALTH_OPERATION)
+                }) {
+                    break;
+                }
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("recording worker exited before a checkpoint: {status}");
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+            if child.try_wait().unwrap().is_none() { child.kill().unwrap(); }
+            assert!(!child.wait().unwrap().success());
+            assert_eq!(super::super::trace::pending(), vec![HEALTH_OPERATION]);
+            let jobs = media::recoveries().unwrap();
+            let job = jobs.first().expect("a completed checkpoint after termination");
+            let disconnected = work.join("disconnected");
+            fs::rename(&original, &disconnected).unwrap();
+            let unavailable = media::recoveries().unwrap();
+            assert_eq!(unavailable.len(), 1);
+            assert_eq!(unavailable[0].id, job.id);
+            assert_eq!(unavailable[0].operation_id.as_deref(), Some(HEALTH_OPERATION));
+            assert!(unavailable[0].source_unavailable);
+            assert_eq!(media::recover(&job.id, None), Err("recoverySourceUnavailable"));
+            fs::rename(&disconnected, &original).unwrap();
+            assert!(!media::recoveries().unwrap()[0].source_unavailable);
+            let missing = work.join("missing").join("recovered.mp4");
+            assert!(media::recover(&job.id, missing.to_str()).is_err());
+            assert_eq!(media::recoveries().unwrap().len(), 1);
+            let output = work.join("alternate");
+            fs::create_dir_all(&output).unwrap();
+            let output = output.join("recovered.mp4");
+            let path = media::recover(&job.id, output.to_str()).unwrap();
+            let duration = media::duration(&path).expect("recovered video is readable");
+            assert!(duration >= 19_000, "checkpoint video was only {duration} ms");
+            assert!(media::recoveries().unwrap().is_empty());
+            fs::remove_file(super::super::trace::markers().unwrap().join(HEALTH_OPERATION)).unwrap();
+            println!("Recovered {duration} ms from a finalized checkpoint at {path:?}");
+        }
+
+        let terminated = run.is_some();
+        let destination = if terminated {
+            original.join("checkpoint.mp4")
+        } else {
+            work.join("source-closed.mp4")
+        };
+        let stop = AtomicBool::new(false);
+        let timeline = Arc::new(RecordingTimeline::default());
+        let result = thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let (done, finished) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let window = unsafe {
+                    CreateWindowExW(
+                        WS_EX_TOPMOST, w!("STATIC"), w!("ToolKnit Recording Acceptance"),
+                        WS_POPUP, 20, 80, 640, 360, None, None, None, None,
+                    )
+                };
+                assert_ne!(window.0, 0);
+                unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+                let source = window_id(&Window::from_raw_hwnd(window.0 as *mut _)).unwrap();
+                send.send(source).unwrap();
+                let start = Instant::now();
+                let mut message = MSG::default();
+                while start.elapsed() < Duration::from_secs(if terminated { 40 } else { 8 })
+                    && finished.try_recv().is_err() {
+                    while unsafe { PeekMessageW(&mut message, window, 0, 0, PM_REMOVE).as_bool() } {
+                        unsafe { DispatchMessageW(&message) };
+                    }
+                    thread::sleep(Duration::from_millis(16));
+                }
+                unsafe { DestroyWindow(window).unwrap() };
+            });
+            let source = receive.recv_timeout(Duration::from_secs(3)).unwrap();
+            let options = RecordingOptions { recoverable: terminated, stop_after_seconds: 45, ..Default::default() };
+            let result = super::super::trace::worker(Some(HEALTH_OPERATION.to_owned()), || {
+                let _marker = super::super::trace::Interruption::begin();
+                println!("Starting capture on the Windows test window");
+                record(&stop, &timeline, &source, destination.to_str().unwrap(),
+                    AudioOptions::default(), &options, None, &AtomicU64::new(u64::MAX), || {}, || {})
+            });
+            let _ = done.send(());
+            result
+        });
+        let (path, warning) = result.unwrap().expect("Windows recording produced video");
+        assert_eq!(warning, Some("sourceDisconnected"));
+        assert!(media::duration(&path).unwrap() >= 5000);
+        assert!(!timeline.video_stalled(8000, true), "the static test window still produced video samples");
+        println!("Closed static capture source and saved video at {path:?}");
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop, a microphone and FFmpeg"]
+    fn native_recording_survives_microphone_interruption() {
+        struct OperationLog(Mutex<Vec<String>>);
+        impl log::Log for OperationLog {
+            fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+                metadata.level() <= log::Level::Info
+            }
+
+            fn log(&self, record: &log::Record<'_>) {
+                if self.enabled(record.metadata()) {
+                    let message = record.args().to_string();
+                    if message.contains(HEALTH_OPERATION) {
+                        self.0.lock().unwrap().push(format!(
+                            "[2026-12-05][12:00:00][recording][{}] {message}\n",
+                            record.level()
+                        ));
+                    }
+                }
+            }
+
+            fn flush(&self) {}
+        }
+        static LOG: OperationLog = OperationLog(Mutex::new(Vec::new()));
+        log::set_logger(&LOG).unwrap();
+        log::set_max_level(log::LevelFilter::Info);
+
+        let work = std::env::temp_dir().join("recording-microphone-acceptance");
+        fs::create_dir(&work).unwrap();
+        let destination = work.join("microphone-interruption.mp4");
+        let timeline = Arc::new(RecordingTimeline::default());
+        let mut live = LiveControls::default();
+        live.microphone.enabled = true;
+        live.microphone.muted = true;
+        let controls = Arc::new(Mutex::new(live));
+        let stop = AtomicBool::new(false);
+
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST, w!("STATIC"), w!("ToolKnit Audio Acceptance"),
+                WS_POPUP, 20, 80, 640, 360, None, None, None, None,
+            )
+        };
+        assert_ne!(window.0, 0);
+        unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+        let source = window_id(&Window::from_raw_hwnd(window.0 as *mut _)).unwrap();
+        let result = thread::scope(|scope| {
+            let recorder = scope.spawn(|| {
+                let options = RecordingOptions { stop_after_seconds: 12, ..Default::default() };
+                super::super::trace::worker(Some(HEALTH_OPERATION.to_owned()), || {
+                    record_with_controls(
+                        &stop, &timeline, &source, destination.to_str().unwrap(),
+                        AudioOptions { system_sound: false, microphone: true },
+                        &options, None, &AtomicU64::new(u64::MAX), controls.clone(),
+                        |_, _, _| {},
+                        || {
+                            audio::TEST_MICROPHONE_OFFLINE_UNTIL.with(|until| {
+                                until.set(Some(Instant::now() + Duration::from_secs(2)));
+                            });
+                            audio::TEST_MICROPHONE_RECONNECT_FAILURES.with(|remaining| remaining.set(4));
+                        },
+                        || {},
+                    )
+                })
+            });
+            let mut disconnected = false;
+            let mut recovered = None;
+            let mut message = MSG::default();
+            while !recorder.is_finished() {
+                while unsafe { PeekMessageW(&mut message, window, 0, 0, PM_REMOVE).as_bool() } {
+                    unsafe { DispatchMessageW(&message) };
+                }
+                let microphone = controls.lock().unwrap().microphone;
+                if microphone.disconnected {
+                    disconnected = true;
+                    assert_eq!(microphone.level, 0.0);
+                } else if disconnected {
+                    let at = recovered.get_or_insert_with(Instant::now);
+                    if at.elapsed() >= Duration::from_secs(2) {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                }
+                thread::sleep(Duration::from_millis(16));
+            }
+            unsafe { DestroyWindow(window).unwrap() };
+            let result = recorder.join().unwrap().unwrap();
+            assert!(disconnected && recovered.is_some(), "microphone did not disconnect and recover");
+            result
+        });
+        let (path, warning) = result.expect("Windows recording produced video");
+        assert_eq!(warning, None);
+        assert!(media::duration(&path).unwrap() >= 3500);
+        fs::write(work.join("toolknit-desktop.log"), LOG.0.lock().unwrap().concat()).unwrap();
+        let (entries, truncated) =
+            crate::native_runtime::core_runtime::native_log::operation(&work, HEALTH_OPERATION).unwrap();
+        assert!(!truncated);
+        let report = serde_json::to_value(entries).unwrap();
+        let audio_entries: Vec<_> = report.as_array().unwrap().iter()
+            .filter(|entry| entry["stage"] == "microphone-live").collect();
+        assert_eq!(audio_entries.len(), 2);
+        assert_eq!(audio_entries[0]["outcome"], "warning");
+        assert_eq!(audio_entries[0]["errorId"], "TK-REC-003");
+        let codes = audio_entries[0]["codes"].as_array().unwrap();
+        assert!(codes.iter().any(|code| code == "microphoneDisconnected"));
+        assert!(codes.iter().any(|code| code == "hresult:0x88890004"));
+        assert_eq!(audio_entries[1]["outcome"], "ok");
+        let reconnect: Vec<_> = report.as_array().unwrap().iter()
+            .filter(|entry| entry["stage"] == "microphone-reconnect").collect();
+        assert_eq!(reconnect.len(), 4, "{reconnect:?}");
+        for (entry, code, hresult) in [
+            (reconnect[0], "audioReconnectDeviceUnavailable", "hresult:0x88890004"),
+            (reconnect[1], "audioReconnectOpenFailed", "hresult:0x80070005"),
+            (reconnect[2], "audioReconnectStartFailed", "hresult:0x88890004"),
+        ] {
+            assert_eq!(entry["errorId"], "TK-REC-003");
+            assert_eq!(entry["outcome"], "warning");
+            let codes = entry["codes"].as_array().unwrap();
+            assert!(codes.iter().any(|value| value == code));
+            assert!(codes.iter().any(|value| value == hresult));
+        }
+        assert_eq!(reconnect[3]["outcome"], "ok");
+        assert_eq!(report.as_array().unwrap().last().unwrap()["stage"], "published");
+        println!("Recorded through microphone interruption at {path:?}");
+    }
+
+    #[test]
+    fn unavailable_output_preflight_and_save_retry_preserve_existing_files() {
+        let root = crate::test_temp_dir().join(format!("recording-save-retry-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let requested = root.join("absent").join("output.mp4");
+        assert_eq!(check_output(requested.to_str().unwrap(), &RecordingOptions::default()), Err("saveFailed"));
+        let source = root.join("output.partial.mp4");
+        let occupied = root.join("occupied.mp4");
+        let available = root.join("retry.mp4");
+        fs::write(&source, b"recorded media").unwrap();
+        fs::write(&occupied, b"user file").unwrap();
+        assert!(copy_recording(&source, &occupied).is_err());
+        assert_eq!(fs::read(&occupied).unwrap(), b"user file");
+        copy_recording(&source, &available).unwrap();
+        assert_eq!(fs::read(&available).unwrap(), b"recorded media");
+        assert_eq!(fs::read(&source).unwrap(), b"recorded media");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        for path in [source, occupied, available] { fs::remove_file(path).unwrap(); }
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     #[ignore = "requires interactive Windows capture and FFmpeg"]

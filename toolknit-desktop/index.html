@@ -2,6 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!-- toolknit-frontend-diagnostics-bootstrap -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ToolKnit Desktop</title>
     <link rel="icon" type="image/png" href="/logo.png" />
@@ -11,6 +12,7 @@
         document.documentElement.dataset.tkStartup = 'loading';
         // Keep a failed entry module from leaving an uncloseable loading screen.
         window.__toolknitStartupWatchdog = window.setTimeout(() => {
+          window.__toolknitFrontendDiagnostics?.report('timeout', { stage: 'bootstrap-watchdog' });
           document.documentElement.dataset.tkStartup = 'revealing';
           window.setTimeout(() => {
             document.getElementById('appStartupMask')?.remove();
@@ -63,7 +65,6 @@
     <link rel="stylesheet" href="./src/tool-page-v2-final.css">
     <link rel="stylesheet" href="./src/tool-custom-select.css">
     <link rel="stylesheet" href="./src/tool-waveform-slider.css">
-    <link rel="stylesheet" href="./src/bg-removal.css">
     <link rel="stylesheet" href="./src/tool-nav-unified.css">
     <script>
       if (new URLSearchParams(window.location.search).get('screen-picker') === '1') {
@@ -120,7 +121,7 @@
         <!-- ffmpegRuntimeOverlay is mounted by src/app/static-template-bootstrap.js. -->
 
     <!-- ===== Help Center Overlay ===== -->
-        <!-- helpOverlay is mounted by src/app/static-template-bootstrap.js. -->
+        <!-- The Help Center mounts on first open. -->
 
     <!-- ===== Legal Overlay (Declaration & Usage Policy) ===== -->
         <!-- legalOverlay is mounted by src/app/static-template-bootstrap.js. -->
@@ -405,7 +406,7 @@
         <button class="home-v2-brand" type="button" data-home-return aria-label="ToolKnit 首页">
           <img src="/logo.png" alt="" />
           <span class="home-v2-brand-name">ToolKnit</span>
-          <span class="home-v2-brand-version">3.4</span>
+          <span class="home-v2-brand-version">3.5</span>
         </button>
         <div class="home-v2-top-actions">
           <button class="home-v2-nav-link" type="button" data-home-link="website">
@@ -499,7 +500,7 @@
               <i data-lucide="settings"></i>
             </div>
           </div>
-          <div class="version-text" id="sidebarVersion">v3.4.0</div>
+          <div class="version-text" id="sidebarVersion">v3.5.0</div>
         </div>
       </div>
       <div class="divider"></div>
@@ -669,7 +670,7 @@
               </section>
 
               <footer class="footer-note">
-                <span>TOOLKNIT DESKTOP 3.4.0 / UI CONCEPT 01</span>
+                <span>TOOLKNIT DESKTOP 3.5.0 / UI CONCEPT 01</span>
                 <span>FILES STAY ON YOUR DEVICE</span>
               </footer>
             </div>
@@ -1881,7 +1882,6 @@
       </div>
     </aside>
     </div>
-    <script type="module" src="./src/help-data.js"></script>
     <script type="module" src="./src/main.js"></script>
 
 
@@ -1900,7 +1900,7 @@
         <!-- cDriveCleanupAdminMask mounts with its lazy feature. -->
 
         <!-- cDriveCleanupConfirmMask mounts with its lazy feature. -->
-    <!-- Support-author template is mounted by src/app/static-template-bootstrap.js. -->
+    <!-- The Support page mounts on first open. -->
     <!-- Update-preview template is mounted by src/app/static-template-bootstrap.js. -->
     <div class="feature-tool-overlay markdown-editor-overlay" id="markdownEditorOverlay" aria-hidden="true"></div>
     <div class="feature-tool-overlay color-replace-overlay" id="imageColorReplaceOverlay" aria-hidden="true"></div>
@@ -1916,7 +1916,7 @@
     <section id="releaseAnnouncement" class="release-announcement-overlay" role="dialog" aria-modal="true" aria-labelledby="releaseNoticeTitle" aria-describedby="releaseNoticeIntro" aria-hidden="true" inert data-i18n-aria-label="home.releaseNotice.title" aria-label="ToolKnit 版本更新与许可说明">
       <article class="release-announcement-panel">
         <header class="release-announcement-header">
-          <p class="release-announcement-eyebrow" data-i18n="home.releaseNotice.eyebrow">TOOLKNIT DESKTOP · V3.4</p>
+          <p class="release-announcement-eyebrow" data-i18n="home.releaseNotice.eyebrow">TOOLKNIT DESKTOP · V3.5</p>
           <h1 id="releaseNoticeTitle" data-i18n="home.releaseNotice.title">常用工具，网页与桌面都能快速打开</h1>
           <p id="releaseNoticeIntro" class="release-announcement-intro" data-i18n="home.releaseNotice.intro">我们持续改进本地文件工作流，也保留随时可用的网页版。</p>
         </header>
@@ -1934,8 +1934,8 @@
             </section>
           </div>
           <section class="release-announcement-updates" data-i18n-aria-label="home.releaseNotice.updatesAria" aria-label="版本更新">
+            <article><h2 data-i18n="home.releaseNotice.v35Title">V3.5 · 屏幕录制、PDF 与离线安装</h2><p data-i18n="home.releaseNotice.v35Body">新增屏幕录制和快捷键管理。图像转 PDF 可直接拖动缩略图排序，长列表在拖动时可沿边缘滚动。Windows 安装包可全程离线运行。若启动时缺少 WebView2，请按提示打开本地指南手动安装。</p></article>
             <article><h2 data-i18n="home.releaseNotice.v34Title">V3.4 · PPT 草稿、文档与 Windows 设置</h2><p data-i18n="home.releaseNotice.v34Body">改进长篇 AI PPT 草稿生成，AI 密钥始终显示掩码。新增 PDF 转 PPT、会议录音与纪要、文档工作台和 Windows 系统设置，扩展 Word 转 PDF 和 OCR 改字。深浅主题支持八套配色及自定义颜色。</p></article>
-            <article><h2 data-i18n="home.releaseNotice.v33Title">V3.3 · 转换、搜索与本地识别</h2><p data-i18n="home.releaseNotice.v33Body">新增 Word 转 PDF、文件快速搜索与桌面胶囊；截图支持本地提字和翻译，PDF 转 Word 改进扫描件、表格与文字编辑，并优化大文件预览和导出。</p></article>
           </section>
           <section class="release-announcement-license">
             <h2 data-i18n="home.releaseNotice.licenseTitle">桌面端源码采用 MIT 许可</h2>

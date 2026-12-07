@@ -10,7 +10,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::test_temp_dir().join(format!(
             "toolknit-disk-{}-{}",
             std::process::id(),
             SystemTime::now()

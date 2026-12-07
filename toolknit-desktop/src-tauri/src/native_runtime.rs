@@ -51,10 +51,15 @@ mod disk_space;
 mod taskbar_appearance;
 mod system_settings;
 mod workbench;
+mod conversion_history;
 pub(crate) use quick_screenshot::open_clipboard_image;
 mod local_translation;
 #[path = "native_runtime/ocr/mod.rs"]
 mod local_ocr;
+#[cfg(windows)]
+mod webview2_startup;
+#[cfg(windows)]
+mod uninstall;
 mod runner;
 pub use runner::run;
 use runner::{minimize_main_window, show_main_window};

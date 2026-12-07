@@ -4,7 +4,7 @@ ToolKnit CLI 是 ToolKnit Desktop 的命令行与 AI Agent/MCP 调用层。它�
 
 > 桌面端仓库：[ZihangDong/toolknit-desktop](https://github.com/ZihangDong/toolknit-desktop)
 
-当前源码版本为 3.4.0（未发布），与桌面端版本保持一致。npm 当前正式版为 3.3.0，安装命令不会获取尚未发布的源码版本。
+当前源码版本为 3.5.0（未发布），与桌面端版本保持一致。npm 当前正式版为 3.3.0，安装命令不会获取尚未发布的源码版本。
 
 ## 安装
 
@@ -24,7 +24,7 @@ npm install -g @toolknit/cli --registry=https://registry.npmjs.org
 
 ## CLI / MCP 能力
 
-当前开发源码版本为 **3.4.0**（未发布），提供 **78 项 CLI/MCP 能力**，沿用 V3.3 的 Word 转 PDF 等功能。下方安装命令对应已发布的 npm 3.3.0。
+当前开发源码版本为 **3.5.0**（未发布），提供 **78 项 CLI/MCP 能力**，沿用 V3.3 的 Word 转 PDF 等功能。下方安装命令对应已发布的 npm 3.3.0。
 
 已发布 V3.3 提供 **78 项 CLI/MCP 能力**，可独立于桌面端使用。完整名称、参数和桌面覆盖边界见随包提供的 [能力清单](guides/CLI_CAPABILITIES.md)。
 

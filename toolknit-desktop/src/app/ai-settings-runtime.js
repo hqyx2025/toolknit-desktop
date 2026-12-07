@@ -1,3 +1,5 @@
+import { getLocalStorage } from '../platform/safe-storage.js';
+import { reportFeatureFailure } from '../platform/feature-diagnostics.js';
 import { AiProviderError, listAiProviderModels, normalizeAiProviderUrl } from '../ai-provider-core.js';
 import { createLifecycleScope } from './tool-lifecycle.js';
 import { moveFocusOutOfHiddenRegion } from '../shared/tool-page-shell.js';
@@ -25,7 +27,7 @@ function validModelName(value) {
 /** Owns the AI provider form, protected key gate and provider configuration. */
 export function createAiSettingsRuntime({
   root = globalThis.document,
-  storage = globalThis.localStorage,
+  storage = getLocalStorage(),
   windowRef = globalThis.window,
   aiKeyStore,
   aiApiKeyReady = Promise.resolve(),
@@ -35,7 +37,7 @@ export function createAiSettingsRuntime({
   onCloseSettings = () => {},
   settingsOverlay = null,
   pageTransition = null,
-  onError = error => console.error('AI settings error:', error)
+  onError = error => reportFeatureFailure('ai-settings', 'preferences', error)
 } = {}) {
   const scope = createLifecycleScope({ onError });
   const bindEvent = (target, type, listener, options) => target?.addEventListener

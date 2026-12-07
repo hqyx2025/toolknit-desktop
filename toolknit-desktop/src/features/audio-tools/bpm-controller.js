@@ -1,3 +1,5 @@
+import { readLimitedBinaryFile, binaryInputBuffer } from '../../platform/binary-input.js';
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { onLangChange } from '../../i18n.js';
 import { loadTauriDialog, loadTauriWebview, tauriCorePromise } from '../../platform/tauri-runtime.js';
@@ -32,7 +34,7 @@ export function createBpmDetectController({
   if (!overlay || !documentRef) throw new Error('bpm-detect:missing-root');
   const document = documentRef;
   const window = windowRef || globalThis.window;
-  const lifecycle = createLifecycleScope({ onError: error => console.error('[BPM Detect] cleanup:', error) });
+  const lifecycle = createLifecycleScope({ onError: error => reportFeatureFailure('bpm-detect', 'dispose', error) });
   let bpmNativeUnlisten = null;
   let disposed = false;
 
@@ -127,7 +129,7 @@ export function createBpmDetectController({
 
       function showBpmError(error, runId = null) {
         if (runId !== null && !isCurrentBpmRun(runId)) return;
-        console.error('BPM analysis error:', error);
+        reportFeatureFailure('bpm-detect', 'analyze', error);
         notify(getBpmErrorMessage(error));
         resetBpmResult();
       }
@@ -272,12 +274,12 @@ export function createBpmDetectController({
           const byteLength = Number(await invoke('get_file_size', { path: filePath }));
           assertBpmInputSize(byteLength);
           if (!isCurrentBpmRun(runId)) return;
-          const bytes = await invoke('read_file_bytes_limited', {
+          const bytes = await readLimitedBinaryFile(invoke, {
             path: filePath,
             maxBytes: 50 * 1024 * 1024
           });
           if (!isCurrentBpmRun(runId)) return;
-          const arrayBuffer = new Uint8Array(bytes).buffer;
+          const arrayBuffer = binaryInputBuffer(bytes);
           analysisStarted = true;
           await analyzeBpmAudioBuffer(arrayBuffer, runId);
         } catch (err) {
@@ -480,7 +482,7 @@ export function createBpmDetectController({
               analyzeBpmFromFile(selected);
             }
           } catch (e) {
-            console.error('BPM file selection error', e);
+            reportFeatureFailure('bpm-detect', 'file-open', e);
           }
         } else {
           const input = document.createElement('input');
@@ -534,7 +536,7 @@ export function createBpmDetectController({
           });
           if (disposed) unlisten?.();
           else bpmNativeUnlisten = lifecycle.use(unlisten);
-        }).catch(error => console.warn('[BPM Detect] native drop unavailable:', error));
+        }).catch(error => reportFeatureFailure('bpm-detect', 'drag-register', error));
       }
 
       // HTML5 drag-drop fallback (non-Tauri)

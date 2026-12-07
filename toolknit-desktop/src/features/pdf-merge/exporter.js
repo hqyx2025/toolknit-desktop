@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { writeUniqueBinaryFile } from '../../platform/binary-output.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { createModalSession, setModalInteractivity } from '../../app/modal-runtime.js';
@@ -139,7 +140,7 @@ export function createPdfMergeExporter({
       showSuccess(path, owner, id);
     } catch (error) {
       if (!current(owner, id) || /cancelled/i.test(String(error?.message || error))) return;
-      console.error('[PDF Merge] export error:', error);
+      reportFeatureFailure('pdf-merge', 'export', error);
       const restored = preview.restoreAfterError();
       onFailure({ restored });
       showError(t('common.errorOccurred', { error: String(error?.message || error) }));
@@ -167,7 +168,7 @@ export function createPdfMergeExporter({
       const { invoke } = await tauriCorePromise;
       await invoke('open_path', { path: lastOutputPath });
     } catch (error) {
-      console.error('[PDF Merge] Open folder error:', error);
+      reportFeatureFailure('pdf-merge', 'output-open', error);
     }
   });
 

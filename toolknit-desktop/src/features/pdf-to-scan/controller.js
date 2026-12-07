@@ -1,3 +1,4 @@
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.mjs?url';
 import { createPdfWorkbench } from '../../shared/pdf-workbench.js';
 import { pdfjsDocumentOptions, destroyPdfDocument } from '../../shared/pdfjs-options.js';
@@ -29,7 +30,7 @@ export function createPdfScanController({ overlay, isTauri = false, getOutputDir
   const passwordModal = createModalSession({ root: passwordRoot, background: overlay, initialFocus: byId('Password'), onClose: () => cancel() });
   const successModal = createModalSession({ root: successRoot, background: overlay, initialFocus: byId('SuccessOk'), onClose: () => successModal.close() });
 
-  workbench = createPdfWorkbench({ root: overlay, pageStrip: pagesRoot, back, actions, tag: 'PDF TO SCAN · TOOL PAGE 3.4',
+  workbench = createPdfWorkbench({ root: overlay, pageStrip: pagesRoot, back, actions, tag: 'PDF TO SCAN · TOOL PAGE 3.5',
     labels: { back: 'settings.back', selectedCount: 'home.pdfScan.selected', sourcePage: 'home.pdfScan.sourcePage' },
     onChange: () => { if (workbench) updateControls(); }, refreshIcons,
     async transformPreview(canvas, entry, isCurrent) {
@@ -154,7 +155,7 @@ export function createPdfScanController({ overlay, isTauri = false, getOutputDir
         const { invoke } = await tauriCorePromise; check();
         candidate = { ...candidate, size: Number(await invoke('get_file_size', { path: candidate.path })) }; check();
         validateScanInput(candidate);
-        bytes = Uint8Array.from(await invoke('read_file_bytes_limited', { path: candidate.path, maxBytes: SCAN_LIMITS.inputBytes }));
+        bytes = await readLimitedBinaryFile(invoke, { path: candidate.path, maxBytes: SCAN_LIMITS.inputBytes });
       } else { validateScanInput(candidate); bytes = new Uint8Array(await candidate.arrayBuffer()); }
       check(); validateScanInput({ name: candidate.name, size: bytes.length });
       const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs'); check();

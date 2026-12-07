@@ -1,3 +1,5 @@
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { createModalSession, setModalInteractivity } from '../../app/modal-runtime.js';
 import { PDF_SPLIT_LIMITS, assertPdfSplitSelection } from '../../pdf-split-core.js';
@@ -200,7 +202,7 @@ export function initPdfSplitTool({
       });
       owner.use(unlisten);
     } catch (error) {
-      if (isOpenSession(owner)) console.error('[PDF Split] native drop registration failed:', error);
+      if (isOpenSession(owner)) reportFeatureFailure('pdf-split', 'drag-register', error);
     }
   }
 
@@ -217,7 +219,7 @@ export function initPdfSplitTool({
           addFiles(selected.map(path => ({ name: fileNameFromPath(path), path, size: 0 })));
         }
       } catch (error) {
-        console.error('[PDF Split] file selection failed:', error);
+        reportFeatureFailure('pdf-split', 'file-open', error);
       }
       return;
     }
@@ -295,7 +297,7 @@ export function initPdfSplitTool({
   async function readFileData(file) {
     if (isTauri && file.path) {
       const { invoke } = await tauriCorePromise;
-      return normalizeBytes(await invoke('read_file_bytes', { path: file.path }), file.name);
+      return normalizeBytes(await readLimitedBinaryFile(invoke, { path: file.path, maxBytes: PDF_SPLIT_LIMITS.maxTotalBytes }), file.name);
     }
     return new Uint8Array(await file.arrayBuffer());
   }

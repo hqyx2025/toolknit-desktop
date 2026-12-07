@@ -24,6 +24,10 @@ fn installed(root: &Path) -> PathBuf { root.join(VERSION) }
 fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Relaxed) { Err("translation:cancelled".into()) } else { Ok(()) }
 }
+fn storage_error(stage: &'static str, error: std::io::Error) -> &'static str {
+    log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-003 stage={stage} reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
+    "translation:storage"
+}
 fn safe_dir(path: &Path) -> Result<(), String> {
     for ancestor in path.ancestors() {
     if let Ok(meta) = std::fs::symlink_metadata(ancestor) {
@@ -34,7 +38,7 @@ fn safe_dir(path: &Path) -> Result<(), String> {
         }
     }
     }
-    std::fs::create_dir_all(path).map_err(|_| "translation:storage".into())
+    std::fs::create_dir_all(path).map_err(|error| storage_error("storage-directory", error).into())
 }
 fn regular_size(path: &Path, size: u64) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| {

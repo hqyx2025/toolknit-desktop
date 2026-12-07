@@ -53,7 +53,8 @@ impl PreparedWatermark {
         if bytes.len() > 4 * 1024 * 1024 || !bytes.starts_with(b"%PDF-") { return Err(INVALID.into()); }
         let command = get_qpdf_path().map_err(|_| "word-render:watermark-engine")?;
         let overlay = directory.join("watermark.pdf");
-        std::fs::write(&overlay, bytes).map_err(|_| "word-render:output-path")?;
+        std::fs::write(&overlay, bytes)
+            .map_err(|error| word_io_error("word-render:temp-watermark-write", &error))?;
         qpdf(&command, vec!["--check".into(), overlay.as_os_str().into()])?;
         let output = qpdf(&command, vec!["--show-npages".into(), overlay.as_os_str().into()])?;
         if String::from_utf8_lossy(&output.stdout).trim() != "1" { return Err(INVALID.into()); }

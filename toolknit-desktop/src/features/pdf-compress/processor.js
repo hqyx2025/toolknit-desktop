@@ -1,3 +1,5 @@
+import { appendBinarySessionChunk } from '../../platform/binary-output.js';
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
 import { tauriCorePromise } from '../../platform/tauri-runtime.js';
 import {
   PDF_COMPRESS_LIMITS,
@@ -95,8 +97,8 @@ export function createPdfCompressProcessor({
       });
       assertCurrent(operation);
       for (let offset = 0; offset < result.bytes.length; offset += 1024 * 1024) {
-        await invoke('append_pdf_compress_chunk', { sessionId: operation.writeSessionId, offset,
-          bytes: Array.from(result.bytes.subarray(offset, offset + 1024 * 1024)) });
+        await appendBinarySessionChunk(invoke, { command: 'append_pdf_compress_chunk_binary', sessionId: operation.writeSessionId, offset,
+          bytes: result.bytes.subarray(offset, offset + 1024 * 1024) });
         assertCurrent(operation);
       }
       const output = await invoke('finalize_pdf_compress_write', { sessionId: operation.writeSessionId });
@@ -158,7 +160,7 @@ export function createPdfCompressProcessor({
           } finally { operation.nativeCompression = false; }
         } else {
           let bytes = isTauri
-            ? Uint8Array.from(await invoke('read_file_bytes_limited', { path: file.path, maxBytes: PDF_COMPRESS_LIMITS.maxInputBytes }))
+            ? await readLimitedBinaryFile(invoke, { path: file.path, maxBytes: PDF_COMPRESS_LIMITS.maxInputBytes })
             : new Uint8Array(await file.arrayBuffer());
           assertCurrent(operation);
           if (bytes.byteLength !== file.size) throw new Error('pdf-compress:input-changed');

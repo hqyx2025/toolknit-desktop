@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(fixture.join(".history-fixture")).unwrap(), "synthetic Word history QA");
         assert!(fixture.file_name().unwrap().to_string_lossy().starts_with("run-"));
         let root = PathBuf::from(std::env::var("TOOLKNIT_WORD_HISTORY_OUTPUT").unwrap()).canonicalize().unwrap();
-        assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        assert!(root.starts_with(crate::test_temp_dir().canonicalize().unwrap()));
         assert!(root.file_name().unwrap().to_string_lossy().starts_with("toolknit-word-history-"));
         let source_a = cleanup_display_path(&fixture.join("source-a.docx"));
         let source_b = cleanup_display_path(&fixture.join("source-b.docx"));

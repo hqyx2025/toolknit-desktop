@@ -1,3 +1,4 @@
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.mjs?url';
 import { pdfjsDocumentOptions } from '../../shared/pdfjs-options.js';
 import { readRasterDimensions } from '../../core/image-dimensions.js';
@@ -16,7 +17,7 @@ async function readInput(file, invoke, check) {
   check();
   if (!(size > 0 && size <= inputLimit)) throw captureError('size');
   const bytes = file.path
-    ? Uint8Array.from(await invoke('read_file_bytes_limited', { path: file.path, maxBytes: inputLimit }))
+    ? await readLimitedBinaryFile(invoke, { path: file.path, maxBytes: inputLimit })
     : new Uint8Array(await file.arrayBuffer());
   check();
   if (!bytes.length || bytes.length > inputLimit) throw captureError('size');

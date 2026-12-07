@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createPreviewPlayback } from './preview-playback.js';
 import { createPreviewRequest } from './preview-request.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
@@ -61,7 +62,7 @@ export function createVideoFrameController({
   const successTime = byId('videoFrameSuccessTime');
   const successPath = byId('videoFrameSuccessPath');
   const plasmaBackground = byId('videoFramePlasmaBg');
-  const lifecycle = createLifecycleScope({ onError: error => console.error('[Video Frame] cleanup:', error) });
+  const lifecycle = createLifecycleScope({ onError: error => reportFeatureFailure('video-frame', 'dispose', error) });
   let session = null;
   let plasma = null;
   let nativeDropUnlisten = null;
@@ -194,7 +195,7 @@ export function createVideoFrameController({
       const { open } = await loadTauriDialog();
       const selected = await open({ multiple: false, filters: [{ name: 'Video', extensions: VIDEO_EXTENSIONS }] });
       if (current(owner) && typeof selected === 'string') await loadFile(selected);
-    } catch (error) { console.error('[Video Frame] file picker failed:', error); }
+    } catch (error) { reportFeatureFailure('video-frame', 'file-open', error); }
   }
 
   async function playPreview() {
@@ -362,7 +363,7 @@ export function createVideoFrameController({
     onVisibility: visible => setDropVisible(overlay, dropZone, visible),
     onDrop: path => { void loadFile(path); },
     onUnsupported: () => notify('请拖入支持的视频文件。')
-  }).then(unlisten => { if (!disposed) nativeDropUnlisten = unlisten; else unlisten?.(); }).catch(error => console.warn('[Video Frame] native drop unavailable:', error));
+  }).then(unlisten => { if (!disposed) nativeDropUnlisten = unlisten; else unlisten?.(); }).catch(error => reportFeatureFailure('video-frame', 'drag-register', error));
 
   return {
     open,

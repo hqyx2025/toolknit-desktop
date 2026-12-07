@@ -427,6 +427,51 @@ function createTemplateRoot() {
 }
 
 const mountedTemplate = createTemplateRoot();
+// Resource fetching is independent of DOM initialization. A slow template
+// must not postpone the feature request or initialize before mounting.
+{
+  const fixture = createTemplateRoot();
+  const markup = deferred(), module = deferred();
+  const started = [];
+  let initialized = 0;
+  const concurrent = createLazyToolRegistry({
+    root: fixture.root,
+    specs: { parallel: { overlayId: 'parallel-overlay', init: 'initTool',
+      markup: () => { started.push('template'); return markup.promise; },
+      load: () => { started.push('module'); return module.promise; } } }
+  });
+  const first = concurrent.open('parallel');
+  const second = concurrent.open('parallel');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['template', 'module'], 'concurrent opens start both resources once');
+  module.resolve({ initTool({ overlay }) { initialized++; assert.equal(overlay.id, 'parallel-overlay'); return { open() {} }; } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(initialized, 0, 'a fetched module must wait for its template');
+  markup.resolve('<section id="parallel-overlay"></section>');
+  await Promise.all([first, second]);
+  assert.equal(initialized, 1);
+  await concurrent.dispose();
+}
+// Whichever resource rejects first owns diagnostics, and the next attempt
+// starts fresh rather than retaining a rejected pending load.
+for (const failedStage of ['template', 'module']) {
+  const fixture = createTemplateRoot();
+  const failures = [], diagnostics = [];
+  let attempt = 0;
+  globalThis.window = { __toolknitFrontendDiagnostics: { report: (kind, context) => diagnostics.push({ kind, ...context }) } };
+  const retrying = createLazyToolRegistry({ root: fixture.root, onError: error => failures.push(error), specs: {
+    retrying: { overlayId: 'retry-overlay', init: 'initTool',
+      markup: async () => { if (attempt === 0 && failedStage === 'template') throw Error('template failed'); return '<section id="retry-overlay"></section>'; },
+      load: async () => { if (attempt === 0 && failedStage === 'module') throw Error('module failed'); return { initTool: () => ({ open() {} }) }; } }
+  } });
+  assert.equal(await retrying.open('retrying'), null);
+  assert.equal(failures.length, 1);
+  assert.equal(diagnostics[0].stage, failedStage);
+  attempt++;
+  assert.ok(await retrying.open('retrying'));
+  await retrying.dispose();
+  delete globalThis.window;
+}
 let sharedMarkupLoads = 0;
 let mountedInitializerOverlay = null;
 let mountedTemplateIconRefreshes = 0;
@@ -511,7 +556,7 @@ await abandonedTemplateRegistry.dispose();
 pendingMarkup.resolve('<section id="abandoned-template-overlay"></section>');
 assert.equal(await abandonedTemplateOpen, null);
 assert.equal(abandonedTemplateRoot.elements.size, 0, 'a disposed registry must not mount a pending template');
-assert.equal(abandonedTemplateModuleLoads, 0, 'a disposed registry must not load the feature after a pending template');
+assert.equal(abandonedTemplateModuleLoads, 1, 'feature fetching starts with the template; disposal still prevents mounting and initialization');
 assert.equal(abandonedTemplateInitializerCalls, 0, 'a disposed registry must not initialize after a pending template');
 
 const abandonedLoad = deferred();

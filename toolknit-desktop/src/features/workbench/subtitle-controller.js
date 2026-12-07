@@ -1,3 +1,4 @@
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
 import { taskCenter } from '../../app/task-center.js';
 import { parseSubtitles, parseSubtitleTime, subtitleTime, subtitleIssues, exportSubtitles, shiftSubtitles, splitSubtitle } from './subtitle-core.js';
 import { element, action, saveText, basename } from './ui.js';
@@ -120,8 +121,8 @@ export function createSubtitleWorkbench({ panel, isTauri, invoke, listen, choose
       const path = await choose({ multiple: false, filters: [{ name:'Subtitles', extensions:['srt','vtt'] }] });
       if (!path) return; file = { path, name: basename(path) };
     }
-    const bytes = isTauri && file.path ? await invoke('read_file_bytes_limited', { path: file.path, maxBytes: 5 * 1024 * 1024 }) : await file.arrayBuffer();
-    cues = parseSubtitles(new TextDecoder().decode(new Uint8Array(bytes)));
+    const bytes = isTauri && file.path ? await readLimitedBinaryFile(invoke, { path: file.path, maxBytes: 5 * 1024 * 1024 }) : await file.arrayBuffer();
+    cues = parseSubtitles(new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)));
     cueSource = mediaFile ?? 'unattached';
     transcriptEdit.reset();
     selected = 0; page = 0; render(); persist(); message(file.name);
@@ -150,7 +151,7 @@ export function createSubtitleWorkbench({ panel, isTauri, invoke, listen, choose
           return;
         }
       }
-      const blob = file.path ? new Blob([new Uint8Array(await invoke('read_file_bytes_limited',{path:file.path,maxBytes:64*1024*1024}))]) : file;
+      const blob = file.path ? new Blob([await readLimitedBinaryFile(invoke, {path:file.path,maxBytes:64*1024*1024})]) : file;
       if(token!==mediaRevision||signal.aborted)return;
       mediaUrl = URL.createObjectURL(blob); media.src = mediaUrl;
     } catch (error) { q('[data-media-status]').textContent = local(`${file.name}：预览读取失败（最多 64 MB），仍可尝试本地转写。`, `${file.name}: preview unavailable (64 MB limit); local transcription is still available.`); }
@@ -174,9 +175,9 @@ export function createSubtitleWorkbench({ panel, isTauri, invoke, listen, choose
     try {
       unlisten = await listen('transcription-progress', event => { task.progress(event.payload?.progress ?? null); q('[data-media-status]').textContent = `${event.payload?.progress || 0}%`; });
       const result = await invoke('transcribe_media',{inputPath:source.path,outputDir:await getOutputDir('Subtitles'),language:q('[data-subtitle-language]').value});
-      const bytes = await invoke('read_file_bytes_limited',{path:result.raw_srt_path,maxBytes:5*1024*1024});
+      const bytes = await readLimitedBinaryFile(invoke, {path:result.raw_srt_path,maxBytes:5*1024*1024});
       if(source !== mediaFile || JSON.stringify(cues)!==snapshot)throw new Error(local(`字幕或视频已在转写期间修改。转写结果保留在 ${result.raw_srt_path}，可手动导入。`,`The subtitles or video changed during transcription. Import the saved result manually: ${result.raw_srt_path}`));
-      cues = parseSubtitles(new TextDecoder().decode(new Uint8Array(bytes)));
+      cues = parseSubtitles(new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)));
       cueSource = source;
       transcriptEdit.reset();
       selected = 0; page = 0; persist();

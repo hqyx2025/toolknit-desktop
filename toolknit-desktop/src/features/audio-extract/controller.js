@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { onLangChange, t as defaultTranslate } from '../../i18n.js';
 import { loadTauriDialog, loadTauriWebview, tauriCorePromise, tauriEventPromise } from '../../platform/tauri-runtime.js';
@@ -366,7 +367,7 @@ export function createAudioExtractController({
       if (disposed) unlisten?.();
       else nativeDropUnlisten = unlisten;
     } catch (error) {
-      console.warn('Cannot register audio extract drag and drop:', error);
+      reportFeatureFailure('audio-extract', 'drag-register', error);
     }
   }
 

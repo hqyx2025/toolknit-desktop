@@ -1,5 +1,5 @@
 use std::{
-    sync::{Mutex, MutexGuard},
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -81,11 +81,34 @@ impl Timeline {
 }
 
 #[derive(Default)]
-pub(super) struct RecordingTimeline(Mutex<Timeline>);
+pub(super) struct RecordingTimeline {
+    timeline: Mutex<Timeline>,
+    last_sample_ms: AtomicU64,
+    stalled: AtomicBool,
+}
 
 impl RecordingTimeline {
     pub(super) fn lock(&self) -> MutexGuard<'_, Timeline> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner())
+        self.timeline.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(super) fn video_sample(&self, position: Duration) {
+        self.last_sample_ms.fetch_max(position.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub(super) fn video_stalled(&self, elapsed_ms: u64, active: bool) -> bool {
+        let last = self.last_sample_ms.load(Ordering::Relaxed);
+        active && elapsed_ms.saturating_sub(last) >= 5000
+    }
+
+    pub(super) fn update_video_health(&self, elapsed_ms: u64) {
+        let stalled = self.video_stalled(elapsed_ms, true);
+        if self.stalled.swap(stalled, Ordering::Relaxed) == stalled { return; }
+        if stalled {
+            super::trace::warning("TK-REC-001", "video-progress", "videoSamplesStalled");
+        } else {
+            super::trace::stage("recording", "video-progress", "ok");
+        }
     }
 }
 
@@ -111,5 +134,17 @@ mod tests {
         timeline.resume(at(11));
         assert!(!timeline.active_at(at(11)));
         assert_eq!(timeline.elapsed(at(11)), Duration::from_secs(3));
+    }
+
+    #[test]
+    fn stall_detection_uses_written_samples_and_active_recording_time() {
+        let recording = RecordingTimeline::default();
+        recording.video_sample(Duration::from_secs(4));
+        assert!(!recording.video_stalled(8999, true));
+        assert!(recording.video_stalled(9000, true));
+        assert!(!recording.video_stalled(9000, false));
+        recording.video_sample(Duration::from_secs(9));
+        recording.video_sample(Duration::from_secs(6));
+        assert!(!recording.video_stalled(10_000, true));
     }
 }

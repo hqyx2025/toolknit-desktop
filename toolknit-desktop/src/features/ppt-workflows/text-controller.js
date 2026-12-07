@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { applyTranslations, getLang } from '../../i18n.js';
 import { tauriCorePromise } from '../../platform/tauri-runtime.js';
@@ -75,7 +76,7 @@ export function createPptTextController({
   const successPath = byId('pptTextSuccessPath');
   const successOpenFolder = byId('pptTextSuccessOpenFolder');
   const successOk = byId('pptTextSuccessOk');
-  const lifecycle = createLifecycleScope({ onError: error => console.error('[PPT Text] dispose error:', error) });
+  const lifecycle = createLifecycleScope({ onError: error => reportFeatureFailure('ppt-text-extract', 'dispose', error) });
   const guard = createOperationGuard(() => session);
   let session = null;
   let plasma = null;
@@ -224,7 +225,7 @@ export function createPptTextController({
   function open() {
     if (!overlay) return;
     session?.dispose();
-    session = createLifecycleScope({ onError: error => console.error('[PPT Text] session cleanup:', error) });
+    session = createLifecycleScope({ onError: error => reportFeatureFailure('ppt-text-extract', 'session-dispose', error) });
     resetState();
     overlay.classList.add('visible');
     overlay.setAttribute('aria-hidden', 'false');
@@ -236,7 +237,7 @@ export function createPptTextController({
       onVisibility: visible => { if (!busy) dropZone?.classList.toggle('visible', visible); },
       onUnsupported: () => notify(text('unsupportedFormat')),
       onDrop: handleFile
-    }).catch(error => console.error('[PPT Text] drag registration failed:', error));
+    }).catch(error => reportFeatureFailure('ppt-text-extract', 'drag-register', error));
   }
 
   function close() {
@@ -280,7 +281,7 @@ export function createPptTextController({
       notify(text('scanDone', { slides: manifest.slide_count, chars: manifest.text_characters }));
     } catch (error) {
       if (!guard.isCurrent(operation)) return;
-      console.error('[PPT Text] scan failed:', error);
+      reportFeatureFailure('ppt-text-extract', 'scan', error);
       setProgress(0, text('processing'), false);
       const message = String(error?.userMessage || error?.message || error);
       notify(message.includes('invalid_extension') ? text('unsupportedFormat') : message, { kind: 'error' });
@@ -376,7 +377,7 @@ export function createPptTextController({
       notify(text('exportDone', { count: result.outputs.length }));
     } catch (error) {
       if (!guard.isCurrent(operation)) return;
-      console.error('[PPT Text] export failed:', error);
+      reportFeatureFailure('ppt-text-extract', 'export', error);
       notify(String(error?.userMessage || error?.message || error), { kind: 'error' });
     } finally {
       if (!guard.isCurrent(operation)) return;

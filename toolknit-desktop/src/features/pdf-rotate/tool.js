@@ -1,3 +1,5 @@
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { PDF_ROTATE_LIMITS, assertPdfRotateSelection } from '../../pdf-rotate-core.js';
 import { tauriCorePromise } from '../../platform/tauri-runtime.js';
@@ -132,12 +134,8 @@ export function initPdfRotateTool({
 
   async function readFileData(file) {
     if (isTauri && file.path) {
-      const bytes = await (await tauriCorePromise).invoke('read_file_bytes', { path: file.path });
-      if (Array.isArray(bytes)) return Uint8Array.from(bytes);
-      if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
-      if (bytes instanceof Uint8Array) return bytes;
-      if (bytes && typeof bytes.length === 'number') return Uint8Array.from(bytes);
-      throw new Error(`Invalid file data for ${file.name}`);
+      const bytes = await readLimitedBinaryFile((await tauriCorePromise).invoke, { path: file.path, maxBytes: PDF_ROTATE_LIMITS.maxInputBytes });
+      return bytes;
     }
     return new Uint8Array(await file.arrayBuffer());
   }
@@ -228,7 +226,7 @@ export function initPdfRotateTool({
       });
       owner.use(unlisten);
     } catch (error) {
-      if (isOpenSession(owner)) console.error('[PDF Rotate] native drop registration failed:', error);
+      if (isOpenSession(owner)) reportFeatureFailure('pdf-rotate', 'drag-register', error);
     }
   }
 
@@ -248,7 +246,7 @@ export function initPdfRotateTool({
         addFiles([{ name: fileNameFromPath(selected), path: selected, size: 0 }]);
       }
     } catch (error) {
-      console.error('[PDF Rotate] file selection failed:', error);
+      reportFeatureFailure('pdf-rotate', 'file-open', error);
     }
   }
 

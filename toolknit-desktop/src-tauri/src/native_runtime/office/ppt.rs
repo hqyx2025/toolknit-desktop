@@ -467,7 +467,7 @@ mod ppt_preview_cleanup_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::test_temp_dir().join(format!(
             "toolknit-ppt-preview-cleanup-{}-{}-{}",
             label,
             std::process::id(),
@@ -723,7 +723,7 @@ pub(crate) fn resolve_libreoffice_with_diagnosis(
                 return (runtime, "ok");
             }
             Err(code) => {
-                log::warn!(target: "toolknit::office", "source={source} {code}");
+                log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-001 stage=runtime-candidate reason=probe-failed code={code} source={source}");
                 diagnosis = match code.split(':').nth(1) {
                     Some("profile") => "runtime-profile",
                     Some("missing-library") => "runtime-missing-library",
@@ -936,7 +936,10 @@ async fn run_libreoffice_ppt_to_pdf(
     }
     let child = command_builder
         .spawn()
-        .map_err(|_| "ppt-render:runtime-missing".to_string())?;
+        .map_err(|error| {
+            log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=ppt-render-spawn reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
+            "ppt-render:runtime-missing".to_string()
+        })?;
     let child_id = child.id().unwrap_or(0);
     CURRENT_CHILD_ID.store(child_id, Ordering::SeqCst);
     let output = match tokio::time::timeout(
@@ -946,13 +949,17 @@ async fn run_libreoffice_ppt_to_pdf(
     .await
     {
         Ok(Ok(output)) => Ok(output),
-        Ok(Err(_)) => Err("ppt-render:render-failed".to_string()),
+        Ok(Err(error)) => {
+            log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=ppt-render-wait reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
+            Err("ppt-render:render-failed".to_string())
+        }
         Err(_) => {
             terminate_conversion_process(child_id);
             CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
             if CANCEL_FLAG.load(Ordering::SeqCst) {
                 return Err("ppt-render:cancelled".to_string());
             }
+            log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=ppt-render reason=timeout timeout_ms={}", PPT_RENDER_TIMEOUT_SECS * 1000);
             return Err("ppt-render:timeout".to_string());
         }
     };
@@ -962,6 +969,7 @@ async fn run_libreoffice_ppt_to_pdf(
     }
     let output = output?;
     if !output.status.success() {
+        log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=ppt-render reason=process-exit exit_code={:?}", output.status.code());
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = stderr

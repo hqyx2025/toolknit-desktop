@@ -1,3 +1,5 @@
+import { writeUniqueBinaryFile } from '../../platform/binary-output.js';
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
 import { loadTauriDialog, loadTauriWebview, tauriCorePromise } from '../../platform/tauri-runtime.js';
 import { setModalInteractivity } from '../../app/modal-runtime.js';
 
@@ -142,7 +144,7 @@ export async function readPptxFile(file, { isTauri, maxBytes, errorPrefix }) {
   if (!isPptxFile(file)) throw new Error(`${errorPrefix}:invalid_extension`);
   if (isTauri && file.path) {
     const { invoke } = await tauriCorePromise;
-    return normalizeDesktopBytes(await invoke('read_file_bytes_limited', {
+    return normalizeDesktopBytes(await readLimitedBinaryFile(invoke, {
       path: file.path,
       maxBytes
     }));
@@ -165,11 +167,7 @@ export async function uniqueOutputDirectory({ getOutputDir, isTauri, category, b
 }
 
 export async function writeUniqueFile(invoke, directory, fileName, bytes) {
-  return invoke('write_unique_file_bytes', {
-    directory,
-    fileName,
-    bytes: Array.from(bytes)
-  });
+  return writeUniqueBinaryFile(invoke, { directory, fileName, bytes });
 }
 
 export async function registerNativePptxDrop({ owner, isCurrent, onDrop, onVisibility, onUnsupported }) {

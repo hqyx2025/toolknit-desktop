@@ -149,6 +149,7 @@ Function InvokePreviousUninstaller
       Return
     ${EndIf}
   ${ElseIf} $PreviousUninstallExitCode = 1
+  ${OrIf} $PreviousUninstallExitCode = 1602
     StrCpy $PreviousUninstallStatus "cancelled"
     Return
   ${EndIf}

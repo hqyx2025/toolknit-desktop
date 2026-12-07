@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright 2026 Zihang Dong.
 // Licensed under the MIT License; see LICENSE and NOTICE.
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.mjs?url';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { createModalSession, setModalInteractivity } from '../../app/modal-runtime.js';
@@ -70,7 +71,7 @@ export function createPdfWordController({ overlay, isTauri = false, getOutputDir
       if (candidate.path) {
         const { invoke } = await tauriCorePromise; op.check();
         candidate = { ...candidate, size: Number(await invoke('get_file_size', { path: candidate.path })) }; op.check(); validateInput(candidate);
-        bytes = Uint8Array.from(await invoke('read_file_bytes_limited', { path: candidate.path, maxBytes: LIMITS.inputBytes }));
+        bytes = await readLimitedBinaryFile(invoke, { path: candidate.path, maxBytes: LIMITS.inputBytes });
       } else { validateInput(candidate); bytes = new Uint8Array(await candidate.arrayBuffer()); }
       op.check(); validateInput({ name: candidate.name, size: bytes.length });
       pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs'); op.check(); pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;

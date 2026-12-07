@@ -29,7 +29,7 @@ pub(super) struct Profiles {
 }
 
 fn report(error: impl std::fmt::Display) -> &'static str {
-    log::warn!("Screen recording templates: {error}");
+    super::diagnostics::warn("TK-REC-007", "profile-storage", error);
     "profilesFailed"
 }
 

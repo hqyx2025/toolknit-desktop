@@ -1,3 +1,5 @@
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { tauriCorePromise, tauriEventPromise } from '../../platform/tauri-runtime.js';
 import { calculateStitchLayout, normalizeStitchSettings, IMAGE_STITCH_GRIDS } from './core.js';
@@ -6,7 +8,7 @@ import { PDF_EDITOR_LIMITS } from '../../core/limits/pdf.js';
 import { bindPointerSortableFileList } from '../../shared/sortable-file-list.js';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.mjs?url';
 import { pdfjsDocumentOptions } from '../../shared/pdfjs-options.js';
-import { createIcons, icons } from 'lucide';
+import { createIcons, icons } from '../../shared/icons.js';
 
 function escapeHtml(value) {
   const text = String(value ?? '');
@@ -34,7 +36,7 @@ export function createImageStitchController({
   const listen = (target, type, handler, options) => target
     ? lifecycle.event(target, type, handler, options)
     : () => {};
-  const lifecycle = createLifecycleScope({ onError: error => console.error('[Image Stitch] dispose error:', error) });
+  const lifecycle = createLifecycleScope({ onError: error => reportFeatureFailure('image-stitch', 'dispose', error) });
   let disposed = false;
   let nativeDropCleanup = null;
   let nativeDropRegistration = null;
@@ -204,7 +206,7 @@ export function createImageStitchController({
       const { invoke } = await tauriCore;
       await invoke('discard_image_stitch_pdf_session', { sessionId });
     } catch (error) {
-      console.warn('Cannot clean image stitch PDF session:', error);
+      reportFeatureFailure('image-stitch', 'preview-session-release', error);
     }
   }
   
@@ -226,7 +228,7 @@ export function createImageStitchController({
         const { invoke } = await tauriCore;
         await invoke('discard_image_stitch_pdf_session', { sessionId: session.id });
       } catch (error) {
-        console.warn('Cannot clean image stitch PDF session:', error);
+        reportFeatureFailure('image-stitch', 'preview-session-release', error);
       }
     }));
     if (removeQueuedPages && (revision === imageStitchSessionRevision || !isOpen())) renderImageStitchQueue();
@@ -398,12 +400,12 @@ export function createImageStitchController({
       imageStitchOperation = operation;
       session = await invoke('create_image_stitch_pdf_session');
       if (!isCurrentOperation(operation)) throw new Error('image-stitch:pdf-import-cancelled');
-      const rawBytes = await invoke('read_file_bytes_limited', { path: inputPath, maxBytes: PDF_EDITOR_LIMITS.maxInputBytes });
+      const rawBytes = await readLimitedBinaryFile(invoke, { path: inputPath, maxBytes: PDF_EDITOR_LIMITS.maxInputBytes });
       if (!isCurrentOperation(operation) || imageStitchPdfImportCancelled) throw new Error('image-stitch:pdf-import-cancelled');
       const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
       if (!isCurrentOperation(operation)) throw new Error('image-stitch:pdf-import-cancelled');
       pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-      const bytes = Array.isArray(rawBytes) ? Uint8Array.from(rawBytes) : new Uint8Array(rawBytes);
+      const bytes = rawBytes;
       imageStitchPdfLoadingTask = pdfjsLib.getDocument(pdfjsDocumentOptions({ data: bytes }, documentRef.baseURI));
       const documentProxy = await imageStitchPdfLoadingTask.promise;
       if (!isCurrentOperation(operation)) throw new Error('image-stitch:pdf-import-cancelled');
@@ -661,7 +663,7 @@ export function createImageStitchController({
         if (disposed || !isOpen()) unlisten?.();
         else nativeDropCleanup = unlisten;
       } catch (error) {
-        if (!disposed) console.error('[Image Stitch] drag registration failed:', error);
+        if (!disposed) reportFeatureFailure('image-stitch', 'drag-register', error);
       } finally {
         nativeDropRegistration = null;
       }

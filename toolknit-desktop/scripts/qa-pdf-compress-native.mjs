@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { access, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { testTempDir } from './lib/test-workspace.mjs';
 import path from 'node:path';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { createCanvas } from '@napi-rs/canvas';
 
 const DEBUG_ENDPOINT = process.env.TOOLKNIT_CDP_ENDPOINT || 'http://127.0.0.1:9223';
-const root = path.join(tmpdir(), `toolknit-pdf-compress-native-qa-${Date.now()}`);
+const root = path.join(testTempDir(), `toolknit-pdf-compress-native-qa-${Date.now()}`);
 const inputDir = path.join(root, 'inputs');
 const outputDir = path.join(root, 'outputs');
 const reportPath = path.resolve('tmp', 'pdf-compress-native-report.json');
@@ -149,7 +149,7 @@ async function run() {
     generatedAt: new Date().toISOString(),
     input: original,
     results: [],
-    outputDir: 'TEMP/native-output',
+    outputDir,
     noGain: null,
     cancellation: null
   };

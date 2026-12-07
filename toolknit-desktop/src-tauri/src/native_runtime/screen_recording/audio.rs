@@ -1,4 +1,4 @@
-use super::{report, AudioOptions, CaptureError, LiveControls, Segment};
+use super::{AudioOptions, CaptureError, LiveControls, Segment};
 use std::{
     collections::VecDeque,
     fs::File,
@@ -10,7 +10,8 @@ use windows::Win32::{
     Media::Audio::{
         eCapture, eMultimedia, eRender, Endpoints::IAudioMeterInformation, IAudioCaptureClient,
         IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_E_DEVICE_INVALIDATED,
+        AUDCLNT_SHAREMODE_SHARED,
         AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
         AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
         WAVE_FORMAT_PCM,
@@ -22,6 +23,17 @@ use windows::Win32::{
     UI::Shell::PropertiesSystem::PROPERTYKEY,
 };
 use windows_capture::encoder::VideoEncoder;
+
+fn report(code: &'static str, error: impl std::fmt::Display) -> &'static str {
+    let stage = match code {
+        "systemSoundFailed" => "system-audio-start",
+        "microphoneFailed" => "microphone-start",
+        "applicationAudioFailed" => "application-audio-start",
+        _ => "audio-operation",
+    };
+    super::super::diagnostics::warn_code("TK-REC-003", stage, code, error);
+    code
+}
 
 use windows::Win32::Media::Audio::{
     ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
@@ -200,6 +212,7 @@ struct Endpoint {
     device: Option<IMMDevice>,
     changed_at: Option<Instant>,
     disconnected: bool,
+    last_reconnect_failure: Option<(&'static str, i32)>,
     level: f32,
 }
 
@@ -324,15 +337,71 @@ impl Endpoint {
                 device: None,
                 changed_at: None,
                 disconnected: false,
+                last_reconnect_failure: None,
                 level: 0.0,
             })
         }
     }
 
-    fn device_active(device: &IMMDevice) -> bool {
+    fn reconnect(
+        device: &IMMDevice,
+        loopback: bool,
+        running: bool,
+    ) -> Result<Self, (&'static str, windows::core::Error)> {
+        #[cfg(test)]
+        if !loopback && TEST_MICROPHONE_OFFLINE_UNTIL.with(|until| {
+            until.get().is_some_and(|end| Instant::now() < end)
+        }) {
+            return Err((
+                "audioReconnectDeviceUnavailable",
+                windows::core::Error::from_hresult(AUDCLNT_E_DEVICE_INVALIDATED),
+            ));
+        }
+        Self::check_device(device).map_err(|error| ("audioReconnectDeviceUnavailable", error))?;
+
+        #[cfg(test)]
+        let test_step = if loopback {
+            0
+        } else {
+            TEST_MICROPHONE_RECONNECT_FAILURES.with(|remaining| {
+                let step = remaining.get();
+                remaining.set(step.saturating_sub(1));
+                step
+            })
+        };
+        #[cfg(test)]
+        if test_step > 2 {
+            return Err((
+                "audioReconnectOpenFailed",
+                windows::core::Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED),
+            ));
+        }
+        let endpoint = Self::open_device(device.clone(), loopback)
+            .map_err(|error| ("audioReconnectOpenFailed", error))?;
+        if running {
+            #[cfg(test)]
+            if test_step != 0 {
+                return Err((
+                    "audioReconnectStartFailed",
+                    windows::core::Error::from_hresult(AUDCLNT_E_DEVICE_INVALIDATED),
+                ));
+            }
+            unsafe { endpoint.client.Start() }
+                .map_err(|error| ("audioReconnectStartFailed", error))?;
+        }
+        Ok(endpoint)
+    }
+
+    fn check_device(device: &IMMDevice) -> windows::core::Result<()> {
         let mut state = 0;
+        // The 0.54 binding types the COM return value as DEVICE_STATE and writes
+        // the actual device state through the out parameter.
         let result = unsafe { device.GetState(&mut state) };
-        (result.0 as i32) >= 0 && state == DEVICE_STATE_ACTIVE.0
+        windows::core::HRESULT(result.0 as i32).ok()?;
+        if state != DEVICE_STATE_ACTIVE.0 {
+            return Err(windows::core::Error::from_hresult(AUDCLNT_E_DEVICE_INVALIDATED));
+        }
+        Ok(())
     }
 
     fn read(
@@ -428,6 +497,12 @@ pub(super) struct AudioCapture {
     next_device_check: Instant,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_MICROPHONE_OFFLINE_UNTIL: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_MICROPHONE_RECONNECT_FAILURES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
 impl AudioCapture {
     pub(super) fn start(
         options: AudioOptions,
@@ -482,8 +557,8 @@ impl AudioCapture {
         controls: &std::sync::Mutex<LiveControls>,
     ) {
         let now = Instant::now();
-        let check_device = now >= self.next_device_check;
-        if check_device {
+        let poll_devices = now >= self.next_device_check;
+        if poll_devices {
             self.next_device_check = now + Duration::from_millis(250);
         }
         let snapshot = controls.lock().unwrap_or_else(|error| error.into_inner());
@@ -492,21 +567,36 @@ impl AudioCapture {
         for (index, endpoint) in self.endpoints.iter_mut().enumerate() {
             let system = self.has_system_sound && index == 0;
             let status = statuses[usize::from(!system)];
+            let stage = if system { "system-audio-live" } else { "microphone-live" };
+            #[cfg(test)]
+            let offline = !system && TEST_MICROPHONE_OFFLINE_UNTIL.with(|until| until.get().is_some_and(|end| now < end));
             if endpoint.disconnected {
-                let Some(device) = endpoint
-                    .device
-                    .as_ref()
-                    .filter(|device| check_device && Endpoint::device_active(device))
-                else {
-                    continue;
-                };
-                let Ok(reopened) = Endpoint::open_device(device.clone(), system) else {
-                    continue;
-                };
-                if self.running && unsafe { reopened.client.Start() }.is_err() {
+                if !poll_devices {
                     continue;
                 }
-                *endpoint = reopened;
+                let Some(device) = endpoint.device.as_ref() else {
+                    continue;
+                };
+                let reconnect_stage = if system {
+                    "system-audio-reconnect"
+                } else {
+                    "microphone-reconnect"
+                };
+                match Endpoint::reconnect(device, system, self.running) {
+                    Ok(reopened) => {
+                        *endpoint = reopened;
+                        super::super::trace::stage("recording", reconnect_stage, "ok");
+                        super::super::trace::stage("recording", stage, "ok");
+                    }
+                    Err((code, error)) => {
+                        let failure = (code, error.code().0);
+                        if endpoint.last_reconnect_failure != Some(failure) {
+                            super::super::diagnostics::warn_interruption(reconnect_stage, code, error);
+                            endpoint.last_reconnect_failure = Some(failure);
+                        }
+                        continue;
+                    }
+                }
             }
             if endpoint.changed_at != status.changed_at {
                 endpoint.changed_at = status.changed_at;
@@ -514,13 +604,14 @@ impl AudioCapture {
                 endpoint.level = 0.0;
             }
             let result = (|| {
-                if check_device
-                    && endpoint
-                        .device
-                        .as_ref()
-                        .is_some_and(|device| !Endpoint::device_active(device))
-                {
-                    return Err("Audio device is no longer active".into());
+                #[cfg(test)]
+                if offline {
+                    return Err(windows::core::Error::from_hresult(AUDCLNT_E_DEVICE_INVALIDATED));
+                }
+                if poll_devices {
+                    if let Some(device) = endpoint.device.as_ref() {
+                        Endpoint::check_device(device)?;
+                    }
                 }
                 if self.running {
                     endpoint.read(&self.clock, segments, self.sent, status.muted)?;
@@ -535,12 +626,17 @@ impl AudioCapture {
                         }
                     }
                 }
-                Ok::<(), CaptureError>(())
+                Ok::<(), windows::core::Error>(())
             })();
             if let Err(error) = result {
                 endpoint.disconnected = true;
                 endpoint.timeline = Timeline::default();
-                let _ = report("audioInterrupted", error);
+                let code = if system {
+                    "systemDisconnected"
+                } else {
+                    "microphoneDisconnected"
+                };
+                super::super::diagnostics::warn_interruption(stage, code, error);
             }
             let mut controls = controls.lock().unwrap_or_else(|error| error.into_inner());
             let live = if system {

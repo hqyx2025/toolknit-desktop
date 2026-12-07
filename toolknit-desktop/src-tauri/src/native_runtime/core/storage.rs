@@ -24,17 +24,26 @@ pub(crate) fn get_output_root() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub(crate) fn record_tool_failure(operation: String, outcome: String, codes: Vec<String>) {
-    let valid_token = |value: &str| {
-        !value.is_empty() && value.len() <= 100 && value.bytes().all(|byte|
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':'))
+pub(crate) fn record_tool_failure(
+    window: tauri::WebviewWindow, operation: String, outcome: String, codes: Vec<String>,
+    action: Option<String>, incident_id: Option<String>, duration_ms: Option<u64>, operation_id: Option<String>,
+) {
+    let incident = super::incidents::Incident {
+        error_id: super::incidents::classify(&operation, &codes),
+        incident_id: incident_id.unwrap_or_else(|| format!("tk-legacy-{}-{}", std::process::id(), super::incidents::now_ms())),
+        at_ms: super::incidents::now_ms(), version: env!("CARGO_PKG_VERSION").into(),
+        platform: std::env::consts::OS.into(), architecture: std::env::consts::ARCH.into(),
+        window: window.label().into(), operation, action, outcome, codes, duration_ms,
     };
-    if !valid_token(&operation) || !matches!(outcome.as_str(), "rejected" | "batch-failed")
-        || codes.is_empty() || codes.len() > 20 || !codes.iter().all(|code| valid_token(code))
-    {
-        return;
-    }
-    log::warn!(target: "toolknit::tools", "operation={operation} outcome={outcome} codes={}", codes.join(","));
+    if !incident.valid() { return; }
+    let capture_id = operation_id.as_deref().filter(|id| matches!(incident.operation.as_str(), "screen_recording" | "quick_screenshot")
+        && super::capture_diagnostics::valid(id)).unwrap_or("unavailable");
+    log::warn!(target: "toolknit::tools", "error_id={} stage=ipc-failure incident={} operation={} action={} outcome={} duration_ms={:?} codes={} window={} operation_id={capture_id}", incident.error_id,
+        incident.incident_id, incident.operation, incident.action.as_deref().unwrap_or("none"),
+        incident.outcome, incident.duration_ms, incident.codes.join(","), incident.window);
+    let saved = window.app_handle().path().app_log_dir().ok()
+        .and_then(|folder| super::incidents::append(&folder, &incident).ok()).is_some();
+    if !saved { log::warn!(target: "toolknit::diagnostics", "error_id=TK-CORE-004 stage=incident-store reason=write-unavailable incident={}", incident.incident_id); }
 }
 
 #[tauri::command]

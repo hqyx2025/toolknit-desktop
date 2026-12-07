@@ -668,7 +668,7 @@ mod rename_tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::test_temp_dir().join(format!(
             "toolknit-usn-case-{}-{}",
             std::process::id(),
             SystemTime::now()

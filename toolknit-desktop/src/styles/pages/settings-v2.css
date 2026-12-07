@@ -435,7 +435,48 @@ html:root[data-theme] .settings-overlay.v2-settings .settings-v2-card .settings-
   overflow-wrap: anywhere;
 }
 
-.settings-developer-results[hidden] {
+.settings-developer-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+  margin-block-start: 12px;
+}
+
+.settings-developer-filters label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settings-developer-id { flex: 1 1 180px; }
+.settings-developer-id input { width: 100%; min-width: 0; box-sizing: border-box; }
+
+.settings-developer-filters :is(input, select) {
+  min-height: 36px;
+  max-width: 100%;
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--settings-light-control-radius, 8px);
+  background: var(--tk-surface-hover);
+  color: inherit;
+  font: inherit;
+}
+
+.settings-developer-filters input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.settings-developer-filters p {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+#desktopDiagnosticLookupStatus:empty { display: none; }
+
+.settings-developer-results[hidden],
+.settings-developer-filters[hidden] {
   display: none;
 }
 

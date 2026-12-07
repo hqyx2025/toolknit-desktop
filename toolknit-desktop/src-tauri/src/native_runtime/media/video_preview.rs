@@ -493,7 +493,7 @@ mod video_preview_contract_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock is valid")
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!(
+        let directory = crate::test_temp_dir().join(format!(
             "toolknit-video-preview-{}-{}",
             std::process::id(),
             unique

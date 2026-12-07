@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { writeUniqueBinaryFile } from '../../platform/binary-output.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { createPdfRotateExportJob } from './export-runtime.js';
@@ -100,7 +101,7 @@ export function createPdfRotateExporter({
 
   function report(error, owner, id) {
     if (!current(owner, id) || /cancelled/i.test(String(error?.message || error))) return;
-    console.error('[PDF Rotate] export error:', error);
+    reportFeatureFailure('pdf-rotate', 'export', error);
     showError(t('common.errorOccurred', { error: formatError(error) }));
   }
 
@@ -157,7 +158,7 @@ export function createPdfRotateExporter({
       const { invoke } = await tauriCorePromise;
       await invoke('open_path', { path: lastSavedPath });
     } catch (error) {
-      console.error('[PDF Rotate] Open folder error:', error);
+      reportFeatureFailure('pdf-rotate', 'output-open', error);
     }
   });
 

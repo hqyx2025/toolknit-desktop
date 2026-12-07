@@ -622,7 +622,7 @@ mod tests {
     #[ignore = "requires TOOLKNIT_FILE_SEARCH_IO_TEST_EXE pointing to a built desktop executable"]
     fn built_filesystem_helper_preserves_sources_and_bounds_missing_share() {
         let path =
-            std::env::temp_dir().join(format!("toolknit-filesystem-worker-{}", std::process::id()));
+            crate::test_temp_dir().join(format!("toolknit-filesystem-worker-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         let fixture = Fixture(path.canonicalize().unwrap());
         std::fs::create_dir(fixture.0.join("nested")).unwrap();
@@ -658,7 +658,7 @@ mod tests {
     #[ignore = "requires a built helper and an already accessible localhost administrative share; never creates a share"]
     fn existing_loopback_share_reconciles_without_elevation() {
         let path =
-            std::env::temp_dir().join(format!("toolknit-remote-index-{}", std::process::id()));
+            crate::test_temp_dir().join(format!("toolknit-remote-index-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         let fixture = Fixture(path.canonicalize().unwrap());
         let source = fixture.0.join("source");

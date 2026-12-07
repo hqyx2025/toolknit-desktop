@@ -27,6 +27,7 @@ pub(crate) async fn extract_audio(
     output_dir: String,
     target_format: String,
     track_index: Option<usize>,
+    diagnostic_incident_id: Option<String>,
 ) -> Result<ExtractResult, String> {
     extract_audio_inner(
         Some(app_handle),
@@ -34,6 +35,7 @@ pub(crate) async fn extract_audio(
         output_dir,
         target_format,
         track_index,
+        diagnostic_incident_id.as_deref(),
     )
     .await
 }
@@ -44,6 +46,7 @@ pub(crate) async fn extract_audio_inner(
     output_dir: String,
     target_format: String,
     track_index: Option<usize>,
+    diagnostic_incident_id: Option<&str>,
 ) -> Result<ExtractResult, String> {
     let _conversion_guard = begin_conversion()?;
     let input = validate_audio_extract_input(&input_path)?;
@@ -92,7 +95,8 @@ pub(crate) async fn extract_audio_inner(
 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
-        Err(_) => {
+        Err(error) => {
+            log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-001 stage=audio-extract-spawn reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
             emit_audio_extract_progress(&app_handle, "failed", 1.0);
             return Err("audio-extract:failed".to_string());
         }
@@ -103,6 +107,7 @@ pub(crate) async fn extract_audio_inner(
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
+            log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-003 stage=audio-extract-stdout reason=pipe-unavailable");
             let _ = child.kill().await;
             CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
             let _ = std::fs::remove_file(&temporary_path);
@@ -113,6 +118,7 @@ pub(crate) async fn extract_audio_inner(
     let stderr = match child.stderr.take() {
         Some(stderr) => stderr,
         None => {
+            log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-003 stage=audio-extract-stderr reason=pipe-unavailable");
             let _ = child.kill().await;
             CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
             let _ = std::fs::remove_file(&temporary_path);
@@ -153,7 +159,8 @@ pub(crate) async fn extract_audio_inner(
     });
     let status = match child.wait().await {
         Ok(status) => status,
-        Err(_) => {
+        Err(error) => {
+            log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-003 stage=audio-extract-wait reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
             CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
             let _ = progress_task.await;
             let _ = stderr_task.await;
@@ -177,6 +184,7 @@ pub(crate) async fn extract_audio_inner(
             .map(|metadata| metadata.len() == 0)
             .unwrap_or(true)
         {
+            log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-003 stage=audio-extract-output reason=missing-or-empty-output");
             let _ = std::fs::remove_file(&temporary_path);
             emit_audio_extract_progress(&app_handle, "failed", 1.0);
             return Err("audio-extract:failed".to_string());
@@ -202,6 +210,7 @@ pub(crate) async fn extract_audio_inner(
             error: None,
         })
     } else {
+        log_ffmpeg_exit("audio-extract", status.code(), diagnostic_incident_id);
         let _ = std::fs::remove_file(&temporary_path);
         emit_audio_extract_progress(&app_handle, "failed", 1.0);
         let stderr = stderr.to_ascii_lowercase();
@@ -222,7 +231,7 @@ mod audio_extract_backend_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock must be after epoch")
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!("toolknit-audio-extract-{}", suffix));
+        let directory = crate::test_temp_dir().join(format!("toolknit-audio-extract-{}", suffix));
         std::fs::create_dir_all(&directory).expect("create test directory");
         directory
     }
@@ -266,6 +275,7 @@ mod audio_extract_backend_tests {
             output_directory.clone(),
             "MP3".to_string(),
             Some(0),
+            None,
         )
         .await
         .expect("first extraction must succeed");
@@ -283,6 +293,7 @@ mod audio_extract_backend_tests {
             output_directory,
             "MP3".to_string(),
             Some(0),
+            None,
         )
         .await
         .expect("second extraction must succeed");
