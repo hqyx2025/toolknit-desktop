@@ -49,7 +49,7 @@ try {
     await page.addInitScript(text => localStorage.setItem('toolknit.markdown.draft.v1', text), plain);
     let attempts = 0, held, release;
     const gate = new Promise(resolve => { release = resolve; });
-    if (failure) await page.route('**' + (failure === 'math' ? katex : mermaid), async route => {
+    if (failure) await page.route(url => url.pathname === (failure === 'math' ? katex : mermaid), async route => {
       attempts++;
       if (attempts === 1 && failure === 'close-during-diagram') { held = true; await gate; await route.continue(); }
       else if (attempts === 1) await route.abort('failed');

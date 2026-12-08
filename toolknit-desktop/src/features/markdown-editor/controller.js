@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify';
+import { loadKatex, loadMermaidModule } from 'virtual:markdown-renderer-modules';
 import { readLimitedBinaryFile } from '../../platform/binary-input.js';
 import { EditorState } from '@codemirror/state';
 import {
@@ -132,13 +133,15 @@ export function createMarkdownEditorController({
 
   let mathPromise = null;
   let mermaidPromise = null;
+  let mathAttempt = 0;
+  let mermaidAttempt = 0;
   function loadMath() {
-    if (!mathPromise) mathPromise = import('katex').then(module => module.default)
+    if (!mathPromise) mathPromise = loadKatex(mathAttempt++).then(module => module.default)
       .catch(error => { mathPromise = null; throw error; });
     return mathPromise;
   }
   function loadMermaid() {
-    if (!mermaidPromise) mermaidPromise = import('mermaid').then(module => {
+    if (!mermaidPromise) mermaidPromise = loadMermaidModule(mermaidAttempt++).then(module => {
       const mermaid = module.default;
       mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral',
         fontFamily: 'system-ui, sans-serif', htmlLabels: false });
