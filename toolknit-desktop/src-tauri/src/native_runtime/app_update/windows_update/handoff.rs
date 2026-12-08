@@ -1,5 +1,6 @@
 use super::{
-    parse_version, staging_root, Staged, INSTALLER, INSTALL_ERROR, INTEGRITY_ERROR, WORKER,
+    parse_version, staging_root, InstallScope, Staged, INSTALLER, INSTALL_ERROR, INTEGRITY_ERROR,
+    WORKER,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,6 +13,7 @@ use std::{
         ffi::{OsStrExt, OsStringExt},
         fs::OpenOptionsExt,
         io::AsRawHandle,
+        process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -34,7 +36,7 @@ use windows::{
             Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
             Registry::{
                 RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
-                RRF_SUBKEY_WOW6432KEY,
+                RRF_SUBKEY_WOW6464KEY,
             },
             Threading::{
                 GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
@@ -66,13 +68,7 @@ const WORKER_NETWORK_ERROR: u8 = b'N';
 const WORKER_UNAVAILABLE: u8 = b'U';
 const COMMIT: u8 = b'Y';
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    CurrentUser,
-    AllUsers,
-}
-
-impl Scope {
+impl InstallScope {
     fn hive(self) -> HKEY {
         match self {
             Self::CurrentUser => HKEY_CURRENT_USER,
@@ -89,7 +85,7 @@ impl Scope {
 }
 
 pub(super) struct Installation {
-    scope: Scope,
+    pub(super) scope: InstallScope,
     directory: PathBuf,
     canonical_directory: PathBuf,
 }
@@ -100,9 +96,10 @@ impl Installation {
     }
 }
 
-fn read_registered(scope: Scope, field: PCWSTR) -> Option<OsString> {
+fn read_registered(scope: InstallScope, field: PCWSTR) -> Option<OsString> {
     let mut bytes = 0;
-    let flags = RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY;
+    // The x64 NSIS template writes its registration with SetRegView 64.
+    let flags = RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY;
     if unsafe {
         RegGetValueW(
             scope.hive(),
@@ -139,7 +136,7 @@ fn read_registered(scope: Scope, field: PCWSTR) -> Option<OsString> {
     Some(OsString::from_wide(&value[..end]))
 }
 
-fn registered_installation(scope: Scope, version: &str) -> Option<Installation> {
+fn registered_installation(scope: InstallScope, version: &str) -> Option<Installation> {
     if read_registered(scope, w!("DisplayVersion"))? != version {
         return None;
     }
@@ -163,11 +160,10 @@ fn registered_installation(scope: Scope, version: &str) -> Option<Installation> 
 
 pub(super) fn find_installation(executable: &Path, version: &str) -> Option<Installation> {
     let executable = executable.canonicalize().ok()?;
-    let registered = [Scope::CurrentUser, Scope::AllUsers]
+    [InstallScope::CurrentUser, InstallScope::AllUsers]
         .into_iter()
         .filter_map(|scope| registered_installation(scope, version))
-        .find(|entry| entry.executable().canonicalize().ok().as_ref() == Some(&executable));
-    registered
+        .find(|entry| entry.executable().canonicalize().ok().as_ref() == Some(&executable))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -332,7 +328,7 @@ fn run(pid: u32) -> Result<(), &'static str> {
         .ok()
         .is_none_or(|value| value.trim() == "2052");
     let installer = directory.join(INSTALLER);
-    let verified = match verify_installer(&installer, &request.version) {
+    let verified = match verify_installer(&installer, &request.version, install.scope) {
         Ok(file) => file,
         Err(error) => {
             let response = match error {
@@ -406,7 +402,7 @@ fn open_parent(pid: u32) -> Result<(Process, PathBuf), &'static str> {
     ))
 }
 
-fn verify_installer(path: &Path, version: &str) -> Result<File, &'static str> {
+fn verify_installer(path: &Path, version: &str, scope: InstallScope) -> Result<File, &'static str> {
     // Refresh the official identity while the original UI is still running.
     // The verified handle stays open without write/delete sharing until setup exits.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -414,7 +410,7 @@ fn verify_installer(path: &Path, version: &str) -> Result<File, &'static str> {
         .build()
         .map_err(|_| INSTALL_ERROR)?;
     let package = runtime.block_on(async {
-        super::metadata::fetch(&super::client()?, version)
+        super::metadata::fetch(&super::client()?, version, scope)
             .await?
             .ok_or(super::UNAVAILABLE)
     })?;
@@ -463,21 +459,26 @@ fn wide_path(path: &Path) -> Vec<u16> {
 }
 
 fn run_installer(path: &Path, install: &Installation) -> Result<(), &'static str> {
+    // NSIS parses an unquoted /D= value as the rest of its command line.
+    let mut params = OsString::from(format!("/S /UPDATE /NS {} /D=", install.scope.argument()));
+    params.push(&install.directory);
+    if install.scope == InstallScope::CurrentUser {
+        let status = Command::new(path)
+            .raw_arg(&params)
+            .current_dir(&install.directory)
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status()
+            .map_err(|_| INSTALL_ERROR)?;
+        return status.success().then_some(()).ok_or(INSTALL_ERROR);
+    }
+
     let _com = ComApartment::initialize()?;
     let path = wide_path(path);
-    // NSIS parses an unquoted /D= value as the rest of its command line.
-    let params: Vec<u16> = format!("/S /UPDATE /NS {} /D=", install.scope.argument())
-        .encode_utf16()
-        .chain(install.directory.as_os_str().encode_wide())
-        .chain([0])
-        .collect();
+    let params: Vec<u16> = params.encode_wide().chain([0]).collect();
     let mut launch = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
-        lpVerb: match install.scope {
-            Scope::CurrentUser => w!("open"),
-            Scope::AllUsers => w!("runas"),
-        },
+        lpVerb: w!("runas"),
         lpFile: PCWSTR(path.as_ptr()),
         lpParameters: PCWSTR(params.as_ptr()),
         nShow: SW_HIDE.0,

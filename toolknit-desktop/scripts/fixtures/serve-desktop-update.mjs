@@ -5,24 +5,31 @@ import { createServer } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout } from 'node:timers/promises';
 
-const [version, installer, portArgument] = process.argv.slice(2);
+const [version, installer, portArgument, currentUserInstaller, ...extra] = process.argv.slice(2);
 const port = Number(portArgument);
 const delay = Number(process.env.TOOLKNIT_QA_UPDATE_CHUNK_DELAY ?? 15);
 if (
   !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version) ||
-  !installer || !Number.isInteger(port) || port < 1 || port > 65535 ||
+  !installer || extra.length || !Number.isInteger(port) || port < 1 || port > 65535 ||
   !Number.isInteger(delay) || delay < 0 || delay > 2000
 ) {
-  throw new Error('Usage: node scripts/fixtures/serve-desktop-update.mjs VERSION INSTALLER PORT');
+  throw new Error('Usage: node scripts/fixtures/serve-desktop-update.mjs VERSION INSTALLER PORT [CURRENT_USER_INSTALLER]');
 }
-const details = await stat(installer);
-if (!details.isFile()) throw new Error('Installer must be a file');
-const sha256 = createHash('sha256');
-for await (const chunk of createReadStream(installer)) sha256.update(chunk);
-const digest = sha256.digest('hex');
-const name = `toolknit-desktop_${version}_x64-setup.exe`;
 const tag = `v${version}`;
-const installerPath = `/release/${tag}/${name}`;
+const assets = new Map();
+const installers = [{ file: installer, suffix: 'setup' }];
+if (currentUserInstaller) installers.push({ file: currentUserInstaller, suffix: 'current-user-setup' });
+for (const { file, suffix } of installers) {
+  const details = await stat(file);
+  if (!details.isFile()) throw new Error('Installer must be a file');
+  const sha256 = createHash('sha256');
+  for await (const chunk of createReadStream(file)) sha256.update(chunk);
+  const name = `toolknit-desktop_${version}_x64-${suffix}.exe`;
+  assets.set(`/release/${tag}/${name}`, {
+    file,
+    metadata: { name, size: details.size, state: 'uploaded', digest: `sha256:${sha256.digest('hex')}` }
+  });
+}
 const releasePath = `/repos/ZihangDong/toolknit-desktop/releases/tags/${tag}`;
 const tagPaths = [
   '/repos/ZihangDong/toolknit-desktop/tags',
@@ -34,7 +41,7 @@ const metadata = JSON.stringify({
   draft: false,
   prerelease: false,
   published_at: '2026-12-08T00:00:00Z',
-  assets: [{ name, size: details.size, state: 'uploaded', digest: `sha256:${digest}` }]
+  assets: Array.from(assets.values(), asset => asset.metadata)
 });
 
 createServer(async (request, response) => {
@@ -44,13 +51,15 @@ createServer(async (request, response) => {
   } else if (path === releasePath || tagPaths.includes(path)) {
     response.writeHead(200, { 'Content-Type': 'application/json' });
     response.end(path === releasePath ? metadata : tags);
-  } else if (path === installerPath) {
+  } else if (assets.has(path)) {
+    const asset = assets.get(path);
+    console.log(JSON.stringify({ event: 'download', path, name: asset.metadata.name }));
     response.writeHead(200, {
       'Content-Type': 'application/octet-stream',
-      'Content-Length': details.size
+      'Content-Length': asset.metadata.size
     });
     try {
-      const source = createReadStream(installer, { highWaterMark: 256 * 1024 });
+      const source = createReadStream(asset.file, { highWaterMark: 256 * 1024 });
       await pipeline(source, async function* (chunks) {
         for await (const chunk of chunks) {
           await setTimeout(delay);
@@ -64,5 +73,8 @@ createServer(async (request, response) => {
     response.writeHead(404).end();
   }
 }).listen(port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ origin: `http://127.0.0.1:${port}`, tag, installerPath, releasePath, bytes: details.size, digest }));
+  console.log(JSON.stringify({
+    origin: `http://127.0.0.1:${port}`, tag, releasePath,
+    assets: Array.from(assets, ([path, asset]) => ({ path, ...asset.metadata }))
+  }));
 });

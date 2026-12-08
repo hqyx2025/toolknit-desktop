@@ -8,7 +8,8 @@ param(
   [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$BaselineSha256,
   [Parameter(Mandatory)][string]$BaselineVersion,
   [Parameter(Mandatory)][string]$Output,
-  [string]$IsolationManifest = ''
+  [string]$IsolationManifest = '',
+  [switch]$CurrentUserUpdateAsset
 )
 $ErrorActionPreference = 'Stop'
 function Assert([bool]$condition, [string]$message) { if (-not $condition) { throw $message } }
@@ -130,7 +131,11 @@ try {
   $outputConfig = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'ToolKnit\output-location.json'
   [IO.File]::WriteAllText($outputConfig, (@{output_root=$outputFolder} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
   $dataFiles += [ordered]@{path=$outputConfig;sha256=(Get-FileHash -LiteralPath $outputConfig -Algorithm SHA256).Hash}
-  Run-Installer $CandidateInstaller '/S /NS /CurrentUser /UPDATE'
+  if ($CurrentUserUpdateAsset) {
+    Run-Installer $CandidateInstaller "/S /NS /UPDATE /D=$installRoot"
+  } else {
+    Run-Installer $CandidateInstaller '/S /NS /CurrentUser /UPDATE'
+  }
   Assert-Registered $CandidateVersion $CandidateBinarySha256; Record 'older baseline upgraded to exact current candidate and prior install location retained'
   Assert (Test-Path -LiteralPath $guide -PathType Leaf) 'Upgrade did not include the WebView2 setup guide'
   foreach ($file in $dataFiles) { Assert ((Get-FileHash -LiteralPath $file.path -Algorithm SHA256).Hash -eq $file.sha256) "Upgrade changed persisted data: $($file.path)" }

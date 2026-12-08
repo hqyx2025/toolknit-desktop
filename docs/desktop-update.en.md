@@ -15,7 +15,7 @@
 ## Setup and usage
 
 - The lightweight 3.5.0 Windows x64 installer is planned for distribution through Qicaiyun. Links to the installer and the SHA-256 checksum file will be published after the files are uploaded and verified.
-- Starting with 3.5.0, selecting an update in the app downloads, verifies, and installs it automatically. Confirm the restart when installation finishes. The update dialog also offers a link to the official download page. Users on 3.4.0 or earlier use the existing website link for their first upgrade.
+- Starting with 3.5.0, selecting an update in the app downloads, verifies, and installs it automatically. Confirm the restart when installation finishes. Updates keep the existing installation scope. Current-user updates run without administrator permissions. All-users updates use the Windows administrator prompt when required. The update dialog also offers a link to the official download page. Users on 3.4.0 or earlier use the existing website link for their first upgrade.
 - The app requires Windows 10 version 1803 (build 17134) or later on x64, including Windows 11. Screen capture requires Windows 10 version 2004 or later.
 - The installer runs entirely offline. If ToolKnit reports a missing Microsoft Edge WebView2 Runtime at launch, open `WebView2-Setup-Guide.txt` in the installation folder. Download the Evergreen Standalone Installer for the target Windows architecture on a connected PC, copy it to the offline PC, run it, then reopen ToolKnit. [Bilingual WebView2 setup guide](../toolknit-desktop/src-tauri/windows/WebView2-Setup-Guide.txt)
 - **Uninstall and data cleanup.** Uninstall keeps user data by default. Optional cleanup shows a preview and reports what was removed, with a retry option if cleanup fails. If screen recording, batch conversion, or local transcription is active, you can wait, stop and keep completed outputs, or cancel uninstall.
@@ -25,9 +25,9 @@
 
 ### Publishing updates
 
-1. Attach the Windows x64 installer that passed release acceptance to the upstream GitHub release draft as `toolknit-desktop_VERSION_x64-setup.exe`. Upload the same file to `release/vVERSION/` in Qicaiyun. Publish its `.sha256` alongside it for manual downloads.
-2. From `toolknit-desktop`, run `node scripts/verify-update-distribution.mjs <installer-path>` to download the Qicaiyun copy and verify its size and SHA-256. Publish the upstream GitHub release after the check passes.
-3. Rerun the command with `--published` to verify the public GitHub release asset name, size, and SHA-256. GitHub and AtomGit tags announce available versions. In-app updates use the upstream GitHub release checksum and the Qicaiyun installer. The official website remains available for manual downloads.
+1. Attach the accepted `toolknit-desktop_VERSION_x64-setup.exe` and `toolknit-desktop_VERSION_x64-current-user-setup.exe` installers to the upstream GitHub release draft. Upload the same files to `release/vVERSION/` in Qicaiyun. The website offers the universal installer and the app selects the installer that matches the existing installation scope. Publish the corresponding `.sha256` files for manual verification.
+2. From `toolknit-desktop`, run `node scripts/verify-update-distribution.mjs <universal-installer-path> <current-user-installer-path>` to download and verify the size and SHA-256 of both Qicaiyun files. Publish the upstream GitHub release after the checks pass.
+3. Rerun the command with `--published` to verify both public GitHub release asset names, sizes, and SHA-256 values. GitHub and AtomGit tags announce available versions. In-app updates use the upstream GitHub release checksums and the Qicaiyun installers.
 
 ---
 

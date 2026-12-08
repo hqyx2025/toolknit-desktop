@@ -15,7 +15,7 @@
 ## 安装与使用
 
 - 3.5.0 Windows x64 轻量安装包计划通过七彩云分发。安装包下载链接与 SHA-256 校验文件链接将在上传并核验后公布。
-- 从 3.5.0 开始，点击应用内更新即可下载、校验并自动安装，安装完成后确认重启。更新弹窗仍提供打开官网的入口。使用 3.4.0 或更早版本的用户首次升级时，通过原有官网入口下载。
+- 从 3.5.0 开始，点击应用内更新即可下载、校验并自动安装，安装完成后确认重启。更新会保留原安装范围。为当前用户安装时无需管理员权限，为所有用户安装时按 Windows 提示确认管理员权限。更新弹窗仍提供打开官网的入口。使用 3.4.0 或更早版本的用户首次升级时，通过原有官网入口下载。
 - 系统要求为 Windows 10 1803（内部版本 17134）或更新的 x64 版本，包括 Windows 11。屏幕采集需要 Windows 10 2004 或更新版本。
 - 安装包可全程离线运行。若 ToolKnit 启动时提示缺少 Microsoft Edge WebView2 Runtime，请打开安装目录中的 `WebView2-Setup-Guide.txt`。在联网电脑下载与目标 Windows 架构匹配的 Evergreen 独立安装程序，复制到离线电脑运行，完成后重新打开 ToolKnit。[中英文 WebView2 安装指南](../toolknit-desktop/src-tauri/windows/WebView2-Setup-Guide.txt)
 - **卸载与数据清理**。卸载默认保留用户数据。勾选清理后可先预览范围，结果中可查看清理明细，失败项可以重试。录屏、批量转换或本地转写仍在运行时，可等待完成、停止并保存已完成的结果，或取消卸载。
@@ -25,9 +25,9 @@
 
 ### 发布维护
 
-1. 将通过安装验收的 Windows x64 安装包以 `toolknit-desktop_VERSION_x64-setup.exe` 文件名附到上游 GitHub Release 草稿，并将同一文件上传到七彩云的 `release/vVERSION/`。可将对应的 `.sha256` 一同发布供手动下载用户核对。
-2. 在 `toolknit-desktop` 下运行 `node scripts/verify-update-distribution.mjs <安装包路径>`，回下载七彩云安装包并核对大小和 SHA-256。校验通过后公开上游 GitHub Release。
-3. 以 `--published` 重跑命令，核对公开 GitHub Release 提供的安装包名称、大小和 SHA-256。GitHub 和 AtomGit 标签用于显示可用版本。应用内下载使用上游 GitHub 正式发布记录中的校验值和七彩云安装包，官网入口可继续用于手动下载。
+1. 将通过安装验收的 `toolknit-desktop_VERSION_x64-setup.exe` 与 `toolknit-desktop_VERSION_x64-current-user-setup.exe` 附到上游 GitHub Release 草稿，并将同一份文件上传到七彩云的 `release/vVERSION/`。官网提供通用安装包，应用内更新按原安装范围选择安装包。可发布两份对应的 `.sha256` 文件。
+2. 在 `toolknit-desktop` 下运行 `node scripts/verify-update-distribution.mjs <通用安装包路径> <当前用户安装包路径>`，回下载两个七彩云安装包并核对大小和 SHA-256。校验通过后公开上游 GitHub Release。
+3. 以 `--published` 重跑命令，核对公开 GitHub Release 提供的两个安装包名称、大小和 SHA-256。GitHub 和 AtomGit 标签用于显示可用版本。应用内下载使用上游 GitHub 正式发布记录中的校验值和七彩云安装包。
 
 ---
 

@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use super::InstallScope;
 use crate::platform::dependency_download::RESOURCE_ORIGIN;
 
 const GITHUB_API: &str = "https://api.github.com";
@@ -36,6 +37,7 @@ struct ReleaseAsset {
 pub(super) async fn fetch(
     client: &reqwest::Client,
     version: &str,
+    scope: InstallScope,
 ) -> Result<Option<Package>, &'static str> {
     #[cfg(all(debug_assertions, feature = "qa-devtools"))]
     let test_origin = qa_endpoint()?;
@@ -70,12 +72,13 @@ pub(super) async fn fetch(
         }
         body.extend_from_slice(&chunk);
     }
-    parse_package(&body, version, installer_origin)
+    parse_package(&body, version, scope, installer_origin)
 }
 
 fn parse_package(
     body: &[u8],
     version: &str,
+    scope: InstallScope,
     installer_origin: &str,
 ) -> Result<Option<Package>, &'static str> {
     let release: GithubRelease = serde_json::from_slice(body).map_err(|_| "update:integrity")?;
@@ -89,7 +92,11 @@ fn parse_package(
         return Ok(None);
     }
 
-    let expected_name = format!("toolknit-desktop_{version}_x64-setup.exe");
+    let suffix = match scope {
+        InstallScope::CurrentUser => "x64-current-user-setup.exe",
+        InstallScope::AllUsers => "x64-setup.exe",
+    };
+    let expected_name = format!("toolknit-desktop_{version}_{suffix}");
     let mut installers = release
         .assets
         .into_iter()
@@ -137,7 +144,7 @@ pub(super) fn qa_endpoint() -> Result<Option<&'static str>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_package, MAX_INSTALLER_BYTES, RESOURCE_ORIGIN};
+    use super::{parse_package, InstallScope, MAX_INSTALLER_BYTES, RESOURCE_ORIGIN};
     use serde_json::{json, Value};
 
     fn release() -> Value {
@@ -158,15 +165,76 @@ mod tests {
 
     #[test]
     fn update_metadata_derives_the_cdn_path_from_the_official_asset_name() {
-        let package = parse_package(release().to_string().as_bytes(), "9.9.0", RESOURCE_ORIGIN)
-            .unwrap()
-            .unwrap();
+        let package = parse_package(
+            release().to_string().as_bytes(),
+            "9.9.0",
+            InstallScope::AllUsers,
+            RESOURCE_ORIGIN,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             package.url,
             format!("{RESOURCE_ORIGIN}/release/v9.9.0/toolknit-desktop_9.9.0_x64-setup.exe")
         );
         assert_eq!(package.bytes, 12345);
         assert_eq!(package.sha256, [0xab; 32]);
+    }
+
+    #[test]
+    fn update_metadata_selects_the_matching_installation_scope() {
+        let mut fixture = release();
+        assert_eq!(
+            parse_package(
+                fixture.to_string().as_bytes(),
+                "9.9.0",
+                InstallScope::CurrentUser,
+                RESOURCE_ORIGIN
+            ),
+            Ok(None)
+        );
+
+        fixture["assets"].as_array_mut().unwrap().push(json!({
+            "name": "toolknit-desktop_9.9.0_x64-current-user-setup.exe",
+            "state": "uploaded",
+            "size": 5678,
+            "digest": format!("sha256:{}", "cd".repeat(32)),
+        }));
+        let both = fixture.to_string();
+        let current_user = parse_package(
+            both.as_bytes(),
+            "9.9.0",
+            InstallScope::CurrentUser,
+            RESOURCE_ORIGIN,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            current_user.url,
+            format!("{RESOURCE_ORIGIN}/release/v9.9.0/toolknit-desktop_9.9.0_x64-current-user-setup.exe")
+        );
+        assert_eq!(current_user.bytes, 5678);
+        assert_eq!(current_user.sha256, [0xcd; 32]);
+        let all_users = parse_package(
+            both.as_bytes(),
+            "9.9.0",
+            InstallScope::AllUsers,
+            RESOURCE_ORIGIN,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(all_users.sha256, [0xab; 32]);
+
+        fixture["assets"].as_array_mut().unwrap().remove(0);
+        assert_eq!(
+            parse_package(
+                fixture.to_string().as_bytes(),
+                "9.9.0",
+                InstallScope::AllUsers,
+                RESOURCE_ORIGIN
+            ),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -188,7 +256,12 @@ mod tests {
             let mut fixture = release();
             *fixture.pointer_mut(pointer).unwrap() = value;
             assert_eq!(
-                parse_package(fixture.to_string().as_bytes(), "9.9.0", RESOURCE_ORIGIN),
+                parse_package(
+                    fixture.to_string().as_bytes(),
+                    "9.9.0",
+                    InstallScope::AllUsers,
+                    RESOURCE_ORIGIN
+                ),
                 Ok(None)
             );
         }
@@ -210,7 +283,12 @@ mod tests {
             let mut fixture = release();
             *fixture.pointer_mut(pointer).unwrap() = value;
             assert_eq!(
-                parse_package(fixture.to_string().as_bytes(), "9.9.0", RESOURCE_ORIGIN),
+                parse_package(
+                    fixture.to_string().as_bytes(),
+                    "9.9.0",
+                    InstallScope::AllUsers,
+                    RESOURCE_ORIGIN
+                ),
                 Err("update:integrity")
             );
         }
@@ -218,7 +296,12 @@ mod tests {
         let copy = fixture["assets"][0].clone();
         fixture["assets"].as_array_mut().unwrap().push(copy);
         assert_eq!(
-            parse_package(fixture.to_string().as_bytes(), "9.9.0", RESOURCE_ORIGIN),
+            parse_package(
+                fixture.to_string().as_bytes(),
+                "9.9.0",
+                InstallScope::AllUsers,
+                RESOURCE_ORIGIN
+            ),
             Err("update:integrity")
         );
     }

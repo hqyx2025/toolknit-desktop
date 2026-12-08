@@ -8,6 +8,13 @@ mod windows_update;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) use windows_update::{blocks_new_work, dispatch, maintain_staging};
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstallScope {
+    CurrentUser,
+    AllUsers,
+}
+
 #[derive(Serialize)]
 pub(super) struct UpdateAvailability {
     available: bool,

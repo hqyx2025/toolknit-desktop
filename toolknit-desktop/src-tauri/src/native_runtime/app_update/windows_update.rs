@@ -1,6 +1,6 @@
 mod handoff;
 
-use super::{metadata, UpdateAvailability, UpdateProgress};
+use super::{metadata, InstallScope, UpdateAvailability, UpdateProgress};
 use crate::native_runtime::{dependencies_runtime::IS_CONVERTING, screen_recording};
 use sha2::{Digest, Sha256};
 use std::{
@@ -53,6 +53,7 @@ impl Drop for Directory {
 struct Staged {
     directory: Directory,
     version: String,
+    scope: InstallScope,
     package: metadata::Package,
 }
 
@@ -142,9 +143,11 @@ pub(super) async fn check(
     window: &WebviewWindow,
     version: &str,
 ) -> Result<UpdateAvailability, &'static str> {
-    installation(window, version)?;
+    let (installation, _) = installation(window, version)?;
     Ok(UpdateAvailability {
-        available: metadata::fetch(&client()?, version).await?.is_some(),
+        available: metadata::fetch(&client()?, version, installation.scope)
+            .await?
+            .is_some(),
     })
 }
 
@@ -157,13 +160,17 @@ pub(super) async fn download(
     if blocks_new_work() {
         return Err(BUSY);
     }
-    installation(window, version)?;
-    if let Some(previous) = staged.as_ref().filter(|item| item.version == version) {
+    let (installation, _) = installation(window, version)?;
+    let scope = installation.scope;
+    if let Some(previous) = staged
+        .as_ref()
+        .filter(|item| item.version == version && item.scope == scope)
+    {
         return send_progress(progress, previous.package.bytes, previous.package.bytes);
     }
     staged.take();
     let client = client()?;
-    let package = metadata::fetch(&client, version)
+    let package = metadata::fetch(&client, version, scope)
         .await?
         .ok_or(UNAVAILABLE)?;
     let directory = Directory::new()?;
@@ -171,6 +178,7 @@ pub(super) async fn download(
     *staged = Some(Staged {
         directory,
         version: version.to_owned(),
+        scope,
         package,
     });
     Ok(())
@@ -260,7 +268,7 @@ pub(super) async fn apply(window: &WebviewWindow, version: &str) -> Result<(), &
     let mut state = STAGED.try_lock().map_err(|_| BUSY)?;
     let staged = state
         .as_mut()
-        .filter(|item| item.version == version)
+        .filter(|item| item.version == version && item.scope == installation.scope)
         .ok_or(UNAVAILABLE)?;
     APPLYING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
