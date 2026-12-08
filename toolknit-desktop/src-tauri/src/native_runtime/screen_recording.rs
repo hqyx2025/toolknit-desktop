@@ -1463,6 +1463,10 @@ fn begin(
     }));
     let (region, timeline) = {
         let mut recording = state.lock();
+        #[cfg(target_arch = "x86_64")]
+        if super::app_update::blocks_new_work() {
+            return Err("busy");
+        }
         if super::uninstall::blocks_new_work()
             || recording.stop.is_some()
             || recording.picking_region

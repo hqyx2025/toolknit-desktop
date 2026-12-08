@@ -186,8 +186,8 @@ if (process.argv.includes('--check')) {
   if (report.desktopCatalog.count !== 93) failures.push(`expected 93 desktop tools, found ${report.desktopCatalog.count}`);
   if (report.htmlContract.duplicateIds.length) failures.push(`duplicate HTML ids: ${report.htmlContract.duplicateIds.join(', ')}`);
   // The desktop command list includes three commands that protect active tasks during uninstall.
-  if (report.rust.commandAttributeCount !== 202) failures.push(`expected 202 Tauri command implementations, found ${report.rust.commandAttributeCount}`);
-  if (report.rust.commandCount !== 201) failures.push(`expected 201 unique Tauri command names, found ${report.rust.commandCount}`);
+  if (report.rust.commandAttributeCount !== 205) failures.push(`expected 205 Tauri command implementations, found ${report.rust.commandAttributeCount}`);
+  if (report.rust.commandCount !== 204) failures.push(`expected 204 unique Tauri command names, found ${report.rust.commandCount}`);
   if (report.rust.testCount < 93) failures.push(`expected at least 93 Rust tests, found ${report.rust.testCount}`);
   if (report.mcp.toolCount !== 78) failures.push(`expected 78 MCP tools, found ${report.mcp.toolCount}`);
   if (failures.length) {

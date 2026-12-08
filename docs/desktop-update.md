@@ -15,12 +15,19 @@
 ## 安装与使用
 
 - 3.5.0 Windows x64 轻量安装包计划通过七彩云分发。安装包下载链接与 SHA-256 校验文件链接将在上传并核验后公布。
+- 从 3.5.0 开始，点击应用内更新即可下载、校验并自动安装，安装完成后确认重启。更新弹窗仍提供打开官网的入口。使用 3.4.0 或更早版本的用户首次升级时，通过原有官网入口下载。
 - 系统要求为 Windows 10 1803（内部版本 17134）或更新的 x64 版本，包括 Windows 11。屏幕采集需要 Windows 10 2004 或更新版本。
 - 安装包可全程离线运行。若 ToolKnit 启动时提示缺少 Microsoft Edge WebView2 Runtime，请打开安装目录中的 `WebView2-Setup-Guide.txt`。在联网电脑下载与目标 Windows 架构匹配的 Evergreen 独立安装程序，复制到离线电脑运行，完成后重新打开 ToolKnit。[中英文 WebView2 安装指南](../toolknit-desktop/src-tauri/windows/WebView2-Setup-Guide.txt)
 - **卸载与数据清理**。卸载默认保留用户数据。勾选清理后可先预览范围，结果中可查看清理明细，失败项可以重试。录屏、批量转换或本地转写仍在运行时，可等待完成、停止并保存已完成的结果，或取消卸载。
 - 部分录制格式、媒体处理和其他可选功能使用按需安装的 FFmpeg、LibreOffice 或本地模型。
 - CLI / MCP 源码扩展至 78 项能力。npm CLI / MCP 3.3.0 已于 2026-11-15 发布，可独立安装。[npm 包](https://www.npmjs.com/package/@toolknit/cli/v/3.3.0)
 - 作者自有代码采用 MIT 许可。文件优先在本机处理，主动使用 AI 工具时会将所选内容发送到用户配置的服务。[完整更新日志](https://github.com/ZihangDong/toolknit-desktop/blob/main/changelog.md)
+
+### 发布维护
+
+1. 将通过安装验收的 Windows x64 安装包以 `toolknit-desktop_VERSION_x64-setup.exe` 文件名附到上游 GitHub Release 草稿，并将同一文件上传到七彩云的 `release/vVERSION/`。可将对应的 `.sha256` 一同发布供手动下载用户核对。
+2. 在 `toolknit-desktop` 下运行 `node scripts/verify-update-distribution.mjs <安装包路径>`，回下载七彩云安装包并核对大小和 SHA-256。校验通过后公开上游 GitHub Release。
+3. 以 `--published` 重跑命令，核对公开 GitHub Release 提供的安装包名称、大小和 SHA-256。GitHub 和 AtomGit 标签用于显示可用版本。应用内下载使用上游 GitHub 正式发布记录中的校验值和七彩云安装包，官网入口可继续用于手动下载。
 
 ---
 

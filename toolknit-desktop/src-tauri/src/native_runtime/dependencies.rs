@@ -125,6 +125,10 @@ pub(super) fn begin_conversion() -> Result<ConversionGuard, String> {
     if super::uninstall::blocks_new_work() {
         return Err("ToolKnit is preparing to uninstall".into());
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if super::app_update::blocks_new_work() {
+        return Err("ToolKnit is preparing to update".into());
+    }
     CANCEL_FLAG.store(false, Ordering::SeqCst);
     Ok(guard)
 }

@@ -1,3 +1,11 @@
+export const activeTaskRows = center => center.list().filter(row => ['queued', 'running', 'cancelling'].includes(row.state));
+
+export function activeLocalWork(window) {
+  const work = [];
+  window.dispatchEvent(new CustomEvent('toolknit:uninstall-local-work', { detail: work }));
+  return work;
+}
+
 export function installUninstallTaskHandler({ window, invoke, Channel, center }) {
   let handling = false;
   window.addEventListener('toolknit:prepare-uninstall', async ({ detail }) => {
@@ -6,16 +14,12 @@ export function installUninstallTaskHandler({ window, invoke, Channel, center })
     const wasInert = window.document.body.inert;
     window.document.body.inert = true;
     const complete = outcome => invoke('complete_uninstall_tasks', { outcome });
-    const tasks = () => center.list().filter(row => ['queued', 'running', 'cancelling'].includes(row.state));
+    const tasks = () => activeTaskRows(center);
     const delay = () => new Promise(resolve => setTimeout(resolve, 250));
     try {
       const initial = tasks();
       let { quiet, recording, converting } = detail;
-      const localWork = () => {
-        const work = [];
-        window.dispatchEvent(new CustomEvent('toolknit:uninstall-local-work', { detail: work }));
-        return work;
-      };
+      const localWork = () => activeLocalWork(window);
       const work = localWork();
       const labels = initial.map(row => row.label);
       if (recording) labels.unshift('屏幕录制 / Screen recording');

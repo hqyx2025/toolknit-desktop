@@ -25,7 +25,7 @@
       import { createStartupRuntime } from './app/startup-runtime.js';
       import { createReleaseAnnouncementRuntime } from './app/release-announcement-runtime.js';
       import { createWindowRuntime } from './app/window-runtime.js';
-      import { createUpdateRuntime, scheduleAutomaticUpdateCheck } from './app/update-runtime.js';
+      import { createNativeUpdateClient, createUpdateRuntime, scheduleAutomaticUpdateCheck } from './app/update-runtime.js';
       import { createModalRuntime } from './app/modal-runtime.js';
       import { createPageTransitionRuntime } from './app/page-transition-runtime.js';
       import { createThemeRuntime } from './app/theme-runtime.js';
@@ -663,6 +663,7 @@
       // ===== Version update check =====
       const versionUpdateStatus = document.getElementById('versionUpdateStatus');
       const checkVersionUpdateBtn = document.getElementById('checkVersionUpdateBtn');
+      const openAvailableUpdateBtn = document.getElementById('openAvailableUpdateBtn');
       const openReleasePageBtn = document.getElementById('openReleasePageBtn');
       const APP_VERSION_FALLBACK = '3.5.0';
       let updateDialogController = null;
@@ -674,6 +675,7 @@
         translate: t,
         statusElement: versionUpdateStatus,
         checkButton: checkVersionUpdateBtn,
+        updateButton: openAvailableUpdateBtn,
         releaseButton: openReleasePageBtn,
         getDialogController: () => updateDialogController,
         openExternalUrl: url => openExternalUrl(url || UPDATE_DOWNLOAD_PAGE),
@@ -686,6 +688,7 @@
       const runVersionUpdateCheck = updateRuntime.runCheck;
 
       checkVersionUpdateBtn?.addEventListener('click', () => void runVersionUpdateCheck());
+      openAvailableUpdateBtn?.addEventListener('click', () => updateRuntime.openAvailableUpdate());
       openReleasePageBtn?.addEventListener('click', () => void updateRuntime.openReleasePage());
 
       void getLocalAppVersion().then(version => {
@@ -2070,6 +2073,7 @@
       if (isAiTableDemoEntry) void lazyFeatureRegistry.open('ai-table');
 
       updateDialogController = initUpdateDialog({
+        nativeUpdater: createNativeUpdateClient({ isTauri: isTauri && !isScreenPickerWindow, tauriCorePromise }),
         openExternalUrl,
         refreshBackgroundRendering: syncHomeV2Background,
         refreshIcons: () => createIcons({ icons })

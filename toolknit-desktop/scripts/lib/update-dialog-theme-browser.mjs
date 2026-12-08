@@ -42,7 +42,7 @@ export async function checkUpdateDialogTheme(browser, url, output) {
         assert.equal(await dialog.evaluate(node => node.matches(':modal')), true);
         assert.equal(await dialog.locator('[data-update-current]').textContent(), currentTag);
         assert.equal(await dialog.locator('[data-update-latest]').textContent(), latestTag);
-        assert.equal(await dialog.locator('button').count(), 2, 'Download and close are available');
+        assert.equal(await dialog.locator('button:visible').count(), 2, 'Download and close are available in a browser');
         assert.ok(await dialog.locator('[data-update-close]').getAttribute('aria-label'), 'Close has an accessible label');
         const rocket = dialog.locator('.update-dialog-symbol svg');
         const download = dialog.locator('[data-update-download]');

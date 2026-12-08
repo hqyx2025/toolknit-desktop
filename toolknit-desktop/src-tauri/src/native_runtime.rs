@@ -60,6 +60,7 @@ mod local_ocr;
 mod webview2_startup;
 #[cfg(windows)]
 mod uninstall;
+mod app_update;
 mod runner;
 pub use runner::run;
 use runner::{minimize_main_window, show_main_window};

@@ -1,12 +1,27 @@
 use super::office;
 use super::*;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{atomic::{AtomicU32, Ordering}, Mutex};
+use tokio::sync::oneshot;
 
 static NEXT_TRAY_QUIT: AtomicU32 = AtomicU32::new(1);
-static PENDING_TRAY_QUIT: AtomicU32 = AtomicU32::new(0);
+static PENDING_TRAY_QUIT: Mutex<Option<QuitSaveRequest>> = Mutex::new(None);
 
+struct QuitSaveRequest {
+    id: u32,
+    reply: oneshot::Sender<QuitSaveResult>,
+}
+
+enum QuitSaveResult {
+    Saved,
+    Failed,
+    ActiveTasks,
+}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some(code) = app_update::dispatch() {
+        std::process::exit(code);
+    }
     #[cfg(windows)]
     if let Some(code) = super::uninstall::dispatch() {
         std::process::exit(code);
@@ -21,6 +36,8 @@ pub fn run() {
     if !super::webview2_startup::check() {
         return;
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    app_update::maintain_staging();
     system_cleanup::await_previous_instance_for_elevated_relaunch();
     let mut context = tauri::generate_context!();
     #[cfg(feature = "qa-devtools")]
@@ -76,6 +93,9 @@ pub fn run() {
         .manage(TeleprompterRecognitionState::default())
         .manage(MeetingRecognitionState::default())
         .invoke_handler(tauri::generate_handler![
+            app_update::app_update_check,
+            app_update::app_update_download,
+            app_update::app_update_apply,
             uninstall_task_choice,
             complete_uninstall_tasks,
             uninstall_task_status,
@@ -474,60 +494,96 @@ fn uninstall_task_status(window: tauri::WebviewWindow) -> (bool, bool) {
     { let _ = window; (false, false) }
 }
 
-fn take_tray_quit(request_id: u32) -> bool {
-    request_id != 0 && PENDING_TRAY_QUIT.compare_exchange(request_id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+fn take_quit_save_request(request_id: u32) -> Option<QuitSaveRequest> {
+    let mut pending = PENDING_TRAY_QUIT.lock().ok()?;
+    if pending.as_ref()?.id != request_id {
+        return None;
+    }
+    pending.take()
 }
 
 pub(super) fn request_tray_quit(app: &tauri::AppHandle) {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if app_update::blocks_new_work() {
+        return;
+    }
     let Some(window) = app.get_webview_window("main") else {
         app.exit(0);
         return;
     };
-    let request_id = NEXT_TRAY_QUIT.fetch_add(1, Ordering::Relaxed).max(1);
-    if PENDING_TRAY_QUIT.compare_exchange(0, request_id, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        return;
-    }
-    // IndexedDB belongs to the main webview. Wait for its transaction before exiting.
-    let script = format!(
-        r#"(() => {{
-            const detail = {{ ready: true }};
-            window.dispatchEvent(new CustomEvent('toolknit:tray-quit', {{ detail }}));
-            const complete = ready => window.__TAURI_INTERNALS__.invoke('complete_tray_quit', {{ requestId: {request_id}, ready }});
-            Promise.resolve(detail.ready).then(ready => complete(ready === true), () => complete(false)).catch(() => {{}});
-        }})()"#
-    );
-    if window.eval(script).is_err() {
-        if take_tray_quit(request_id) {
-            #[cfg(windows)]
-            super::uninstall::tray_quit_failed();
-            log::warn!("error_id=TK-CORE-003 stage=tray-quit reason=window-operation-failed");
-            show_main_window(app);
-        }
-        return;
-    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-        if take_tray_quit(request_id) {
-            #[cfg(windows)]
-            super::uninstall::tray_quit_failed();
-            log::warn!("error_id=TK-CORE-003 stage=tray-quit reason=timeout");
-            show_main_window(&app);
+        match save_before_quit(&window, false).await {
+            Ok(()) => app.exit(0),
+            Err("update:busy") => {}
+            Err(_) => {
+                #[cfg(windows)]
+                super::uninstall::tray_quit_failed();
+                log::warn!("error_id=TK-CORE-003 stage=tray-quit reason=webview-save-failed");
+                show_main_window(&app);
+            }
         }
     });
 }
 
-#[tauri::command]
-fn complete_tray_quit(window: tauri::WebviewWindow, request_id: u32, ready: bool) {
-    if window.label() != "main" || !take_tray_quit(request_id) {
-        return;
+pub(super) async fn save_before_quit(
+    window: &tauri::WebviewWindow,
+    for_update: bool,
+) -> Result<(), &'static str> {
+    let request_id = NEXT_TRAY_QUIT.fetch_add(1, Ordering::Relaxed).max(1);
+    let (reply, response) = oneshot::channel();
+    {
+        let mut pending = PENDING_TRAY_QUIT.lock().map_err(|_| "update:save-work")?;
+        if pending.is_some() {
+            return Err("update:busy");
+        }
+        *pending = Some(QuitSaveRequest { id: request_id, reply });
     }
-    if ready {
-        window.app_handle().exit(0);
-    } else {
-        #[cfg(windows)]
-        super::uninstall::tray_quit_failed();
-        show_main_window(window.app_handle());
+    // IndexedDB belongs to the main webview. Wait for its transaction before exiting.
+    let script = format!(
+        r#"(() => {{
+            const complete = (ready, updateBlocked = false) => window.__TAURI_INTERNALS__.invoke('complete_tray_quit', {{ requestId: {request_id}, ready, updateBlocked }});
+            const checkUpdate = () => {{
+                if (!{for_update}) return false;
+                const detail = {{ blocked: false }};
+                window.dispatchEvent(new CustomEvent('toolknit:update-quit-check', {{ detail }}));
+                return detail.blocked === true;
+            }};
+            if (checkUpdate()) {{ complete(false, true).catch(() => {{}}); return; }}
+            const detail = {{ ready: true }};
+            window.dispatchEvent(new CustomEvent('toolknit:tray-quit', {{ detail }}));
+            Promise.resolve(detail.ready).then(ready => complete(ready === true, checkUpdate()), () => complete(false)).catch(() => {{}});
+        }})()"#
+    );
+    if window.eval(script).is_err() {
+        take_quit_save_request(request_id);
+        return Err("update:save-work");
+    }
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(10), response).await;
+    take_quit_save_request(request_id);
+    match ready {
+        Ok(Ok(QuitSaveResult::Saved)) => Ok(()),
+        Ok(Ok(QuitSaveResult::ActiveTasks)) => Err("update:active-tasks"),
+        _ => Err("update:save-work"),
+    }
+}
+
+#[tauri::command]
+fn complete_tray_quit(
+    window: tauri::WebviewWindow,
+    request_id: u32,
+    ready: bool,
+    update_blocked: Option<bool>,
+) {
+    if window.label() == "main" {
+        if let Some(request) = take_quit_save_request(request_id) {
+            let result = match (update_blocked, ready) {
+                (Some(true), _) => QuitSaveResult::ActiveTasks,
+                (_, true) => QuitSaveResult::Saved,
+                _ => QuitSaveResult::Failed,
+            };
+            let _ = request.reply.send(result);
+        }
     }
 }
 
