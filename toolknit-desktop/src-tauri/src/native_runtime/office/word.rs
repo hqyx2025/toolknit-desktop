@@ -1,6 +1,5 @@
 use super::*;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use sha2::{Digest, Sha256};
 mod word_zip;
 pub(crate) use word_zip::*;
@@ -31,7 +30,6 @@ const WORD_SCRIPTS: &[(&str, &str)] = &[
 ];
 const WORD_MAX_BYTES: u64 = 50 * 1024 * 1024;
 const WORD_MAX_OUTPUT_BYTES: u64 = 150 * 1024 * 1024;
-static WORD_JOB: Mutex<Option<String>> = Mutex::new(None);
 static WORD_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -91,13 +89,6 @@ impl Drop for WordWork {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-struct WordJobGuard;
-impl Drop for WordJobGuard {
-    fn drop(&mut self) {
-        *WORD_JOB.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
-}
-
 fn word_io_error(code: &'static str, error: &std::io::Error) -> &'static str {
     let error_id = super::super::core_runtime::incidents::word_error_id(code).unwrap_or("TK-OFFICE-000");
     log::warn!(
@@ -340,6 +331,7 @@ fn run_word_renderer_batch(
     let mut child = command
         .spawn()
         .map_err(|error| word_io_error("word-render:runtime-start-failed", &error))?;
+    let _process = track_conversion_child(Some(child.id()));
     let started = std::time::Instant::now();
     let mut reported = std::collections::BTreeSet::new();
     loop {
@@ -692,13 +684,10 @@ pub(crate) async fn convert_word_to_pdf(
     {
         return Err("word-render:invalid-options".into());
     }
-    let _conversion = begin_conversion().map_err(|_| "word-render:busy")?;
-    *WORD_JOB.lock().unwrap_or_else(|p| p.into_inner()) = Some(job_id.clone());
-    let _job = WordJobGuard;
+    let conversion = begin_owned_conversion(ConversionOwner::Word(job_id.as_str().into()))
+        .map_err(|_| "word-render:busy")?;
     tauri::async_runtime::spawn_blocking(move || {
-        // The worker owns both guards even if the waiting webview disappears.
-        let _conversion = _conversion;
-        let _job = _job;
+        let _conversion = conversion;
         convert_word_batch_with_options(input_paths, archive_inputs.unwrap_or_default(), refresh_fields.unwrap_or(false), watermark, encryption, expected_hashes.unwrap_or_default(), output_dir, job_id, |event| {
             let _ = app_handle.emit("word-to-pdf-progress", event);
         })
@@ -709,15 +698,7 @@ pub(crate) async fn convert_word_to_pdf(
 
 #[tauri::command]
 pub(crate) fn cancel_word_to_pdf(job_id: String) -> bool {
-    let active = WORD_JOB.lock().unwrap_or_else(|p| p.into_inner());
-    if active.as_ref() == Some(&job_id) {
-        CANCEL_FLAG.store(true, Ordering::SeqCst);
-        let pid = CURRENT_CHILD_ID.load(Ordering::SeqCst);
-        if pid != 0 { terminate_conversion_process(pid); }
-        true
-    } else {
-        false
-    }
+    cancel_owned_conversion(ConversionOwner::Word(job_id.into()))
 }
 
 #[cfg(test)]
@@ -793,8 +774,8 @@ mod tests {
         .unwrap();
         let cancel_output = Path::new(&output).join("cancelled-batch");
         std::fs::create_dir(&cancel_output).unwrap();
-        *WORD_JOB.lock().unwrap() = Some("native-cancel-qa".into());
-        let _job = WordJobGuard;
+        drop(_guard);
+        let _guard = begin_owned_conversion(ConversionOwner::Word("native-cancel-qa".into())).unwrap();
         let cancelled = convert_word_batch(
             vec![first_input.clone(), first_input],
             cancel_output.to_string_lossy().into_owned(),

@@ -126,13 +126,7 @@ pub(in crate::native_runtime) async fn run_conversion_qpdf_with_stdin(
             log_pdf_io("TK-PDF-001", "qpdf-convert-spawn", &error);
             "pdf-compress:qpdf-unavailable".to_string()
         })?;
-    let child_id = child.id().unwrap_or(0);
-    if child_id != 0 {
-        CURRENT_CHILD_ID.store(child_id, Ordering::SeqCst);
-        if CANCEL_FLAG.load(Ordering::SeqCst) {
-            terminate_conversion_process(child_id);
-        }
-    }
+    let process = track_conversion_child(child.id());
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(QPDF_PROCESS_TIMEOUT_SECS),
         async {
@@ -144,9 +138,7 @@ pub(in crate::native_runtime) async fn run_conversion_qpdf_with_stdin(
         },
     )
     .await;
-    if child_id != 0 {
-        let _ = CURRENT_CHILD_ID.compare_exchange(child_id, 0, Ordering::SeqCst, Ordering::SeqCst);
-    }
+    drop(process);
     if CANCEL_FLAG.load(Ordering::SeqCst) {
         return Err("pdf-compress:cancelled".to_string());
     }
@@ -208,10 +200,11 @@ pub(crate) async fn compress_pdf(
     output_dir: Option<String>,
     target_bytes: Option<u64>,
     diagnostic_incident_id: Option<String>,
+    task_id: Option<String>,
 ) -> Result<PdfCompressResult, String> {
     with_pdf_incident(
         diagnostic_incident_id,
-        compress_pdf_inner(input_path, level, target_size_mb, output_dir, target_bytes),
+        compress_pdf_inner(input_path, level, target_size_mb, output_dir, target_bytes, task_id.as_deref()),
     )
     .await
 }
@@ -222,8 +215,9 @@ async fn compress_pdf_inner(
     target_size_mb: Option<u32>,
     output_dir: Option<String>,
     target_bytes: Option<u64>,
+    task_id: Option<&str>,
 ) -> Result<PdfCompressResult, String> {
-    let _conversion_guard = begin_conversion().map_err(|_| "pdf-compress:busy".to_string())?;
+    let _conversion_guard = begin_task_conversion(task_id).map_err(|_| "pdf-compress:busy".to_string())?;
     let input = std::path::Path::new(&input_path);
     let metadata = std::fs::symlink_metadata(input).map_err(|_| "pdf-compress:invalid-pdf")?;
     if input_path.contains('\0')

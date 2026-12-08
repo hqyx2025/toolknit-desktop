@@ -79,7 +79,9 @@ async fn begin_pdf_compress_write_inner(
     expected_bytes: u64,
     target_bytes: Option<u64>,
 ) -> Result<u64, String> {
-    let guard = begin_conversion().map_err(|_| "pdf-compress:busy")?;
+    let id = WRITE_ID.fetch_add(1, Ordering::SeqCst);
+    let guard = begin_owned_conversion(ConversionOwner::PdfCompressWrite(id))
+        .map_err(|_| "pdf-compress:busy")?;
     super::compress::compression_target_bytes(None, target_bytes)?;
     let input = std::path::PathBuf::from(&input_path);
     let meta = std::fs::symlink_metadata(&input).map_err(|_| "pdf-compress:invalid-pdf")?;
@@ -126,7 +128,6 @@ async fn begin_pdf_compress_write_inner(
         .create_new(true)
         .open(&path)
         .map_err(|_| "pdf-compress:output-path")?;
-    let id = WRITE_ID.fetch_add(1, Ordering::SeqCst);
     let session = Arc::new(CompressWrite {
         state: Mutex::new(WriteState {
             data: Some(WriteData {
@@ -295,8 +296,7 @@ pub(crate) fn discard_pdf_compress_write(session_id: u64) -> Result<(), String> 
         let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
         if !state.committed {
             state.cancelled = true;
-            CANCEL_FLAG.store(true, Ordering::SeqCst);
-            terminate_conversion_process(CURRENT_CHILD_ID.load(Ordering::SeqCst));
+            cancel_owned_conversion(ConversionOwner::PdfCompressWrite(session_id));
             state.data.take();
         }
     }

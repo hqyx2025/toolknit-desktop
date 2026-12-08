@@ -1468,6 +1468,7 @@
       }
 
       function closeSettingsOverlay() {
+        helpCenterRuntime?.endSettingsSession();
         return pageTransition.run(() => {
           resetSettingsChildOverlays();
           moveFocusOutOfHiddenRegion(settingsOverlay);
@@ -1546,6 +1547,7 @@
         translate: t,
         onOpenSettings: showSettingsOverlay,
         onCloseSettings: () => {
+          helpCenterRuntime.endSettingsSession();
           moveFocusOutOfHiddenRegion(settingsOverlay);
           settingsOverlay?.classList.remove('visible');
         },
@@ -2026,7 +2028,7 @@
           checkLibreOfficeAvailable: checkLibreOfficeRuntimeAvailable,
           requestLibreOfficeRuntime: openFn => showDependencyGate({ openFn, needsFfmpeg: false, needsModel: false, needsLibreOffice: true }),
           openLazyTool: toolId => lazyFeatureRegistry.open(toolId),
-          openDocumentEditor: session => openWordDocumentSession(session, toolId => lazyFeatureRegistry.open(toolId)),
+          openDocumentEditor: session => openWordDocumentSession(session, (toolId, options) => lazyFeatureRegistry.open(toolId, options)),
           continueToDraft: async (outline, sourceLabel) => {
             const instance = await lazyFeatureRegistry.open('ppt-draft');
             const importOutline = instance?.raw?.importOutline || instance?.importOutline;

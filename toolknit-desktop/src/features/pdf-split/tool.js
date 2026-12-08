@@ -1,3 +1,4 @@
+import { createPdfFilePicker } from '../../shared/pdf-file-picker.js';
 import { readLimitedBinaryFile } from '../../platform/binary-input.js';
 import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
@@ -50,8 +51,6 @@ export function initPdfSplitTool({
   const progressText = byId('pdfSplitProcessText');
   let session = null;
   let fileScope = null;
-  let pickerScope = null;
-  let pickerOwnerRelease = null;
   let plasma = null;
   let files = [];
   let processing = false;
@@ -206,50 +205,16 @@ export function initPdfSplitTool({
     }
   }
 
-  async function chooseFiles() {
-    if (processing || exporter.busy || !session) return;
-    if (isTauri) {
-      try {
-        const { open } = await import('@tauri-apps/plugin-dialog');
-        const selected = await open({
-          multiple: true,
-          filters: [{ name: 'PDF Files', extensions: ['pdf'] }]
-        });
-        if (Array.isArray(selected)) {
-          addFiles(selected.map(path => ({ name: fileNameFromPath(path), path, size: 0 })));
-        }
-      } catch (error) {
-        reportFeatureFailure('pdf-split', 'file-open', error);
-      }
-      return;
-    }
+  const picker = createPdfFilePicker({
+    isTauri, multiple: true, onFiles: addFiles,
+    onError: error => reportFeatureFailure('pdf-split', 'file-open', error)
+  });
+  lifecycle.use(picker.dispose);
 
-    pickerOwnerRelease?.();
-    pickerOwnerRelease = null;
-    pickerScope?.dispose();
+  function chooseFiles() {
     const owner = session;
-    const scope = createLifecycleScope();
-    pickerScope = scope;
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.multiple = true;
-    input.accept = '.pdf,application/pdf';
-    input.style.display = 'none';
-    document.body.appendChild(input);
-    scope.use(() => input.remove());
-    const releaseOwner = owner.use(() => {
-      scope.dispose();
-    });
-    pickerOwnerRelease = releaseOwner;
-    scope.event(input, 'change', () => {
-      addFiles(input.files);
-      releaseOwner();
-      if (pickerScope === scope) {
-        pickerScope = null;
-        pickerOwnerRelease = null;
-      }
-    }, { once: true });
-    input.click();
+    if (!isOpenSession(owner) || processing || exporter.busy) return;
+    return picker.choose(() => isOpenSession(owner));
   }
 
   async function loadDemoFiles(owner) {
@@ -362,16 +327,14 @@ export function initPdfSplitTool({
   }
 
   function close() {
+    if (exporter.publishing) return false;
     runRevision += 1;
     activeRunId = 0;
     processing = false;
     processModal.close({ restore: false });
     session?.dispose();
     session = null;
-    pickerOwnerRelease?.();
-    pickerOwnerRelease = null;
-    pickerScope?.dispose();
-    pickerScope = null;
+    picker.reset();
     exporter.close();
     preview.close();
     files = [];
@@ -390,7 +353,7 @@ export function initPdfSplitTool({
 
   const api = {
     open() {
-      close();
+      if (close() === false) return false;
       session = createLifecycleScope();
       exporter.open();
       overlay.classList.add('visible');
@@ -401,7 +364,7 @@ export function initPdfSplitTool({
     },
     close,
     dispose() {
-      close();
+      if (close() === false) return;
       preview.dispose();
       exporter.dispose();
       lifecycle.dispose();

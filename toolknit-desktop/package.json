@@ -30,6 +30,7 @@
     "test:pdf-split": "node scripts/test-pdf-split-core.mjs && node scripts/test-pdf-split-selection.mjs && node scripts/test-pdf-split-workbench-export.mjs",
     "test:pdf-split-tool-contract": "node scripts/test-pdf-split-tool-contract.mjs",
     "test:pdf-workbench-navigation-browser": "node scripts/test-pdf-workbench-navigation-browser.mjs",
+    "test:pdf-concurrency-browser": "node scripts/test-pdf-concurrency-browser.mjs",
     "test:pdf-to-ppt": "node scripts/test-pdf-to-ppt.mjs",
     "test:pdf-to-ppt-browser": "node scripts/test-pdf-to-ppt-browser.mjs",
     "test:pdf-to-image": "node scripts/test-pdf-to-image-core.mjs && node scripts/test-pdf-to-image-export-modes.mjs",
@@ -262,6 +263,7 @@
     "test:performance-browser": "node scripts/test-performance-browser.mjs",
     "check:performance-budget": "node scripts/check-performance-budget.mjs",
     "test:browser-smoke": "node scripts/run-browser-smoke.mjs",
+    "test:session-file-picker-browser": "node scripts/test-session-file-picker-browser.mjs",
     "qa:binary-input-native": "node scripts/qa-binary-input-native.mjs",
     "qa:large-binary-tools-native": "node scripts/qa-large-binary-tools-native.mjs",
     "qa:binary-input-budget": "node scripts/qa-binary-input-budget.mjs"

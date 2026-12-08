@@ -2,7 +2,7 @@
 
 3.5.0 是 Windows x64 发布候选版。当前稳定下载仍为 [3.4.0](#toolknit-desktop-340)。
 
-## V3.5 正式版记录
+## V3.5 候选版记录
 
 - 12 个分类、93 项工具。
 - **屏幕录制**。可录制显示器、窗口或自选区域，选择系统声音、麦克风、摄像头和光标效果。支持暂停、批注、时间标记及异常中断恢复，录后可回看、裁剪、导出或送入字幕工作台。
@@ -33,7 +33,7 @@
 
 ## ToolKnit Desktop 3.4.0
 
-发布日期为 2026-11-30。轻量安装包更新于 2026-12-01。Windows x64 正式版，关闭 F12 / DevTools。
+发布日期为 2026-11-30。Windows x64 正式版，关闭 F12 / DevTools。
 
 ### V3.4 正式版记录
 
@@ -53,19 +53,18 @@
 - **系统设置**。在应用内调节音量和声道、鼠标速度和滚动、电源计划和睡眠。支持临时保持唤醒、调节受支持屏幕的亮度、预览分辨率和刷新率。显示模式预览超时会自动恢复。
 - **任务栏和主题**。Windows 11 可修改任务栏背景颜色与不透明度，退出 ToolKnit 时恢复系统默认外观。深浅主题共享布局，提供八套配色及自定义颜色，壁纸开关独立于主题。
 - **内存与后台进程**。关闭文件快速搜索时销毁相关悬浮窗口。截图查看器关闭时清理图像引用，关闭自定义壁纸时停止播放并释放媒体源。退出应用时回收任务栏辅助进程，结束磁盘扫描和工作台后台任务。
-- **细节修复**。修复快速切换工具时，旧页面的入场动画可能取消新导航的问题。优化截图查看器的 Esc 关闭及设置页在低高度窗口中的滚动。补齐任务栏外观的中英文帮助入口，修复重复文件移入回收站时 Windows 重复确认导致的卡顿。
+- **细节修复**。修复快速切换工具时，旧页面的入场动画可能取消新导航的问题。优化截图查看器的 Esc 关闭及设置页在低高度窗口中的滚动。
 
 ### 下载与使用
 
-- Windows x64 轻量安装包附 SHA-256 校验文件。FFmpeg、LibreOffice、本地翻译引擎和离线模型按需安装。[下载安装包](https://toolknit-downloads-u1ll6equ.cdn.7caiyun.com/release/v3.4.0/toolknit-desktop_3.4.0_x64-light-20261201-83a4e45-setup.exe) · [SHA-256](https://toolknit-downloads-u1ll6equ.cdn.7caiyun.com/release/v3.4.0/toolknit-desktop_3.4.0_x64-light-20261201-83a4e45-setup.exe.sha256)
-- 此候选包构建自提交 `83a4e455091c05b84d796988d489d60122be179f`，大小 61605575 字节，公开下载已通过 SHA-256 校验。FFmpeg、LibreOffice、OCR、Whisper、抠图模型和本地翻译资源仅从七彩云下载，失败后可重试。
+- Windows x64 轻量安装包附 SHA-256 校验文件。FFmpeg、LibreOffice、本地翻译引擎和离线模型按需安装。[下载安装包](https://toolknit-downloads-u1ll6equ.cdn.7caiyun.com/release/v3.4.0/toolknit-desktop_3.4.0_x64-light-20261130-r2-setup.exe) · [SHA-256](https://toolknit-downloads-u1ll6equ.cdn.7caiyun.com/release/v3.4.0/toolknit-desktop_3.4.0_x64-light-20261130-r2-setup.exe.sha256)
 - 适用于 Windows 10 1803（内部版本 17134）及以上 x64 系统，包括 Windows 11。缺少 WebView2 时需联网安装。安装包未进行 Authenticode 签名。
 - CLI / MCP 源码扩展至 78 项能力。npm CLI / MCP 3.3.0 已于 2026-11-15 发布，可独立安装。[npm 包](https://www.npmjs.com/package/@toolknit/cli/v/3.3.0)
 - 文件处理优先在本机完成。主动使用 AI 工具时，所选内容会发送到用户配置的模型服务。
 
 ### 开源说明
 
-作者自有代码采用 MIT 许可，使用、修改和分发时须保留版权及许可声明。第三方组件各自适用原许可，Windows 11 任务栏外观的许可随包提供。[TranslucentTB 2026.4 源码](https://toolknit-downloads-u1ll6equ.cdn.7caiyun.com/release/v3.4.0/TranslucentTB-2026.4-source.zip) · [完整更新日志](../changelog.md)
+作者自有代码采用 MIT 许可，使用、修改和分发时须保留版权及许可声明。第三方组件各自适用原许可，Windows 11 任务栏外观的许可随包提供。[TranslucentTB 2026.4 源码](https://toolknit-downloads-u1ll6equ.cdn.7caiyun.com/release/v3.4.0/TranslucentTB-2026.4-source.zip) · [完整更新日志](https://github.com/ZihangDong/toolknit-desktop/blob/main/changelog.md)
 
 ---
 

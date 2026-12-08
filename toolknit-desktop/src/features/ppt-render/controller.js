@@ -10,7 +10,7 @@ import { applyTranslations } from '../../i18n.js';
 import { tauriCorePromise } from '../../platform/tauri-runtime.js';
 import {
   bindPptChrome,
-  choosePptxFile,
+  createPptxFilePicker,
   createOperationGuard,
   dragHasExternalFiles,
   isPptxFile,
@@ -453,15 +453,15 @@ export function createPptRenderController({
     if (file) void handleFile(file);
     else notify(text('unsupportedFormat'));
   });
-  function selectFile() {
-    if (busy) return;
-    void choosePptxFile({
-      isTauri,
-      input,
-      onSelected: handleFile,
-      onError: error => notify(String(error?.message || error))
-    });
-  }
+  const selectFile = createPptxFilePicker({
+    isTauri,
+    input,
+    getSession: () => session,
+    isCurrent: isOpen,
+    canPick: () => !busy,
+    onSelected: handleFile,
+    onError: error => notify(String(error?.message || error))
+  });
   lifecycle.event(cta, 'click', selectFile);
   lifecycle.event(input, 'change', event => {
     const file = event.target.files?.[0];

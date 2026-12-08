@@ -31,6 +31,8 @@ export function createPdfMergeExporter({
   let session = null;
   let revision = 0;
   let activeId = 0;
+  let publishing = false;
+  const cancelButton = processMask?.querySelector('#pdfMergeProcessCancel');
   let committing = false;
   let lastOutputPath = '';
 
@@ -43,8 +45,8 @@ export function createPdfMergeExporter({
   const processModal = createModalSession({
     root: processMask,
     background: workspace,
-    initialFocus: processMask?.querySelector('#pdfMergeProcessCancel'),
-    onClose: () => cancel()
+    initialFocus: cancelButton,
+    onClose: () => cancel(), canClose: () => !publishing
   });
 
   function revokeObjectUrl(url) {
@@ -81,6 +83,8 @@ export function createPdfMergeExporter({
       const { invoke } = await tauriCorePromise;
       const directory = await getOutputDir('PDF_Merge');
       assertCurrent(owner, id);
+      publishing = true;
+      if (cancelButton) cancelButton.disabled = true;
       const path = await writeUniqueBinaryFile(invoke, {
         directory,
         fileName: 'merged.pdf',
@@ -147,6 +151,8 @@ export function createPdfMergeExporter({
     } finally {
       const ownsUi = current(owner, id);
       if (id === activeId) {
+        publishing = false;
+        if (cancelButton) cancelButton.disabled = false;
         committing = false;
         activeId = 0;
       }
@@ -173,6 +179,7 @@ export function createPdfMergeExporter({
   });
 
   function cancel() {
+    if (publishing) return false;
     revision += 1;
     activeId = 0;
     committing = false;
@@ -182,7 +189,7 @@ export function createPdfMergeExporter({
   }
 
   function close() {
-    cancel();
+    if (cancel() === false) return false;
     session?.dispose();
     session = null;
     successModal.close({ restore: false });
@@ -208,6 +215,7 @@ export function createPdfMergeExporter({
       lastOutputPath = '';
       if (!committing) preview.setSaving(false);
     },
+    get publishing() { return publishing; },
     get busy() { return committing; }
   };
 }

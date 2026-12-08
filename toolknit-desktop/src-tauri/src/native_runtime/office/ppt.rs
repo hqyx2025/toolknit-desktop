@@ -935,13 +935,14 @@ async fn run_libreoffice_ppt_to_pdf(
         command_builder.creation_flags(0x08000000);
     }
     let child = command_builder
+        .kill_on_drop(true)
         .spawn()
         .map_err(|error| {
             log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=ppt-render-spawn reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
             "ppt-render:runtime-missing".to_string()
         })?;
     let child_id = child.id().unwrap_or(0);
-    CURRENT_CHILD_ID.store(child_id, Ordering::SeqCst);
+    let process = track_conversion_child(child.id());
     let output = match tokio::time::timeout(
         std::time::Duration::from_secs(PPT_RENDER_TIMEOUT_SECS),
         child.wait_with_output(),
@@ -955,7 +956,6 @@ async fn run_libreoffice_ppt_to_pdf(
         }
         Err(_) => {
             terminate_conversion_process(child_id);
-            CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
             if CANCEL_FLAG.load(Ordering::SeqCst) {
                 return Err("ppt-render:cancelled".to_string());
             }
@@ -963,7 +963,7 @@ async fn run_libreoffice_ppt_to_pdf(
             return Err("ppt-render:timeout".to_string());
         }
     };
-    CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
+    drop(process);
     if CANCEL_FLAG.load(Ordering::SeqCst) {
         return Err("ppt-render:cancelled".to_string());
     }
@@ -989,9 +989,10 @@ pub(crate) async fn convert_ppt_to_pdf(
     output_dir: String,
     output_name: Option<String>,
     temporary: Option<bool>,
+    task_id: Option<String>,
 ) -> Result<PptToPdfResult, String> {
     let temporary = temporary.unwrap_or(false);
-    let _conversion_guard = begin_conversion().map_err(|_| "ppt-render:busy".to_string())?;
+    let _conversion_guard = begin_task_conversion(task_id.as_deref()).map_err(|_| "ppt-render:busy".to_string())?;
     let input = inspect_ppt_render_input(&input_path)?;
     let runtime = resolve_libreoffice_runtime();
     if !runtime.available {

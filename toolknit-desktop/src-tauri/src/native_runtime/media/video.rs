@@ -354,6 +354,7 @@ pub(crate) async fn convert_video_file(
     }
 
     let mut child = command
+        .kill_on_drop(true)
         .spawn()
         .map_err(|error| {
             log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-001 stage=video-convert-spawn reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
@@ -368,23 +369,13 @@ pub(crate) async fn convert_video_file(
             return Err(MediaConvertError::new(MEDIA_START, "video-convert:failed"));
         }
     };
-    active_video_children()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(child_id);
-    if CANCEL_FLAG.load(Ordering::SeqCst) {
-        terminate_conversion_process(child_id);
-    }
+    let process = track_conversion_child(Some(child_id));
 
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
             log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-003 stage=video-convert-stdout reason=pipe-unavailable");
             terminate_conversion_process(child_id);
-            active_video_children()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&child_id);
             let _ = child.wait().await;
             let _ = std::fs::remove_file(&temporary_path);
             return Err(MediaConvertError::new(MEDIA_PROCESS, "video-convert:failed"));
@@ -395,10 +386,6 @@ pub(crate) async fn convert_video_file(
         None => {
             log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-003 stage=video-convert-stderr reason=pipe-unavailable");
             terminate_conversion_process(child_id);
-            active_video_children()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&child_id);
             let _ = child.wait().await;
             let _ = std::fs::remove_file(&temporary_path);
             return Err(MediaConvertError::new(MEDIA_PROCESS, "video-convert:failed"));
@@ -435,10 +422,7 @@ pub(crate) async fn convert_video_file(
         String::from_utf8_lossy(&bytes).into_owned()
     });
     let status = child.wait().await;
-    active_video_children()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&child_id);
+    drop(process);
     let _ = progress_task.await;
     let stderr = stderr_task.await.unwrap_or_default();
 
@@ -495,7 +479,8 @@ pub(crate) async fn convert_video_batch(
     task_id: Option<String>,
 ) -> Result<BatchConvertResult, MediaConvertError> {
 
-    let _conversion_guard = begin_conversion().map_err(|error| MediaConvertError::new(MEDIA_SETTINGS, error))?;
+    let _conversion_guard = begin_task_conversion(task_id.as_deref()).map_err(|error| MediaConvertError::new(MEDIA_SETTINGS, error))?;
+    let conversion_guard = std::sync::Arc::new(_conversion_guard);
     let input_paths = validate_video_convert_inputs(&input_paths)
         .map_err(|error| MediaConvertError::new(MEDIA_INPUT, error))?;
     let output_dir = validate_video_convert_output_dir(&output_dir)
@@ -557,7 +542,9 @@ pub(crate) async fn convert_video_batch(
         let audio_encoder = audio_encoder.to_string();
         let diagnostic_incident_id = diagnostic_incident_id.clone();
         let worker_task_id = task_id.clone();
+        let worker_guard = std::sync::Arc::clone(&conversion_guard);
         join_set.spawn(async move {
+            let _guard = worker_guard;
             let result = convert_video_file(
                 worker_app_handle,
                 ffmpeg_path,

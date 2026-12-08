@@ -202,31 +202,32 @@ async function main() {
 
     const cancelInput = path.join(root, 'cancel-regression.pptx');
     await createPptx(cancelInput, 30);
-    const cancelState = await client.evaluate(`(() => {
-      window.__qaPptCancelResult = null;
-      window.__qaPptCancelDone = false;
-      window.__TAURI_INTERNALS__.invoke('convert_ppt_to_pdf', ${JSON.stringify({
-        inputPath: cancelInput,
-        outputDir: path.join(root, 'cancel-output'),
-        outputName: 'cancel-regression'
-      })}).then(
-        value => { window.__qaPptCancelResult = { ok: true, value }; },
-        error => { window.__qaPptCancelResult = { ok: false, error: String(error) }; }
-      ).finally(() => { window.__qaPptCancelDone = true; });
-      return true;
-    })()`);
-    assert.equal(cancelState, true);
-    let cancelTimer;
-    cancelTimer = setInterval(() => {
-      void client.invoke('cancel_convert').catch(() => {});
-    }, 25);
-    const deadline = Date.now() + 120_000;
-    while (Date.now() < deadline) {
-      if (await client.evaluate('window.__qaPptCancelDone === true')) break;
-      await new Promise(resolve => setTimeout(resolve, 100));
+    const taskId = crypto.randomUUID();
+    assert.equal(await client.invoke('prepare_conversion', { taskId }), true);
+    let cancelResult;
+    try {
+      await client.evaluate(`(() => {
+        window.__qaPptCancelResult = null;
+        window.__TAURI_INTERNALS__.invoke('convert_ppt_to_pdf', ${JSON.stringify({
+          inputPath: cancelInput,
+          outputDir: path.join(root, 'cancel-output'),
+          outputName: 'cancel-regression',
+          taskId
+        })}).then(
+          value => { window.__qaPptCancelResult = { ok: true, value }; },
+          error => { window.__qaPptCancelResult = { ok: false, error: String(error) }; }
+        );
+      })()`);
+      assert.equal(await client.invoke('cancel_convert', { taskId }), true);
+      const deadline = Date.now() + 120_000;
+      while (Date.now() < deadline) {
+        cancelResult = await client.evaluate('window.__qaPptCancelResult');
+        if (cancelResult) break;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    } finally {
+      await client.invoke('release_conversion', { taskId });
     }
-    clearInterval(cancelTimer);
-    const cancelResult = await client.evaluate('window.__qaPptCancelResult');
     assert.equal(cancelResult?.ok, false, 'active native PPT conversion must reject when cancelled');
     assert.match(cancelResult?.error || '', /cancelled/i);
     const cancelEntries = await entries(path.join(root, 'cancel-output'));

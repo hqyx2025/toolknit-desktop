@@ -220,7 +220,7 @@ async fn fetch_part(
     }
     Ok(resumed)
 }
-const SOURCES: [&str; 1] = [download::RESOURCE_ORIGIN];
+const SOURCES: [&str; 2] = [download::RESOURCE_ORIGIN, download::OCR_MIRROR_BASE];
 pub(super) async fn install(app: &tauri::AppHandle, state: &OcrState) -> Result<(), String> {
     install_at(&runtime::root()?, state, &SOURCES, |phase, received| {
         progress(app, state, phase, received)
@@ -347,8 +347,17 @@ mod tests {
             std::env::var("TOOLKNIT_OCR_INSTALL_TEST_ROOT").expect("isolated install directory"),
         );
         assert!(!root.exists(), "do not replace an existing directory");
+        let mirror = std::env::var_os("TOOLKNIT_OCR_INSTALL_TEST_MIRROR").is_some();
+        let sources = if mirror {
+            let staging = root.join(format!("staging-{VERSION}"));
+            safe_dir(&staging).unwrap();
+            std::fs::write(staging.join("det.part"), vec![0; 65536]).unwrap();
+            ["https://127.0.0.1:0", download::OCR_MIRROR_BASE]
+        } else {
+            SOURCES
+        };
         let state = OcrState::default();
-        install_at(&root, &state, &SOURCES, |_, _| {})
+        install_at(&root, &state, &sources, |_, _| {})
             .await
             .expect("real pinned OCR installation");
         let dir = root.join(VERSION);
@@ -356,7 +365,7 @@ mod tests {
         verify(&dir).unwrap();
         state.install_cancel.store(true, Ordering::SeqCst);
         assert_eq!(
-            install_at(&root, &state, &SOURCES, |_, _| {})
+            install_at(&root, &state, &sources, |_, _| {})
                 .await
                 .unwrap_err(),
             "ocr:cancelled"
@@ -385,6 +394,7 @@ mod tests {
         assert!(!complete(&dir));
         assert!(verify(&dir).is_err());
         // Leave this isolated directory for audit; no user installation is touched.
-        println!("Pinned OCR install passed model load/inference, cancellation, preservation and corruption rejection");
+        println!("Pinned OCR install ({}) passed model load/inference, cancellation, preservation and corruption rejection",
+            if mirror { "unavailable primary, bad partial, public mirror" } else { "standard download order" });
     }
 }

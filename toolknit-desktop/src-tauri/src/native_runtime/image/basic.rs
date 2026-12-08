@@ -42,9 +42,10 @@ pub(crate) async fn convert_image_batch(
     target_format: String,
     task_id: Option<String>,
 ) -> Result<BatchConvertResult, ImageBatchError> {
-    let _conversion_guard = begin_conversion()
+    let _conversion_guard = begin_task_conversion(task_id.as_deref())
         .map_err(|error| ImageBatchError::new(IMAGE_REQUEST, error))?;
     tokio::task::spawn_blocking(move || {
+        let _conversion_guard = _conversion_guard;
         convert_image_batch_blocking_with_progress(input_paths, output_dir, target_format, |progress| {
             let _ = conversion_history::emit_progress(&app_handle, task_id.as_deref(), progress);
         })

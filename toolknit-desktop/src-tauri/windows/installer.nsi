@@ -398,6 +398,12 @@ LangString upgradeUninstallReboot ${LANG_ENGLISH} "Removing the previous version
 LangString upgradeUninstallReboot ${LANG_SIMPCHINESE} "旧版本卸载需要重启 Windows。本次安装已停止，避免重启时误删新版文件。请保存工作、自行重启电脑后，再运行本安装包。"
 LangString appFileReleaseFailed ${LANG_ENGLISH} "Application files are still in use or access was denied (Windows code $ToolKnitFileError).$\n$ToolKnitFileToCheck$\nExit ToolKnit from the system tray and check permissions, then Retry. Cancel stops this operation."
 LangString appFileReleaseFailed ${LANG_SIMPCHINESE} "程序文件仍被占用或没有访问权限（Windows 代码 $ToolKnitFileError）。$\n$ToolKnitFileToCheck$\n请从系统托盘退出 ToolKnit 并检查权限后重试；取消将停止操作。"
+LangString installWriteFailed ${LANG_ENGLISH} "Setup could not write to this path.$\n$ToolKnitFileToCheck$\nCheck folder permissions and free disk space, then Retry. Cancel stops setup."
+LangString installWriteFailed ${LANG_SIMPCHINESE} "安装程序无法写入此路径。$\n$ToolKnitFileToCheck$\n请检查目录权限和可用磁盘空间后重试。取消将停止安装。"
+LangString installAlreadyRunning ${LANG_ENGLISH} "Another ToolKnit installation or update is running. Finish it before running setup again."
+LangString installAlreadyRunning ${LANG_SIMPCHINESE} "另一个 ToolKnit 安装或更新正在运行。请等它结束后再运行安装程序。"
+LangString installLockFailed ${LANG_ENGLISH} "Setup could not acquire the installation lock (Windows code $1)."
+LangString installLockFailed ${LANG_SIMPCHINESE} "安装程序无法获取安装锁（Windows 代码 $1）。"
 LangString fileSearchCleanupFailed ${LANG_ENGLISH} "ToolKnit could not remove its file-search accelerator. Accept the Windows administrator prompt and retry, or cancel to keep the installation."
 LangString fileSearchCleanupFailed ${LANG_SIMPCHINESE} "无法移除 ToolKnit 文件搜索加速服务。请允许 Windows 管理员确认后重试，或取消以保留安装。"
 LangString uninstallTitle ${LANG_ENGLISH} "Uninstall ToolKnit Desktop"
@@ -484,6 +490,21 @@ Function .onInit
     ${EndIf}
   ${EndIf}
 
+  ; Keep the handle open until the installer process exits, including while
+  ; it runs a previous version's uninstaller from the maintenance page.
+  System::Call 'kernel32::CreateMutexExW(p 0, w "Global\${BUNDLEID}.setup", i 0, i 0x100000) p .r0 ?e'
+  Pop $1
+  ${If} $1 = 183
+    MessageBox MB_ICONEXCLAMATION "$(installAlreadyRunning)" /SD IDOK
+    SetErrorLevel 1618
+    Abort
+  ${EndIf}
+  ${If} $0 P= 0
+    MessageBox MB_ICONSTOP "$(installLockFailed)" /SD IDOK
+    SetErrorLevel 1603
+    Abort
+  ${EndIf}
+
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -549,35 +570,136 @@ Section EarlyChecks
   !endif
 SectionEnd
 
+Function RetryInstallWrite
+  ${If} $ToolKnitFileError != 0
+    DetailPrint "$(appFileReleaseFailed)"
+    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "$(appFileReleaseFailed)" /SD IDCANCEL IDRETRY retry_install_write
+  ${Else}
+    DetailPrint "$(installWriteFailed)"
+    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "$(installWriteFailed)" /SD IDCANCEL IDRETRY retry_install_write
+  ${EndIf}
+  SetErrorLevel 1603
+  Abort
+  retry_install_write:
+FunctionEnd
+
+Function CheckInstallFile
+  check_install_file_retry:
+    Call ToolKnitWaitForFileWrite
+    ${If} $ToolKnitFileError != 0
+      Call RetryInstallWrite
+      Goto check_install_file_retry
+    ${EndIf}
+FunctionEnd
+
+Function WriteInstallLanguage
+  write_language_retry:
+    ClearErrors
+    FileOpen $0 "$INSTDIR\install_lang.txt" w
+    ${IfNot} ${Errors}
+      FileWrite $0 "$LANGUAGE"
+      ${IfNot} ${Errors}
+        FileClose $0
+        Return
+      ${EndIf}
+      FileClose $0
+    ${EndIf}
+    StrCpy $ToolKnitFileToCheck "$INSTDIR\install_lang.txt"
+    Call ToolKnitWaitForFileWrite
+    Call RetryInstallWrite
+    Goto write_language_retry
+FunctionEnd
+
+!macro CheckInstallFile Path
+  StrCpy $ToolKnitFileToCheck "$INSTDIR\${Path}"
+  Call CheckInstallFile
+!macroend
+
+!macro CreateInstallDirectory Command Path
+  !define directory_retry install_directory_retry_${__LINE__}
+  ${directory_retry}:
+    ClearErrors
+    ${Command} "${Path}"
+    ${If} ${Errors}
+      StrCpy $ToolKnitFileToCheck "${Path}"
+      StrCpy $ToolKnitFileError 0
+      Call RetryInstallWrite
+      Goto ${directory_retry}
+    ${EndIf}
+  !undef directory_retry
+!macroend
+
+!macro ExtractInstallFile Source Destination Attributes
+  !define extract_retry install_extract_retry_${__LINE__}
+  ${extract_retry}:
+    ClearErrors
+    SetOverwrite try
+    File ${Attributes} "/oname=${Destination}" "${Source}"
+    SetOverwrite lastused
+    ${If} ${Errors}
+      StrCpy $ToolKnitFileToCheck "$INSTDIR\${Destination}"
+      Call ToolKnitWaitForFileWrite
+      Call RetryInstallWrite
+      Goto ${extract_retry}
+    ${EndIf}
+  !undef extract_retry
+!macroend
+
 Section Install
-  SetOutPath $INSTDIR
+  !insertmacro CreateInstallDirectory SetOutPath "$INSTDIR"
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
-  install_wait_for_files:
-    StrCpy $ToolKnitFileToCheck "$INSTDIR\${MAINBINARYNAME}.exe"
-    Call ToolKnitWaitForFileRelease
-    ${If} $ToolKnitFileError != 0
-      MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "$(appFileReleaseFailed)" /SD IDCANCEL IDRETRY install_wait_for_files
-      SetErrorLevel 1603
-      Abort
+  ; Check the existing targets before replacing any installed files.
+  !insertmacro CheckInstallFile "${MAINBINARYNAME}.exe"
+  !insertmacro CheckInstallFile "WebView2-Setup-Guide.txt"
+  !insertmacro CheckInstallFile "uninstall.exe"
+  !insertmacro CheckInstallFile "install_lang.txt"
+  {{#each resources}}
+    !insertmacro CheckInstallFile "{{this.[1]}}"
+  {{/each}}
+  {{#each binaries}}
+    !insertmacro CheckInstallFile "{{this}}"
+  {{/each}}
+  {{#each resources_dirs}}
+    !insertmacro CreateInstallDirectory CreateDirectory "$INSTDIR\\{{this}}"
+  {{/each}}
+
+  !insertmacro ExtractInstallFile "${TOOLKNIT_WINDOWS_DIR}\WebView2-Setup-Guide.txt" "WebView2-Setup-Guide.txt" ""
+  {{#each resources}}
+    !insertmacro ExtractInstallFile "{{no-escape @key}}" "{{this.[1]}}" "/a"
+  {{/each}}
+  {{#each binaries}}
+    !insertmacro ExtractInstallFile "{{no-escape @key}}" "{{this}}" "/a"
+  {{/each}}
+
+  ${If} $UpdateMode != 1
+  ${OrIfNot} ${FileExists} "$INSTDIR\install_lang.txt"
+    Call WriteInstallLanguage
+  ${EndIf}
+
+  ; The previous uninstaller may still be briefly held by a scanner after exit.
+  reset_uninstaller_retries:
+    StrCpy $R8 4
+  write_uninstaller_retry:
+    ClearErrors
+    WriteUninstaller "$INSTDIR\uninstall.exe"
+    ${If} ${Errors}
+      IntOp $R8 $R8 - 1
+      ${If} $R8 > 0
+        Sleep 250
+        Goto write_uninstaller_retry
+      ${EndIf}
+      StrCpy $ToolKnitFileToCheck "$INSTDIR\uninstall.exe"
+      Call ToolKnitWaitForFileWrite
+      Call RetryInstallWrite
+      Goto reset_uninstaller_retries
     ${EndIf}
 
-  File "${MAINBINARYSRCPATH}"
-  File "${TOOLKNIT_WINDOWS_DIR}\WebView2-Setup-Guide.txt"
-
-  {{#each resources_dirs}}
-    CreateDirectory "$INSTDIR\\{{this}}"
-  {{/each}}
-  {{#each resources}}
-    File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
-  {{/each}}
-
-  {{#each binaries}}
-    File /a "/oname={{this}}" "{{no-escape @key}}"
-  {{/each}}
+  ; A late resource write error must not leave the new EXE with old resources.
+  !insertmacro ExtractInstallFile "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" ""
 
   {{#each file_associations as |association| ~}}
     {{#each association.ext as |ext| ~}}
@@ -591,8 +713,6 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
-
-  WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
 

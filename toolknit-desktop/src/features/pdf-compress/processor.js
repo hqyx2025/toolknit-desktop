@@ -80,10 +80,11 @@ export function createPdfCompressProcessor({
     operation.controller?.abort();
     if (!isTauri) return Promise.resolve();
     if (!operation.cancelPromise) {
+      const taskId = operation.nativeTaskId;
       operation.cancelPromise = getInvoke()
         .then(invoke => operation.writeSessionId != null
           ? invoke('discard_pdf_compress_write', { sessionId: operation.writeSessionId })
-          : operation.nativeCompression ? invoke('cancel_convert', { toolknitTaskTool: 'pdf-compress' }) : undefined)
+          : taskId ? invoke('cancel_convert', { taskId }) : undefined)
         .catch(() => {});
     }
     return operation.cancelPromise;
@@ -151,13 +152,13 @@ export function createPdfCompressProcessor({
         assertCurrent(operation);
         if (mode === 'structure') {
           if (!file?.path) throw new Error('pdf-compress:desktop-only');
-          operation.nativeCompression = true;
+          const taskId = operation.nativeTaskId = crypto.randomUUID();
           try {
             normalized = normalizeNativeResult(await invoke('compress_pdf', {
-              inputPath: file.path, level, targetSizeMb: normalizedTarget, targetBytes: options.targetBytes, outputDir: directory
+              inputPath: file.path, level, targetSizeMb: normalizedTarget, targetBytes: options.targetBytes, outputDir: directory, taskId
             }));
             normalized.arguments = structureCompressionArguments(level);
-          } finally { operation.nativeCompression = false; }
+          } finally { operation.nativeTaskId = null; }
         } else {
           let bytes = isTauri
             ? await readLimitedBinaryFile(invoke, { path: file.path, maxBytes: PDF_COMPRESS_LIMITS.maxInputBytes })

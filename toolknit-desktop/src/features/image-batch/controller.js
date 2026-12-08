@@ -2,6 +2,7 @@ import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { tauriCorePromise, tauriEventPromise } from '../../platform/tauri-runtime.js';
 import { bindPointerSortableFileList } from '../../shared/sortable-file-list.js';
+import { createSessionFilePicker } from '../../shared/session-file-picker.js';
 import {
   ImageBatchError,
   getImageBatchFailureSummary,
@@ -140,7 +141,6 @@ export function createImageBatchController({
   }
 
   const lifecycle = createLifecycleScope();
-  const browserInput = !isTauri ? document.createElement('input') : null;
   let session = null;
   let renderScope = null;
   let files = [];
@@ -160,18 +160,12 @@ export function createImageBatchController({
   const isCurrentOperation = operation => operation && operation === activeOperation
     && isOpenSession(operation.owner) && operation.id === operationSequence;
 
-  if (browserInput) {
-    browserInput.type = 'file';
-    browserInput.accept = 'image/*';
-    browserInput.multiple = true;
-    browserInput.hidden = true;
-    document.body.append(browserInput);
-    lifecycle.event(browserInput, 'change', () => {
-      addFiles(browserInput.files);
-      browserInput.value = '';
-    });
-    lifecycle.use(() => browserInput.remove());
-  }
+  const selectFiles = createSessionFilePicker({
+    isTauri,
+    getSession: () => session,
+    isCurrent: isOpenSession,
+    canPick: () => !processing
+  });
 
   function showDropZone() {
     if (processing) return;
@@ -305,23 +299,19 @@ export function createImageBatchController({
     renderFiles();
   }
 
-  async function pickFiles() {
-    if (processing) return;
-    if (!isTauri) {
-      browserInput?.click();
-      return;
-    }
-    try {
-      const { open } = await import('@tauri-apps/plugin-dialog');
-      const selected = await open({
+  function pickFiles() {
+    return selectFiles({
+      nativeOptions: {
         multiple: true,
         filters: [{ name: 'Image Files', extensions: config.extensions }]
-      });
-      if (!Array.isArray(selected)) return;
-      addFiles(selected.map(path => ({ name: fileNameFromPath(path), path, size: 0 })));
-    } catch (error) {
-      reportFeatureFailure(mode === 'convert' ? 'image-convert' : 'image-compress', 'file-open', error);
-    }
+      },
+      browserOptions: { document, accept: 'image/*', multiple: true },
+      onSelected: selected => {
+        if (!Array.isArray(selected)) return;
+        addFiles(isTauri ? selected.map(path => ({ name: fileNameFromPath(path), path, size: 0 })) : selected);
+      },
+      onError: error => reportFeatureFailure(mode === 'convert' ? 'image-convert' : 'image-compress', 'file-open', error)
+    });
   }
 
   async function registerNativeDrop(owner) {
@@ -354,13 +344,12 @@ export function createImageBatchController({
 
   function cancelOperation({ invokeNative = true } = {}) {
     const operation = activeOperation;
-    const wasProcessing = processing;
     operationSequence += 1;
     releaseOperation(operation);
     setProcessing(false);
-    if (isTauri && invokeNative && wasProcessing) {
+    if (invokeNative && operation?.nativeActive) {
       void tauriCore
-        .then(({ invoke }) => invoke('cancel_convert', { toolknitTaskTool: mode === 'convert' ? 'image-convert' : 'image-compress' }))
+        .then(({ invoke }) => invoke('cancel_convert', { taskId: operation.taskId }))
         .catch(error => reportFeatureFailure(mode === 'convert' ? 'image-convert' : 'image-compress', 'cancel', error));
     }
   }
@@ -460,7 +449,7 @@ export function createImageBatchController({
       return;
     }
 
-    const operation = { id: ++operationSequence, owner: session, releaseProgress: null };
+    const operation = { id: ++operationSequence, owner: session, taskId: crypto.randomUUID(), releaseProgress: null, nativeActive: false };
     activeOperation = operation;
     setProcessing(true);
     try {
@@ -475,10 +464,10 @@ export function createImageBatchController({
         showError(t('common.filePathsNotAvailableShort'));
         return;
       }
-      const unlisten = await listen('convert-progress', event => {
+      const unlisten = await listen('convert-task-progress', event => {
         if (!isCurrentOperation(operation)) return;
         const data = event.payload || {};
-        if (data.status !== 'converting') return;
+        if (data.task_id !== operation.taskId || data.status !== 'converting') return;
         const total = Math.max(1, Number(data.total) || 1);
         const current = Math.max(1, Number(data.current) || 1);
         const progress = Math.max(0, Math.min(1, Number(data.progress) || 0));
@@ -490,9 +479,11 @@ export function createImageBatchController({
       }
       operation.releaseProgress = operation.owner.use(unlisten);
       const args = mode === 'convert'
-        ? { inputPaths, outputDir: finalOutputDir, targetFormat: selectedOption }
-        : { inputPaths, outputDir: finalOutputDir, quality: selectedOption };
+        ? { inputPaths, outputDir: finalOutputDir, targetFormat: selectedOption, taskId: operation.taskId }
+        : { inputPaths, outputDir: finalOutputDir, quality: selectedOption, taskId: operation.taskId };
+      operation.nativeActive = true;
       const result = await invoke(config.command, args);
+      operation.nativeActive = false;
       if (!isCurrentOperation(operation)) return;
       operation.releaseProgress?.();
       operation.releaseProgress = null;
@@ -509,6 +500,7 @@ export function createImageBatchController({
       }
       showSuccess(result);
     } catch (error) {
+      operation.nativeActive = false;
       if (!isCurrentOperation(operation)) return;
       reportFeatureFailure(mode === 'convert' ? 'image-convert' : 'image-compress', 'convert', error);
       releaseOperation(operation);

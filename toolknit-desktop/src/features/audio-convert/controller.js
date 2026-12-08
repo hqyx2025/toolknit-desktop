@@ -2,6 +2,7 @@ import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { bindSortableFileList } from '../../shared/sortable-file-list.js';
 import { formatFileSize } from '../../shared/file-size.js';
+import { createSessionFilePicker } from '../../shared/session-file-picker.js';
 import { onLangChange, t as defaultTranslate } from '../../i18n.js';
 import { loadTauriDialog, loadTauriWebview, tauriCorePromise, tauriEventPromise } from '../../platform/tauri-runtime.js';
 import { normalizeAudioTargetFormat, validateAudioBatchSelection } from '../../audio-convert-core.js';
@@ -42,6 +43,7 @@ export function createAudioConvertController({
   let plasmaInstance = null;
   let nativeDropUnlisten = null;
   let disposed = false;
+  let session = null;
   let selectionRevision = 0;
   const audioConvertDropZone = query('[data-audio-convert-drop-zone]');
   const audioConvertFiles = query('[data-audio-convert-files]');
@@ -55,6 +57,7 @@ export function createAudioConvertController({
   let processingAudio = false;
   let targetAudioFormat = 'MP3';
   let audioConversionRunId = 0;
+  let nativeRun = null;
   let audioConvertUnlisten = null;
   let completionTimer = null;
   let processHideTimer = null;
@@ -66,6 +69,13 @@ export function createAudioConvertController({
   const audioConvertOpenFolder = query('[data-audio-convert-action="open-folder"]');
   const audioConvertSuccessOk = query('[data-audio-convert-action="success-ok"]');
   const audioConvertFormatOptions = query('[data-audio-convert-formats]');
+  const selectFiles = createSessionFilePicker({
+    isTauri,
+    loadDialog,
+    getSession: () => session,
+    isCurrent: owner => owner === session && !disposed && page?.classList.contains('visible'),
+    canPick: () => !processingAudio
+  });
 
   function selectionError(error) {
     const key = { invalid_input: 'invalidInput', invalid_input_size: 'invalidInput', missing_input: 'invalidInput',
@@ -198,33 +208,20 @@ export function createAudioConvertController({
       }
 
       if (audioConvertCta) {
-        lifecycle.event(audioConvertCta, 'click', async () => {
+        lifecycle.event(audioConvertCta, 'click', () => {
           const revision = selectionRevision;
-          if (isTauri) {
-            try {
-              const { open } = await loadDialog();
-              const selected = await open({
-                multiple: true,
-                filters: [{
-                  name: 'Audio Files',
-                  extensions: ['mp3', 'aac', 'm4a', 'wav', 'flac', 'alac', 'ogg', 'wma']
-                }]
-              });
-              if (selected) await addNativeAudioPaths(selected, revision);
-            } catch (e) {
-              reportFeatureFailure('audio-convert', 'file-open', e);
-            }
-          } else {
-            const input = documentRef.createElement('input');
-            input.type = 'file';
-            input.multiple = true;
-            input.accept = 'audio/*';
-            input.addEventListener('change', () => {
-              if (!disposed && revision === selectionRevision && page?.classList.contains('visible')) addAudioFiles(input.files);
-              input.value = '';
-            });
-            input.click();
-          }
+          return selectFiles({
+            nativeOptions: {
+              multiple: true,
+              filters: [{ name: 'Audio Files', extensions: ['mp3', 'aac', 'm4a', 'wav', 'flac', 'alac', 'ogg', 'wma'] }]
+            },
+            browserOptions: { document: documentRef, accept: 'audio/*', multiple: true },
+            onSelected: selected => {
+              if (revision !== selectionRevision) return;
+              return isTauri ? addNativeAudioPaths(selected, revision) : addAudioFiles(selected);
+            },
+            onError: error => reportFeatureFailure('audio-convert', 'file-open', error)
+          });
         });
       }
 
@@ -281,7 +278,7 @@ export function createAudioConvertController({
       }
 
       function cancelActiveAudioConversion() {
-        const wasProcessing = processingAudio;
+        const taskId = nativeRun?.runId === audioConversionRunId ? nativeRun.taskId : null;
         audioConversionRunId += 1;
         audioConvertUnlisten?.();
         audioConvertUnlisten = null;
@@ -292,9 +289,9 @@ export function createAudioConvertController({
         if (audioConvertProcessMask) audioConvertProcessMask.classList.remove('visible');
         if (audioConvertProcessBarFill) audioConvertProcessBarFill.style.width = '0%';
         processingAudio = false;
-        if (isTauri && wasProcessing) {
+        if (taskId) {
           tauriCore
-            .then(({ invoke }) => invoke('cancel_convert', { toolknitTaskTool: 'audio-convert' }))
+            .then(({ invoke }) => invoke('cancel_convert', { taskId }))
             .catch((error) => reportFeatureFailure('audio-convert', 'cancel', error));
         }
       }
@@ -310,20 +307,20 @@ export function createAudioConvertController({
           return;
         }
         const runId = ++audioConversionRunId;
+        const inputPaths = selectedAudioFiles.map(file => file.path).filter(Boolean);
         processingAudio = true;
         audioConvertProcessMask.classList.add('visible');
         audioConvertProcessBarFill.style.width = '0%';
 
         if (isTauri) {
+          const taskId = crypto.randomUUID();
           let unlisten = null;
           try {
             const { invoke } = await tauriCore;
             const { listen } = await tauriEvents;
-
+            if (runId !== audioConversionRunId) return;
             const finalOutputDir = await getOutputDir('Audio');
-
-            // Collect file paths from selectedAudioFiles
-            const inputPaths = selectedAudioFiles.map(f => f.path).filter(Boolean);
+            if (runId !== audioConversionRunId) return;
             if (inputPaths.length === 0) {
               reportFeatureFailure('audio-convert', 'selection-paths', 'audio-convert:no-input-paths');
               if (runId === audioConversionRunId) {
@@ -345,10 +342,12 @@ export function createAudioConvertController({
               }
               return;
             }
+            if (runId !== audioConversionRunId) return;
 
-            const rawUnlisten = await listen('convert-progress', (event) => {
+            const rawUnlisten = await listen('convert-task-progress', (event) => {
               if (runId !== audioConversionRunId) return;
               const data = event.payload;
+              if (data?.task_id !== taskId) return;
               if (data.status === 'converting' || data.status === 'preparing') {
                 const current = Math.max(1, Number(data.current) || 1);
                 const total = Math.max(current, Number(data.total) || totalFiles);
@@ -373,12 +372,15 @@ export function createAudioConvertController({
             }
             audioConvertUnlisten = unlisten;
 
+            nativeRun = { runId, taskId };
             const result = await invoke('convert_audio_batch', {
               inputPaths: inputPaths,
               outputDir: finalOutputDir,
               targetFormat: targetAudioFormat,
-              quality: null
+              quality: null,
+              taskId
             });
+            if (nativeRun?.runId === runId) nativeRun = null;
 
             const releaseProgressListener = unlisten;
             releaseProgressListener?.();
@@ -396,6 +398,7 @@ export function createAudioConvertController({
               showSuccessDialog(result);
             }, 400);
           } catch (e) {
+            if (nativeRun?.runId === runId) nativeRun = null;
             unlisten?.();
             if (audioConvertUnlisten === unlisten) audioConvertUnlisten = null;
             if (runId !== audioConversionRunId) return;
@@ -455,6 +458,7 @@ export function createAudioConvertController({
 
   function open() {
     if (disposed || !page) return;
+    session ??= createLifecycleScope();
     overlay.classList.add('visible');
     overlay.setAttribute('aria-hidden', 'false');
     page.classList.add('visible');
@@ -464,6 +468,8 @@ export function createAudioConvertController({
   function close() {
     if (!page) return;
     cancelActiveAudioConversion();
+    session?.dispose();
+    session = null;
     audioConvertSuccessOverlay?.classList.remove('visible');
     page.classList.remove('visible', 'drag-over');
     overlay.classList.remove('visible');

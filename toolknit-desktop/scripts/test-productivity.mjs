@@ -45,6 +45,7 @@ const calls = [], pending = [];
 const tracked = createTrackedInvoke({ center: trackedCenter, listen: async () => () => {},
   invoke: async (command, args) => {
     calls.push(command);
+    if (command === 'prepare_conversion' || command === 'release_conversion') return true;
     if (command === 'cancel_convert') return true;
     return new Promise((resolve, reject) => pending.push({ resolve, reject, command, args }));
   }
@@ -63,12 +64,11 @@ pending[0].resolve({ success_count: 1, fail_count: 0, output_dir: 'out' });
 await running; assert.equal((await queuedResult).code, 'CANCELLED');
 assert.equal(pending.length, 1, 'cancelled queued work is never executed');
 const ownerRun = tracked('convert_image_batch', { inputPaths: ['c'], outputDir: 'out' }); await tick();
-const sourceQueued = tracked('compress_image_batch', { inputPaths: ['d'], outputDir: 'out' });
+const taskId = crypto.randomUUID();
+const sourceQueued = tracked('compress_image_batch', { inputPaths: ['d'], outputDir: 'out', taskId });
 const sourceQueuedResult = sourceQueued.catch(error => error); await tick();
-await tracked('cancel_convert', { toolknitTaskTool: 'image-compress' });
+assert.equal(await tracked('cancel_convert', { taskId }), true);
 assert(!calls.includes('cancel_convert'), 'source-page cancellation is scoped to its queued task');
-await tracked('cancel_convert', { toolknitTaskTool: 'audio-clip' });
-assert(!calls.includes('cancel_convert'), 'untracked pages cannot cancel a different page’s task');
 pending[1].resolve({ success_count: 1, fail_count: 0 }); await ownerRun;
 assert.equal((await sourceQueuedResult).code, 'CANCELLED');
 const partial = tracked('convert_word_to_pdf', { jobId: 'abc' }); await tick();
@@ -91,6 +91,7 @@ const pendingWrites = [];
 let operationResult = { fail_count: 1, files: [{ status: 'failed', error: 'image:decode-failed' }] };
 const nativeError = new Error('audio:convert-failed');
 const recordInvoke = diagnoseInvoke(async (command, args) => {
+  if (command === 'prepare_conversion' || command === 'release_conversion') return true;
   if (command === 'record_tool_failure') {
     incidents.push(args);
     return new Promise((resolve, reject) => pendingWrites.push({ resolve, reject }));

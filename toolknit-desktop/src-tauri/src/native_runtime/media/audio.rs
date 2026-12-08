@@ -28,6 +28,7 @@ pub(crate) async fn extract_audio(
     target_format: String,
     track_index: Option<usize>,
     diagnostic_incident_id: Option<String>,
+    task_id: Option<String>,
 ) -> Result<ExtractResult, String> {
     extract_audio_inner(
         Some(app_handle),
@@ -36,6 +37,7 @@ pub(crate) async fn extract_audio(
         target_format,
         track_index,
         diagnostic_incident_id.as_deref(),
+        task_id.as_deref(),
     )
     .await
 }
@@ -47,8 +49,9 @@ pub(crate) async fn extract_audio_inner(
     target_format: String,
     track_index: Option<usize>,
     diagnostic_incident_id: Option<&str>,
+    task_id: Option<&str>,
 ) -> Result<ExtractResult, String> {
-    let _conversion_guard = begin_conversion()?;
+    let _conversion_guard = begin_task_conversion(task_id)?;
     let input = validate_audio_extract_input(&input_path)?;
     let target_format = normalize_audio_extract_format(&target_format)?;
     if track_index.is_some_and(|index| index > AUDIO_EXTRACT_MAX_TRACK_INDEX) {
@@ -93,7 +96,7 @@ pub(crate) async fn extract_audio_inner(
         cmd.creation_flags(0x08000000);
     }
 
-    let mut child = match cmd.spawn() {
+    let mut child = match cmd.kill_on_drop(true).spawn() {
         Ok(child) => child,
         Err(error) => {
             log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-001 stage=audio-extract-spawn reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
@@ -101,15 +104,12 @@ pub(crate) async fn extract_audio_inner(
             return Err("audio-extract:failed".to_string());
         }
     };
-    if let Some(id) = child.id() {
-        CURRENT_CHILD_ID.store(id, Ordering::SeqCst);
-    }
+    let process = track_conversion_child(child.id());
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
             log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-003 stage=audio-extract-stdout reason=pipe-unavailable");
             let _ = child.kill().await;
-            CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
             let _ = std::fs::remove_file(&temporary_path);
             emit_audio_extract_progress(&app_handle, "failed", 1.0);
             return Err("audio-extract:failed".to_string());
@@ -120,7 +120,6 @@ pub(crate) async fn extract_audio_inner(
         None => {
             log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-003 stage=audio-extract-stderr reason=pipe-unavailable");
             let _ = child.kill().await;
-            CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
             let _ = std::fs::remove_file(&temporary_path);
             emit_audio_extract_progress(&app_handle, "failed", 1.0);
             return Err("audio-extract:failed".to_string());
@@ -161,7 +160,6 @@ pub(crate) async fn extract_audio_inner(
         Ok(status) => status,
         Err(error) => {
             log::warn!(target: "toolknit::media", "error_id=TK-MEDIA-003 stage=audio-extract-wait reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
-            CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
             let _ = progress_task.await;
             let _ = stderr_task.await;
             let _ = std::fs::remove_file(&temporary_path);
@@ -169,7 +167,7 @@ pub(crate) async fn extract_audio_inner(
             return Err("audio-extract:failed".to_string());
         }
     };
-    CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
+    drop(process);
     let _ = progress_task.await;
     let stderr = stderr_task.await.unwrap_or_default();
 
@@ -276,6 +274,7 @@ mod audio_extract_backend_tests {
             "MP3".to_string(),
             Some(0),
             None,
+            None,
         )
         .await
         .expect("first extraction must succeed");
@@ -293,6 +292,7 @@ mod audio_extract_backend_tests {
             output_directory,
             "MP3".to_string(),
             Some(0),
+            None,
             None,
         )
         .await

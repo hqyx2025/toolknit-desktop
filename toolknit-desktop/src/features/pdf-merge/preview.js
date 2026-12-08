@@ -167,7 +167,7 @@ export function createPdfMergePreview({
         }
       }
     } catch (error) {
-      releaseResources();
+      if (isCurrent()) releaseResources();
       throw error;
     }
 

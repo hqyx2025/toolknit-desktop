@@ -2,7 +2,8 @@ import { readLimitedBinaryFile, binaryInputBuffer } from '../../platform/binary-
 import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { onLangChange } from '../../i18n.js';
-import { loadTauriDialog, loadTauriWebview, tauriCorePromise } from '../../platform/tauri-runtime.js';
+import { loadTauriWebview, tauriCorePromise } from '../../platform/tauri-runtime.js';
+import { createSessionFilePicker } from '../../shared/session-file-picker.js';
 import {
   AudioClipError,
   assertAudioClipBuffer,
@@ -86,6 +87,7 @@ export function createAudioClipController({
   let disposed = false;
   let loadRevision = 0;
   let exportRevision = 0;
+  let exportTaskId = null;
   let redrawFrame = 0;
   let dragScope = null;
   let viewScope = null;
@@ -109,6 +111,12 @@ export function createAudioClipController({
   };
 
   const visible = () => overlay.classList.contains('visible') && !disposed;
+  const pickAudio = createSessionFilePicker({
+    isTauri,
+    getSession: () => viewScope,
+    isCurrent: owner => owner === viewScope && visible(),
+    canPick: () => !clipState.isLoading && !clipState.isExporting
+  });
   const currentLoad = id => id === loadRevision && visible();
   const currentExport = id => id === exportRevision && visible();
   const raf = callback => (window?.requestAnimationFrame ? window.requestAnimationFrame(callback) : setTimeout(callback, 0));
@@ -214,13 +222,14 @@ export function createAudioClipController({
   }
 
   function invalidateExport() {
-    const wasExporting = clipState.isExporting;
+    const taskId = exportTaskId;
+    exportTaskId = null;
     exportRevision += 1;
     clipState.isExporting = false;
     if (audioClipExportBtn) { audioClipExportBtn.disabled = false; audioClipExportBtn.style.opacity = ''; }
     audioClipProcessMask?.classList.remove('visible');
     if (audioClipProcessBarFill) audioClipProcessBarFill.style.width = '0%';
-    if (wasExporting && isTauri) tauriCore.then(({ invoke }) => invoke('cancel_convert', { toolknitTaskTool: 'audio-clip' })).catch(() => {});
+    if (taskId) tauriCore.then(({ invoke }) => invoke('cancel_convert', { taskId })).catch(() => {});
   }
 
   function resetState() {
@@ -385,20 +394,13 @@ export function createAudioClipController({
     dragScope.event(document, 'pointercancel', end, { once: true });
   }
 
-  async function selectFile() {
-    if (clipState.isLoading || clipState.isExporting) return;
-    if (isTauri) {
-      try {
-        const { open } = await loadTauriDialog();
-        const selected = await open({ multiple: false, filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'wma'] }] });
-        if (typeof selected === 'string') await loadFile(selected);
-      } catch (error) { notify(errorMessage(error)); }
-      return;
-    }
-    const input = document.createElement('input');
-    input.type = 'file'; input.accept = 'audio/*';
-    input.addEventListener('change', () => { const file = input.files?.[0]; if (file) void loadFile(file); }, { once: true });
-    input.click();
+  function selectFile() {
+    return pickAudio({
+      nativeOptions: { multiple: false, filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'wma'] }] },
+      browserOptions: { document, accept: 'audio/*' },
+      onSelected: selected => loadFile(typeof selected === 'string' ? selected : selected[0]),
+      onError: error => notify(errorMessage(error))
+    });
   }
 
   async function loadFile(filePathOrFile) {
@@ -480,6 +482,7 @@ export function createAudioClipController({
     catch (error) { notify(errorMessage(error)); return; }
     const request = { inputPath: clipState.filePath, fileName: clipState.fileName, startTime: selection.start, endTime: selection.end, duration: selection.end - selection.start };
     const runId = ++exportRevision;
+    const taskId = crypto.randomUUID();
     clipState.isExporting = true;
     if (audioClipExportBtn) { audioClipExportBtn.disabled = true; audioClipExportBtn.style.opacity = '0.6'; }
     if (audioClipProcessBarFill) audioClipProcessBarFill.style.width = '15%';
@@ -492,7 +495,8 @@ export function createAudioClipController({
       if (!await ensureFfmpegAvailable()) throw new Error('Audio trim runtime unavailable');
       if (!currentExport(runId)) return;
       if (audioClipProcessBarFill) audioClipProcessBarFill.style.width = '70%';
-      const result = await invoke('trim_audio', { inputPath: request.inputPath, outputDir, startTime: request.startTime, endTime: request.endTime });
+      exportTaskId = taskId;
+      const result = await invoke('trim_audio', { inputPath: request.inputPath, outputDir, startTime: request.startTime, endTime: request.endTime, taskId });
       if (!currentExport(runId)) return;
       if (!result?.success || !result.output_path) throw new Error(result?.error || 'Audio trim failed');
       if (audioClipProcessBarFill) audioClipProcessBarFill.style.width = '100%';
@@ -506,6 +510,7 @@ export function createAudioClipController({
     } catch (error) {
       if (currentExport(runId)) { reportFeatureFailure('audio-clip', 'export', error); notify(errorMessage(error)); }
     } finally {
+      if (exportTaskId === taskId) exportTaskId = null;
       if (currentExport(runId)) { audioClipProcessMask?.classList.remove('visible'); if (audioClipProcessBarFill) audioClipProcessBarFill.style.width = '0%'; if (audioClipProcessText) audioClipProcessText.textContent = t('home.audioClip.loading'); clipState.isExporting = false; if (audioClipExportBtn) { audioClipExportBtn.disabled = false; audioClipExportBtn.style.opacity = ''; } }
     }
   }

@@ -51,6 +51,19 @@ export function createHelpCenterRuntime({
   let activePage = null;
   let previousZIndex = '';
   let helpRequest = 0;
+  let settingsSession = 0;
+
+  function endSettingsSession() {
+    settingsSession += 1;
+  }
+
+  function beginPageRequest(origin) {
+    const request = ++helpRequest;
+    const session = settingsSession;
+    return () => !scope.disposed && request === helpRequest
+      && (!origin || origin.classList.contains('visible'))
+      && (origin !== settingsOverlay || session === settingsSession);
+  }
 
   const runTransition = action => {
     const currentAction = () => { if (!scope.disposed) return action(); };
@@ -59,6 +72,7 @@ export function createHelpCenterRuntime({
 
   function closeSettingsForSubpage() {
     if (!settingsOverlay?.classList.contains('visible')) return;
+    endSettingsSession();
     moveFocusOutOfHiddenRegion(settingsOverlay);
     settingsOverlay.classList.remove('visible');
     setModalInteractivity(settingsOverlay, false);
@@ -152,9 +166,8 @@ export function createHelpCenterRuntime({
   }
 
   async function openHelpOverlay(sectionId = 'overview', source = null) {
-    const request = ++helpRequest;
     const origin = [source, activePage, settingsOverlay].find(page => page?.classList.contains('visible'));
-    const isCurrent = () => !scope.disposed && request === helpRequest && (!origin || origin.classList.contains('visible'));
+    const isCurrent = beginPageRequest(origin);
     try {
       const [template] = await Promise.all([helpOverlay ? null : loadHelpTemplate(), loadHelpContent(), loadHelpStyles()]);
       if (!isCurrent()) return;
@@ -241,9 +254,8 @@ export function createHelpCenterRuntime({
   }
 
   async function openLegalOverlay(sectionId = 'declaration') {
-    const request = ++helpRequest;
     const origin = activePage || (settingsOverlay?.classList.contains('visible') ? settingsOverlay : null);
-    const isCurrent = () => !scope.disposed && request === helpRequest && (!origin || origin.classList.contains('visible'));
+    const isCurrent = beginPageRequest(origin);
     try {
       const [template] = await Promise.all([legalOverlay ? null : loadLegalTemplate(), loadHelpStyles()]);
       if (!isCurrent()) return;
@@ -397,6 +409,7 @@ export function createHelpCenterRuntime({
     closeFeedbackOverlay,
     closeHelpOverlay,
     closeLegalOverlay,
+    endSettingsSession,
     dispose: () => {
       releasePage(false);
 

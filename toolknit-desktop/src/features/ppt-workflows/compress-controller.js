@@ -9,7 +9,7 @@ import {
   createPptCompressManifest,
   sanitizePptCompressBaseName
 } from '../../ppt-compress-core.js';
-import { bindPptChrome, choosePptxFile, createOperationGuard, dragHasExternalFiles, isPptxFile, readPptxFile, registerNativePptxDrop, retainBrowserObjectUrl, setInteractiveLayer, uniqueOutputDirectory, writeUniqueFile } from './shared.js';
+import { bindPptChrome, createPptxFilePicker, createOperationGuard, dragHasExternalFiles, isPptxFile, readPptxFile, registerNativePptxDrop, retainBrowserObjectUrl, setInteractiveLayer, uniqueOutputDirectory, writeUniqueFile } from './shared.js';
 
 function createElement(documentRef, tag, className, text) {
   const element = documentRef.createElement(tag);
@@ -265,7 +265,16 @@ export function createPptCompressController({
   lifecycle.event(overlay, 'dragleave', event => { if (event.target === overlay) dropZone?.classList.remove('visible'); });
   lifecycle.event(overlay, 'drop', event => { if (!dragHasExternalFiles(event)) return; event.preventDefault(); dropZone?.classList.remove('visible'); const dropped = Array.from(event.dataTransfer?.files || []).find(isPptxFile); if (dropped) void handleFile(dropped); else notify(text('unsupportedFormat')); });
   bindPptChrome(lifecycle, overlay, { onClose: close, openSettings, openSupport, openExternalUrl, handleWindowAction });
-  lifecycle.event(cta, 'click', () => { if (!busy) void choosePptxFile({ isTauri, input, onSelected: handleFile, onError: error => notify(String(error?.message || error)) }); });
+  const selectFile = createPptxFilePicker({
+    isTauri,
+    input,
+    getSession: () => session,
+    isCurrent: isOpen,
+    canPick: () => !busy,
+    onSelected: handleFile,
+    onError: error => notify(String(error?.message || error))
+  });
+  lifecycle.event(cta, 'click', selectFile);
   lifecycle.event(input, 'change', event => { const selected = event.target.files?.[0]; if (selected) void handleFile(selected); });
   lifecycle.event(level, 'change', () => { if (!inputBytes || busy) return; const owner = session; const operation = guard.begin(); if (!operation) return; operation.scope = createLifecycleScope(); operation.signal = operation.scope.abortController().signal; busy = true; updateControls(); setProgress(16, usesImageCompression() ? text('compressingImages') : text('analyzing')); void analyze(operation).finally(() => { if (!guard.isCurrent(operation)) return; busy = false; guard.finish(operation); updateControls(); hideProgressSoon(owner); }); });
   lifecycle.event(documentRef, 'keydown', event => {

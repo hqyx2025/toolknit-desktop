@@ -1,7 +1,8 @@
 import { writeUniqueBinaryFile } from '../../platform/binary-output.js';
 import { readLimitedBinaryFile } from '../../platform/binary-input.js';
-import { loadTauriDialog, loadTauriWebview, tauriCorePromise } from '../../platform/tauri-runtime.js';
+import { loadTauriWebview, tauriCorePromise } from '../../platform/tauri-runtime.js';
 import { setModalInteractivity } from '../../app/modal-runtime.js';
+import { createSessionFilePicker } from '../../shared/session-file-picker.js';
 
 export const PPTX_ACCEPT = '.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
@@ -121,23 +122,22 @@ export function createOperationGuard(getSession) {
   return { assertCurrent, attachScope, begin, cancel, finish, isCurrent, get active() { return active; } };
 }
 
-export async function choosePptxFile({ isTauri, input, onSelected, onError }) {
-  if (!isTauri) {
-    input?.click();
-    return;
-  }
-  try {
-    const { open } = await loadTauriDialog();
-    const selected = await open({
+export function createPptxFilePicker({ isTauri, input, getSession, isCurrent, canPick, onSelected, onError }) {
+  const pick = createSessionFilePicker({ isTauri, getSession, isCurrent, canPick });
+  return () => pick({
+    nativeOptions: {
       multiple: false,
       filters: [{ name: 'PowerPoint', extensions: ['pptx'] }]
-    });
-    if (typeof selected === 'string') {
-      await onSelected({ name: fileNameFromPath(selected), path: selected, size: 0 });
-    }
-  } catch (error) {
-    onError(error);
-  }
+    },
+    browserOptions: input && { document: input.ownerDocument, accept: input.accept },
+    onSelected: selected => {
+      const file = typeof selected === 'string'
+        ? { name: fileNameFromPath(selected), path: selected, size: 0 }
+        : selected[0];
+      if (file) return onSelected(file);
+    },
+    onError
+  });
 }
 
 export async function readPptxFile(file, { isTauri, maxBytes, errorPrefix }) {

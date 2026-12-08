@@ -649,7 +649,7 @@ pub(super) async fn download_transcription_model(
             return Err("dependency-download:cancelled".to_string());
         }
         // A failed stream may have extended the partial file. Read its size
-        // again for each source attempt so the Range header stays correct.
+        // again for every mirror attempt so the Range header stays correct.
         let mut resume_from = std::fs::metadata(&partial)
             .map(|metadata| metadata.len())
             .unwrap_or(0);
@@ -1058,14 +1058,15 @@ pub(super) async fn run_transcription_command(
         process.creation_flags(0x08000000);
     }
     let child = process
+        .kill_on_drop(true)
         .spawn()
         .map_err(|error| {
             log::warn!(target: "toolknit::transcription", "error_id=TK-TRANS-001 stage=cli-spawn reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
             "transcription:engine-failed".to_string()
         })?;
-    CURRENT_CHILD_ID.store(child.id().unwrap_or(0), Ordering::SeqCst);
+    let process = track_conversion_child(child.id());
     let output = child.wait_with_output().await;
-    CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
+    drop(process);
     let output = output.map_err(|error| {
         log::warn!(target: "toolknit::transcription", "error_id=TK-TRANS-002 stage=cli-wait reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
         "transcription:engine-failed".to_string()

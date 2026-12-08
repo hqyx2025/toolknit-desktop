@@ -28,6 +28,48 @@ const settle = () => page.waitForFunction(() => {
   const veil = document.querySelector('[data-tk-page-transition-veil]');
   return !veil || getComputedStyle(veil).visibility === 'hidden';
 });
+
+async function checkDelayedSettingsNavigation({ link, back, overlay, asset }) {
+  const testPage = await browser.newPage({ viewport: { width: 720, height: 480 }, reducedMotion: 'reduce' });
+  const requested = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  const errors = [];
+  testPage.on('pageerror', error => errors.push(error.message));
+  await testPage.route('https://**/*', route => route.fulfill({ json: [] }));
+  await testPage.route(asset, async route => {
+    requested.resolve();
+    await released.promise;
+    await route.continue();
+  });
+  const openSettings = async () => {
+    await testPage.locator('#homeV2Settings').click();
+    await testPage.locator('#settingsOverlay.visible').waitFor();
+  };
+  try {
+    await testPage.goto(server.resolvedUrls.local[0]);
+    await openSettings();
+    const loading = testPage.waitForResponse(asset);
+    const trigger = testPage.locator(link);
+    await trigger.click();
+    await Promise.race([requested.promise, loading]);
+    await testPage.locator('#settingsBack').click();
+    await testPage.locator('#settingsOverlay.visible').waitFor({ state: 'hidden' });
+    await openSettings();
+    released.resolve();
+    await loading;
+    await testPage.waitForLoadState('networkidle');
+    assert.ok(await testPage.locator('#settingsOverlay.visible').isVisible(), `${overlay} from an earlier Settings session`);
+    assert.equal(await testPage.locator(`${overlay}.visible`).count(), 0);
+    await trigger.click();
+    await testPage.locator(`${overlay}.visible`).waitFor();
+    await testPage.locator(back).click();
+    await testPage.locator('#settingsOverlay.visible').waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    released.resolve();
+    await testPage.close();
+  }
+}
 const newTools = ['batch-rename','clipboard-history','content-search','disk-space','document-compare','duplicate-file-cleanup','file-search','folder-automation','image-to-pdf','meeting-notes','ocr-editor','pdf-object-remove','pdf-redact','pdf-to-ppt','pdf-to-scan','pdf-to-word','quick-launcher','quick-screenshot','screen-recording','subtitle-workbench','table-scan','task-center','tool-workflows','word-to-pdf','xml-tools'];
 const releaseGroups = ['3.5', '3.4', '3.3', '3.2'];
 const releaseHeadings = releaseGroups.map(version => `V${version}`);
@@ -169,6 +211,12 @@ const checkSupport = async (background, trigger, exit = 'escape') => {
   assert.equal(await page.locator('#donationOverlay').evaluate(n => n.inert && n.style.zIndex === ''), true, 'support session is released');
 };
 try {
+  await checkDelayedSettingsNavigation({
+    link: '#helpLink', back: '#helpBackBtn', overlay: '#helpOverlay', asset: /\/assets\/help-(?!data-)[^/]+\.js$/
+  });
+  await checkDelayedSettingsNavigation({
+    link: '#declarationLink', back: '#legalBackBtn', overlay: '#legalOverlay', asset: /\/assets\/legal-page-template-[^/]+\.js$/
+  });
   await page.addInitScript(() => {
     localStorage.setItem('toolknit_favorites', JSON.stringify([{tool:'quick-screenshot',name:'Quick Screenshot',category:'ai',ts:1}]));
     window.__copied = [];

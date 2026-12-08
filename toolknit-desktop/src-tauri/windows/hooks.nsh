@@ -2,14 +2,6 @@
 
 !macro NSIS_HOOK_POSTINSTALL
   Call RefreshUpgradeAutostart
-  ; In-app updates preserve the installed language. A new install records the
-  ; installer language so the app can use it on its first start.
-  ${If} $UpdateMode != 1
-  ${OrIfNot} ${FileExists} "$INSTDIR\install_lang.txt"
-    FileOpen $0 "$INSTDIR\install_lang.txt" w
-    FileWrite $0 "$LANGUAGE"
-    FileClose $0
-  ${EndIf}
 !macroend
 
 !macro TOOLKNIT_SEARCH_PREUNINSTALL

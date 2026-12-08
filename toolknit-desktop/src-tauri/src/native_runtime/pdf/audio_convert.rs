@@ -309,6 +309,7 @@ pub(crate) async fn convert_audio_file(
     }
 
     let mut child = command
+        .kill_on_drop(true)
         .spawn()
         .map_err(|error| {
             log::warn!(target: "toolknit::media",
@@ -326,10 +327,7 @@ pub(crate) async fn convert_audio_file(
             return Err(MediaConvertError::new(MEDIA_START, "audio-convert:failed"));
         }
     };
-    CURRENT_CHILD_ID.store(child_id, Ordering::SeqCst);
-    if CANCEL_FLAG.load(Ordering::SeqCst) {
-        terminate_conversion_process(child_id);
-    }
+    let process = track_conversion_child(Some(child_id));
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
@@ -337,7 +335,6 @@ pub(crate) async fn convert_audio_file(
                 "error_id={MEDIA_PROCESS} stage=audio-convert-stdout reason=pipe-unavailable");
             terminate_conversion_process(child_id);
             let _ = child.wait().await;
-            CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
             let _ = std::fs::remove_file(&temporary_path);
             return Err(MediaConvertError::new(MEDIA_PROCESS, "audio-convert:failed"));
         }
@@ -349,7 +346,6 @@ pub(crate) async fn convert_audio_file(
                 "error_id={MEDIA_PROCESS} stage=audio-convert-stderr reason=pipe-unavailable");
             terminate_conversion_process(child_id);
             let _ = child.wait().await;
-            CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
             let _ = std::fs::remove_file(&temporary_path);
             return Err(MediaConvertError::new(MEDIA_PROCESS, "audio-convert:failed"));
         }
@@ -385,7 +381,7 @@ pub(crate) async fn convert_audio_file(
         String::from_utf8_lossy(&bytes).into_owned()
     });
     let status = child.wait().await;
-    CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
+    drop(process);
     let _ = progress_task.await;
     let stderr = stderr_task.await.unwrap_or_default();
 
@@ -444,7 +440,7 @@ pub(crate) async fn convert_audio_batch(
     task_id: Option<String>,
 ) -> Result<AudioBatchConvertResult, MediaConvertError> {
 
-    let _conversion_guard = begin_conversion().map_err(|error| MediaConvertError::new(MEDIA_SETTINGS, error))?;
+    let _conversion_guard = begin_task_conversion(task_id.as_deref()).map_err(|error| MediaConvertError::new(MEDIA_SETTINGS, error))?;
     let input_paths = validate_audio_convert_inputs(&input_paths)
         .map_err(|error| MediaConvertError::new(MEDIA_INPUT, error))?;
     let output_dir = validate_audio_convert_output_dir(&output_dir)

@@ -551,6 +551,37 @@ for (const url of ['https://github.com/ZihangDong', 'https://github.com/hqyx2025
 await legalRuntime.closeLegalOverlay();
 legalRuntime.dispose();
 
+for (const [pageId, openPage, closePage, loadOption] of [
+  ['helpOverlay', 'openHelpOverlay', 'closeHelpOverlay', 'loadHelpContent'],
+  ['legalOverlay', 'openLegalOverlay', 'closeLegalOverlay', 'loadHelpStyles']
+]) {
+  const root = makeByIdRoot(['settingsOverlay', pageId]);
+  const settings = root.getElementById('settingsOverlay');
+  const overlay = root.getElementById(pageId);
+  settings.classList.add('visible');
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const runtime = createHelpCenterRuntime({
+    root,
+    settingsOverlay: settings,
+    [loadOption]: () => pending,
+    onShowSettings: () => settings.classList.add('visible')
+  });
+  const oldPage = runtime[openPage]();
+  runtime.endSettingsSession();
+  settings.classList.remove('visible');
+  settings.classList.add('visible');
+  release();
+  await oldPage;
+  assert.equal(overlay.classList.contains('visible'), false, `${pageId} belongs to the retired Settings session`);
+  assert.equal(settings.classList.contains('visible'), true);
+  await runtime[openPage]();
+  assert.equal(overlay.classList.contains('visible'), true, 'a new request still opens the page');
+  await runtime[closePage]();
+  assert.equal(settings.classList.contains('visible'), true);
+  runtime.dispose();
+}
+
 // A homepage has no .visible class; modal close must restore its prior input state.
 {
 const modalDocument = new FakeRoot();
@@ -648,6 +679,72 @@ await transitionOpening;
 assert.equal(settingsClosed, 1);
 assert.equal(transitionRoot.getElementById('apiKeyOverlay').classList.contains('visible'), true);
 transitionAi.dispose();
+
+for (const { action, outcome, destination } of [
+  { action: 'clear', outcome: 'success', destination: 'reopened' },
+  { action: 'clear', outcome: 'success', destination: 'edited' },
+  { action: 'clear', outcome: 'success', destination: 'same' },
+  { action: 'clear', outcome: 'error', destination: 'reopened' },
+  { action: 'save', outcome: 'error', destination: 'reopened' },
+  { action: 'save', outcome: 'error', destination: 'same' }
+]) {
+  const root = makeByIdRoot(['apiKeyOverlay', 'apiKeyInput', 'apiKeyCustomUrl', 'apiKeyPrivateHttpSwitch',
+    'apiKeyCustomModel', 'apiKeyClear', 'apiKeySave', 'apiKeyStatus']);
+  const metadata = new Map([
+    ['ai_platform', 'custom'], ['ai_custom_url', 'https://example.invalid/v1/chat/completions'],
+    ['ai_custom_model', 'fixture-model'], ['ai_custom_allow_private_http', 'true']
+  ]);
+  let key = 'stored-fixture';
+  let finish;
+  let fail;
+  const pending = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+  const reports = [];
+  let changes = 0;
+  root.addEventListener('toolknit:ai-key-change', () => { changes++; });
+  const runtime = createAiSettingsRuntime({
+    root,
+    storage: {
+      getItem: name => metadata.get(name),
+      setItem: (name, value) => metadata.set(name, value),
+      removeItem: name => metadata.delete(name)
+    },
+    aiKeyStore: {
+      get: async () => key,
+      set: async value => { await pending; key = value; },
+      remove: async () => { await pending; key = ''; }
+    },
+    onError: error => reports.push(error)
+  });
+  await runtime.openApiKeySettings();
+  const button = root.getElementById(action === 'save' ? 'apiKeySave' : 'apiKeyClear');
+  const input = root.getElementById('apiKeyInput');
+  const status = root.getElementById('apiKeyStatus');
+  const privateHttp = root.getElementById('apiKeyPrivateHttpSwitch');
+  button.dispatchEvent(new Event('click'));
+  assert.equal(button.disabled, true);
+  if (destination === 'reopened') {
+    runtime.closeApiKeySettings();
+    await runtime.openApiKeySettings();
+  }
+  if (destination !== 'same') {
+    input.value = 'unsaved-fixture';
+    input.dispatchEvent(new Event('input'));
+  }
+  if (outcome === 'success') finish();
+  else fail(new Error('Fixture storage error'));
+  await new Promise(resolve => setImmediate(resolve));
+  const label = `${action} ${outcome} in a ${destination} form`;
+  const updatesForm = destination === 'same';
+  const cleared = action === 'clear' && outcome === 'success';
+  assert.equal(button.disabled, false, label);
+  assert.equal(changes, Number(cleared), label);
+  assert.equal(reports.length, Number(outcome === 'error'), label);
+  assert.equal(input.value, updatesForm ? (cleared ? '' : 'stored-fixture') : 'unsaved-fixture', label);
+  assert.equal(privateHttp.getAttribute('aria-checked'), cleared && updatesForm ? 'false' : 'true', label);
+  assert.equal(status.textContent, updatesForm ? (cleared ? 'apiKey.cleared' : 'apiKey.errStorage') : '', label);
+  assert.equal(metadata.has('ai_platform'), !cleared, label);
+  runtime.dispose();
+}
 
 // Startup state is native-owned: duplicate clicks, tray changes, errors and late teardown.
 const startupRoot = makeByIdRoot(['autostartToggle', 'autostartStatus']);

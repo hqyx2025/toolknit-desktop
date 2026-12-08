@@ -181,7 +181,10 @@ function Case([string]$name, [string]$extra = '') {
   $installedExe = Join-Path $installRoot $appFileName
   $guide = Join-Path $installRoot 'WebView2-Setup-Guide.txt'
   $results.Add([pscustomobject]@{ case = $name; exitCode = $code; appPresent = (Test-Path -LiteralPath $installedExe); guidePresent = (Test-Path -LiteralPath $guide) })
-  Assert ($code -eq 0) "$name exit code $code, expected 0"
+  $diagnostic = if ($code -ne 0) {
+    Get-Content -LiteralPath (Join-Path $taskRoot 'install-write-failure') -ErrorAction SilentlyContinue | Select-Object -Last 1
+  }
+  Assert ($code -eq 0) "$name exit code $code, expected 0. $diagnostic"
   Assert (-not (Test-Path -LiteralPath (Join-Path $taskRoot 'app-launch-attempted'))) "$name unexpectedly launched the app"
   $registered = (Get-ItemProperty -LiteralPath $uninstallKey).InstallLocation.Trim('"')
   Assert ($registered -eq $installRoot) "Explicit /D directory was ignored: $registered"
@@ -251,6 +254,35 @@ Section EarlyChecks
   ${EndIf}
 '@
 $source = $source.Replace('Section EarlyChecks', $upgradeProbe)
+$writeFailureProbe = @'
+Function RetryInstallWrite
+  FileOpen $0 "__QA_ROOT__\install-write-failure" a
+  FileWrite $0 "$ToolKnitFileToCheck (Windows code $ToolKnitFileError)$\r$\n"
+  FileClose $0
+'@
+$source = $source.Replace('Function RetryInstallWrite', $writeFailureProbe.Replace('__QA_ROOT__', $taskRoot))
+# Pause after the file checks so the harness can simulate a late lock.
+$lateLockProbe = @'
+  ReadEnvStr $0 "TOOLKNIT_INSTALLER_QA_LATE_LOCK"
+  ${If} $0 == "1"
+    FileOpen $0 "__QA_ROOT__\preflight-complete" w
+    FileClose $0
+    StrCpy $1 200
+    qa_wait_for_lock:
+      IfFileExists "__QA_ROOT__\continue-install" qa_lock_ready
+      IntOp $1 $1 - 1
+      ${If} $1 = 0
+        SetErrorLevel 70
+        Abort
+      ${EndIf}
+      Sleep 100
+      Goto qa_wait_for_lock
+    qa_lock_ready:
+  ${EndIf}
+'@
+$firstExtraction = '  !insertmacro ExtractInstallFile "${TOOLKNIT_WINDOWS_DIR}\WebView2-Setup-Guide.txt"'
+Assert ($source.Contains($firstExtraction)) 'Cannot instrument the installer after its file checks'
+$source = $source.Replace($firstExtraction, $lateLockProbe.Replace('__QA_ROOT__', $taskRoot) + [Environment]::NewLine + $firstExtraction)
 function Installer([string]$name) {
   $text = Set-Define $source 'OUTFILE' (Join-Path $taskRoot "$name.exe")
   $script = Join-Path $taskRoot "$name.nsi"
@@ -261,8 +293,92 @@ function Installer([string]$name) {
 $priorUpgrade = $env:TOOLKNIT_INSTALLER_QA_UPGRADE
 try {
   $installer = Installer 'offline-install'
+  $blockedInstallRoot = Join-Path $taskRoot 'blocked app'
+  $blockedResources = Join-Path $blockedInstallRoot 'resources'
+  New-Item -ItemType Directory -Path $blockedResources | Out-Null
+  $conflictingFile = Join-Path $blockedResources 'qpdf'
+  [IO.File]::WriteAllText($conflictingFile, 'file at the expected qpdf directory')
+  $code = Run $installer "/S /CurrentUser /NS /R /D=$blockedInstallRoot"
+  Assert ($code -eq 1603) "Conflicting installation path returned $code, expected 1603"
+  Assert (-not (Test-Path -LiteralPath (Join-Path $blockedInstallRoot $appFileName))) 'Directory failure installed the app'
+  Assert (-not (Test-Path -LiteralPath $uninstallKey)) 'Directory failure registered an incomplete installation'
+  Assert (-not (Test-Path -LiteralPath (Join-Path $taskRoot 'app-launch-attempted'))) 'Directory failure triggered app launch'
+  Assert ([IO.File]::ReadAllText($conflictingFile) -eq 'file at the expected qpdf directory') 'Directory failure altered the conflicting file'
+  $results.Add([pscustomobject]@{case='conflicting-resource-path-blocks-install';exitCode=$code})
+  Write-Output 'PASS conflicting-resource-path-blocks-install'
+
   Case 'plain-install-with-guide'
   $installedApp = Join-Path $installRoot $appFileName
+  $qpdfDll = Join-Path $installRoot 'resources\qpdf\msvcp140_codecvt_ids.dll'
+  $qpdfDllHash = FileHash $qpdfDll
+  # Give the installed EXE and DLL distinct contents so a partial update is observable.
+  [IO.File]::AppendAllText($installedApp, 'old executable')
+  [IO.File]::AppendAllText($qpdfDll, 'old DLL')
+  $oldAppHash = FileHash $installedApp
+  $oldDllHash = FileHash $qpdfDll
+  $lockedDll = [IO.File]::Open($qpdfDll, 'Open', 'Read', 'Read')
+  try {
+    $code = Run $installer "/S /CurrentUser /NS /UPDATE /D=$installRoot"
+    Assert ($code -eq 1603) "Locked DLL update returned $code, expected 1603"
+    Assert ((FileHash $installedApp) -eq $oldAppHash) 'Update replaced the app before checking the locked DLL'
+    Assert ((FileHash $qpdfDll) -eq $oldDllHash) 'Update changed the locked DLL'
+    Assert (Test-Path -LiteralPath $uninstallKey) 'Blocked update removed uninstall registration'
+    $results.Add([pscustomobject]@{case='locked-dll-blocks-update-before-overwrite';exitCode=$code})
+    Write-Output 'PASS locked-dll-blocks-update-before-overwrite'
+  } finally { $lockedDll.Dispose() }
+  Case 'update-after-dll-release' '/UPDATE'
+  Assert ((FileHash $qpdfDll) -eq $qpdfDllHash) 'Update after release did not restore the packaged DLL'
+
+  [IO.File]::AppendAllText($installedApp, 'old executable')
+  [IO.File]::AppendAllText($qpdfDll, 'old DLL')
+  $oldAppHash = FileHash $installedApp
+  $oldDllHash = FileHash $qpdfDll
+  $dllItem = Get-Item -LiteralPath $qpdfDll
+  $updateArguments = "/S /CurrentUser /NS /UPDATE /D=$installRoot"
+  try {
+    $dllItem.IsReadOnly = $true
+    $code = Run $installer $updateArguments
+    Assert ($code -eq 1603) "Read-only DLL update returned $code, expected 1603"
+    Assert ((FileHash $installedApp) -eq $oldAppHash) 'Update changed the app before detecting a read-only DLL'
+    Assert ((FileHash $qpdfDll) -eq $oldDllHash) 'Update changed the read-only DLL'
+    $results.Add([pscustomobject]@{case='read-only-dll-blocks-update-before-overwrite';exitCode=$code})
+    Write-Output 'PASS read-only-dll-blocks-update-before-overwrite'
+  } finally { $dllItem.IsReadOnly = $false }
+
+  $priorLateLock = $env:TOOLKNIT_INSTALLER_QA_LATE_LOCK
+  $env:TOOLKNIT_INSTALLER_QA_LATE_LOCK = '1'
+  try { $updating = Start-Process -FilePath $installer -ArgumentList $updateArguments -WindowStyle Hidden -PassThru }
+  finally { $env:TOOLKNIT_INSTALLER_QA_LATE_LOCK = $priorLateLock }
+  try {
+    $readyTimer = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (Test-Path -LiteralPath (Join-Path $taskRoot 'preflight-complete'))) {
+      Assert (-not $updating.HasExited) 'Update exited before late-lock test could proceed'
+      Assert ($readyTimer.ElapsedMilliseconds -lt 10000) 'Update never reached the write phase'
+      Start-Sleep -Milliseconds 50
+    }
+    $concurrentExit = Run $installer $updateArguments
+    Assert ($concurrentExit -eq 1618) "Concurrent update returned $concurrentExit, expected 1618"
+    $results.Add([pscustomobject]@{case='concurrent-update-is-rejected';exitCode=$concurrentExit})
+    Write-Output 'PASS concurrent-update-is-rejected'
+
+    $lockedDll = [IO.File]::Open($qpdfDll, 'Open', 'Read', 'Read')
+    try {
+      New-Item -ItemType File -Path (Join-Path $taskRoot 'continue-install') | Out-Null
+      Assert ($updating.WaitForExit(30000)) 'Update timed out after the late lock'
+      Assert ($updating.ExitCode -eq 1603) "Late DLL lock returned $($updating.ExitCode), expected 1603"
+      Assert ((FileHash $installedApp) -eq $oldAppHash) 'Update replaced the app despite a late DLL failure'
+      Assert ((FileHash $qpdfDll) -eq $oldDllHash) 'Update changed the late-locked DLL'
+      Assert (Test-Path -LiteralPath $uninstallKey) 'Failed update removed its uninstall registration'
+      $results.Add([pscustomobject]@{case='late-dll-lock-keeps-old-executable';exitCode=$updating.ExitCode})
+      Write-Output 'PASS late-dll-lock-keeps-old-executable'
+    } finally { $lockedDll.Dispose() }
+  } finally {
+    if (-not $updating.HasExited) { $updating.Kill(); $updating.WaitForExit(5000) | Out-Null }
+    $updating.Dispose()
+  }
+  Case 'update-after-late-dll-release' '/UPDATE'
+  Assert ((FileHash $qpdfDll) -eq $qpdfDllHash) 'Retry after the late lock did not restore the packaged DLL'
+
   Copy-Item -LiteralPath (Join-Path $taskRoot 'background-process.exe') -Destination $installedApp -Force
   $backgroundProcess = Start-Process -FilePath $installedApp -WindowStyle Hidden -PassThru
   try {

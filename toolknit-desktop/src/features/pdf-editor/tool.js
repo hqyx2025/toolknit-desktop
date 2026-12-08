@@ -1,6 +1,5 @@
 import { createIcons, icons } from '../../shared/icons.js';
 import { initPdfEditorTool as createPdfEditorTool } from './controller.js';
-import '../../styles/pages/pdf-editor-legacy.css';
 
 // The editor markup is mounted lazily, after the application's initial Lucide
 // scan. Refresh the mounted subtree immediately so its static chrome is never

@@ -12,9 +12,6 @@ export function createPdfEditorEvents({
   isTauri = false,
   overlay,
   dropZone,
-  fileInput,
-  appendInput,
-  imageInput,
   back,
   cta,
   appendBtn,
@@ -105,9 +102,6 @@ export function createPdfEditorEvents({
   closeOverlay = () => {},
   closeSuccess = () => {},
   loadMainFile = async () => {},
-  appendFile = async () => {},
-  prepareInsertImage = async () => {},
-  cancelInsertMode = () => {},
   showDropZone = () => {},
   hideDropZone = () => {},
   openOverlay = () => {},
@@ -196,30 +190,6 @@ export function createPdfEditorEvents({
   add(canvasScroll, 'scroll', () => {
     if (getSelectedComponent()) requestAnimationFrame(positionComponentMenu);
   });
-
-  add(fileInput, 'change', () => {
-    const files = Array.from(fileInput.files || []);
-    if (files.length > 1) {
-      showToast(t('home.pdfEditor.singlePdfOnly'));
-      return;
-    }
-    void loadMainFile(files[0]);
-  });
-  add(appendInput, 'change', () => {
-    const files = Array.from(appendInput.files || []);
-    if (files.length > 1) {
-      showToast(t('home.pdfEditor.singlePdfOnly'));
-      return;
-    }
-    const file = files[0];
-    if (!file) return;
-    void appendFile(file);
-  });
-  add(imageInput, 'change', () => {
-    const file = Array.from(imageInput.files || [])[0];
-    void prepareInsertImage(file);
-  });
-  add(imageInput, 'cancel', cancelInsertMode);
 
   add(overlay, 'dragover', event => {
     if (!overlay.classList.contains('visible') || isTauri) return;

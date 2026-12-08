@@ -60,6 +60,7 @@ const batchStorage=new Map(),batchStore={getItem:key=>batchStorage.get(key),setI
 const batchCenter=createTaskCenter({storage:batchStore});
 const invoke=async(command,value)=>{
   if(command==='inspect_conversion_sources')return value.inputPaths.map(inputPath=>({inputPath,stamp:changed?'99:34:56':'12:34:56'}));
+  if(command==='prepare_conversion'||command==='release_conversion')return true;
   conversions++;
   assert(!('toolknitRecovery' in value),'internal history is never passed to native commands');
   listener({payload:{task_id:'another-task',current:2,total:3,file_name:'b.png',status:'done',progress:1}});

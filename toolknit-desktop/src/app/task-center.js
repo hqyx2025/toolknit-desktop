@@ -66,8 +66,8 @@ export function createTaskCenter({ storage, limit = 100, now = () => new Date().
     if (!row) return;
     Object.assign(row, patch); publish();
   }
-  function begin({ label, tool = '', cancel, retry, recovery } = {}) {
-    const id = globalThis.crypto?.randomUUID?.() || `task-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  function begin({ id = globalThis.crypto?.randomUUID?.() || `task-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    label, tool = '', cancel, retry, recovery } = {}) {
     const recipe = cleanRecovery(tool,recovery);
     tasks.unshift({ id, label: String(label || tool), tool, state: 'running', progress: null, message: '', createdAt: now(), outputs: [], ...(recipe ? { recovery: recipe } : {}) });
     actions.set(id, { cancel, retry }); publish();

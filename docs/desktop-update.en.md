@@ -1,6 +1,6 @@
 # ToolKnit Desktop 3.5.0
 
-3.5.0 is a Windows x64 release candidate. [Version 3.4.0](#toolknit-desktop-340) remains the current stable download.
+3.5.0 is a Windows x64 release candidate. [Version 3.4.0](#toolknit-desktop-340) remains the current stable download. The candidate adds screen recording, file workflows, keyboard shortcuts, diagnostics, and offline setup.
 
 ## What's in 3.5
 
@@ -33,7 +33,7 @@
 
 ## ToolKnit Desktop 3.4.0
 
-Released November 30, 2026. The lightweight installer was updated December 1, 2026. The Windows x64 stable release added PDF to PPT, meeting recording and notes, a document workspace, and Windows settings. It also improved AI PPT drafts, Word to PDF, and OCR text editing. [3.4 release notes and download](desktop-update.md#toolknit-desktop-340)
+Released November 30, 2026. The Windows x64 stable release added PDF to PPT, meeting recording and notes, a document workspace, and Windows settings. It also improved AI PPT drafts, Word to PDF, and OCR text editing. [3.4 release notes and download](desktop-update.md#toolknit-desktop-340)
 
 ---
 

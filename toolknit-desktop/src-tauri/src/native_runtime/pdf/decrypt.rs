@@ -97,13 +97,11 @@ pub(crate) async fn run_qpdf_with_stdin(
     )
     .await
     .map_err(|_| {
-        if !CANCEL_FLAG.load(Ordering::SeqCst) {
-            log_qpdf_timeout("qpdf-wait", QPDF_PROCESS_TIMEOUT_SECS * 1000);
-        }
+        log_qpdf_timeout("qpdf-wait", QPDF_PROCESS_TIMEOUT_SECS * 1000);
         process_failure()
     })?
     .map_err(|error| { log_pdf_io("TK-PDF-001", "qpdf-wait", &error); process_failure() })?;
-    if !output.status.success() && output.status.code() != Some(3) && !CANCEL_FLAG.load(Ordering::SeqCst) {
+    if !output.status.success() && output.status.code() != Some(3) {
         log_qpdf_exit(&output, "qpdf-exit");
     }
     Ok(output)

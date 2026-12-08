@@ -230,24 +230,26 @@ async function run() {
     await createTextPdf(cancelInput, 180, 4000);
     const cancelOutput = path.join(root, 'cancel-output');
     await mkdir(cancelOutput, { recursive: true });
+    const taskId = crypto.randomUUID();
+    assert.equal(await client.invoke('prepare_conversion', { taskId }), true);
     const cancelPromise = client.evaluate(`(async () => {
       try {
         return { ok: true, value: await window.__TAURI_INTERNALS__.invoke('compress_pdf', ${JSON.stringify({
-          inputPath: cancelInput, level: 'high', targetSizeMb: 5, outputDir: cancelOutput
+          inputPath: cancelInput, level: 'high', targetSizeMb: 5, outputDir: cancelOutput, taskId
         })}) };
       } catch (error) {
         return { ok: false, error: String(error) };
       }
     })()`);
-    let cancelTimer;
-    let settled = false;
-    cancelTimer = setInterval(() => {
-      if (!settled) void client.invoke('cancel_convert').catch(() => {});
-    }, 25);
-    const cancelResult = await cancelPromise.finally(() => {
-      settled = true;
-      clearInterval(cancelTimer);
-    });
+    let cancelResult;
+    try {
+      const accepted = await client.invoke('cancel_convert', { taskId });
+      cancelResult = await cancelPromise;
+      assert.equal(accepted, true, 'native compression accepts cancellation for its registered task');
+    } finally {
+      await Promise.allSettled([cancelPromise]);
+      await client.invoke('release_conversion', { taskId });
+    }
     assert.equal(cancelResult?.ok, false, 'native compression cancellation must reject the active operation');
     assert.match(cancelResult?.error || '', /cancelled/i);
     assert.deepEqual(await directoryEntries(cancelOutput), [], 'cancelled compression must publish no output or temp file');

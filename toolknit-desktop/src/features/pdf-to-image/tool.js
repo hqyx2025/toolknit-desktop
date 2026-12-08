@@ -1,3 +1,4 @@
+import { createPdfFilePicker } from '../../shared/pdf-file-picker.js';
 import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import {
   PDF_TO_IMAGE_LIMITS,
@@ -387,7 +388,7 @@ export function initPdfToImageTool({
     setLongExportAllowed(true);
     dropZone?.classList.remove('visible');
     plasmaInstance = disposeStandardToolPlasma(plasmaInstance);
-    if (fileInput) fileInput.value = '';
+    picker.reset();
     currentFile = null;
     await releasePreviewResources();
     syncInteractiveLayers();
@@ -737,44 +738,27 @@ export function initPdfToImageTool({
     }
   });
 
-  listen(cta, 'click', async () => {
+  const picker = createPdfFilePicker({
+    isTauri, input: fileInput,
+    onFiles(files) {
+      if (files.length !== 1) {
+        showToast(t('home.pdfToImageTool.singlePdfOnly'));
+        return;
+      }
+      void acceptFile(files[0]);
+    },
+    onError: error => showToast(messageForError(error, 'load'))
+  });
+  lifecycle.use(picker.dispose);
+
+  listen(cta, 'click', () => {
     if (activeOperation) {
       showToast(t('home.pdfToImageTool.busy'));
       return;
     }
+    const owner = openSession;
     setLongExportAllowed(true);
-    if (isTauri) {
-      try {
-        const { open } = await import('@tauri-apps/plugin-dialog');
-        const selected = await open({
-          multiple: false,
-          filters: [{ name: 'PDF Files', extensions: ['pdf'] }]
-        });
-        if (!disposed && typeof selected === 'string') {
-          await acceptFile({
-            name: selected.split(/[\\/]/).pop() || selected,
-            path: selected,
-            size: 0
-          });
-        }
-      } catch (error) {
-        showToast(messageForError(error, 'load'));
-      }
-      return;
-    }
-    if (fileInput) {
-      fileInput.value = '';
-      fileInput.click();
-    }
-  });
-
-  listen(fileInput, 'change', () => {
-    const files = Array.from(fileInput.files || []);
-    if (files.length > 1) {
-      showToast(t('home.pdfToImageTool.singlePdfOnly'));
-      return;
-    }
-    void acceptFile(files[0]);
+    void picker.choose(() => isOpenSession(owner));
   });
 
   listen(overlay, 'dragover', event => {
@@ -845,7 +829,7 @@ export function initPdfToImageTool({
     overlay.classList.remove('visible', 'drag-over', 'is-selection-flow');
     dropZone?.classList.remove('visible');
     setLongExportAllowed(true);
-    if (fileInput) fileInput.value = '';
+    picker.reset();
     overlayReturnFocus = null;
     plasmaInstance = disposeStandardToolPlasma(plasmaInstance);
     syncInteractiveLayers();

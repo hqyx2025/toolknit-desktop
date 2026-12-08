@@ -69,12 +69,14 @@ export function createLazyToolRegistry({
   }
 
   async function closeActive({ invalidate = true, transition = true } = {}) {
+    // Invalidate at request time. A tool launched while Back is queued may
+    // still be loading when the old page finally starts closing.
+    if (invalidate) requestRevision += 1;
     if (transition && pageTransition?.run) {
-      return pageTransition.run(() => closeActive({ invalidate, transition: false }), {
+      return pageTransition.run(() => closeActive({ invalidate: false, transition: false }), {
         animate: specs[activeToolId]?.animatePageTransition
       });
     }
-    if (invalidate) requestRevision += 1;
     const instance = activeInstance;
     const toolId = activeToolId;
     if (!instance) return;
@@ -154,18 +156,18 @@ export function createLazyToolRegistry({
     return pending;
   }
 
-  async function open(toolId) {
+  async function open(toolId, { canActivate = () => true } = {}) {
     if (disposed) return null;
     const spec = specs[toolId];
     if (!spec) return null;
     const requestId = ++requestRevision;
     try {
-      const ready = await beforeOpen(toolId, () => open(toolId));
+      const ready = await beforeOpen(toolId, () => open(toolId, { canActivate }));
       if (!ready || disposed || requestId !== requestRevision) return null;
       const instance = await loadInstance(toolId, spec);
       if (!instance || disposed || requestId !== requestRevision) return null;
       const activate = async () => {
-        if (disposed || requestId !== requestRevision) return null;
+        if (disposed || requestId !== requestRevision || !canActivate()) return null;
         if (activeInstance && activeInstance !== instance
           && await closeActive({ invalidate: false, transition: false }) === false) return null;
         if (disposed || requestId !== requestRevision) return null;
@@ -211,10 +213,11 @@ export function createLazyToolRegistry({
     bindings.event(root, 'keydown', event => {
       if (event.key !== 'Escape' || !activeInstance) return;
       const instance = activeInstance;
+      const revision = requestRevision;
       // Native event dispatch can flush microtasks between listeners. Defer
       // fallback closing to the next task so feature-owned Escape runs first.
       bindings.timeout(() => {
-        if (event.defaultPrevented || disposed || activeInstance !== instance) return;
+        if (event.defaultPrevented || disposed || activeInstance !== instance || requestRevision !== revision) return;
         void closeActive();
       }, 0);
     });

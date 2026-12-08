@@ -13,7 +13,7 @@ import {
 } from '../../ppt-image-extract-core.js';
 import {
   bindPptChrome,
-  choosePptxFile,
+  createPptxFilePicker,
   createOperationGuard,
   dragHasExternalFiles,
   isPptxFile,
@@ -634,10 +634,16 @@ export function createPptImagesController({
     if (file) void handleFile(file);
     else notify(text('unsupportedFormat'));
   });
-  lifecycle.event(cta, 'click', () => {
-    if (busy) return;
-    void choosePptxFile({ isTauri, input, onSelected: handleFile, onError: error => notify(errorMessage(error, text)) });
+  const selectFile = createPptxFilePicker({
+    isTauri,
+    input,
+    getSession: () => session,
+    isCurrent: isOpen,
+    canPick: () => !busy,
+    onSelected: handleFile,
+    onError: error => notify(errorMessage(error, text))
   });
+  lifecycle.event(cta, 'click', selectFile);
   lifecycle.event(input, 'change', event => {
     const file = event.target.files?.[0];
     if (file) void handleFile(file);

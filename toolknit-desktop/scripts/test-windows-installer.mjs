@@ -9,7 +9,7 @@ const autostart = await readFile(new URL('../src-tauri/src/native_runtime/core/a
 const guide = await readFile(new URL('../src-tauri/windows/WebView2-Setup-Guide.txt', import.meta.url), 'utf8');
 assert.equal(config.bundle.windows.webviewInstallMode.type, 'skip');
 assert.doesNotMatch(source, /WebView2(?!-Setup-Guide\.txt)|EdgeUpdate|NSISdl::|inetc::|ExecShell\s+"open"\s+"https?:/i);
-assert.match(source, /Section Install\b[\s\S]*File "\$\{TOOLKNIT_WINDOWS_DIR\}\\WebView2-Setup-Guide\.txt"/);
+assert.match(source, /Section Install\b[\s\S]*ExtractInstallFile "\$\{TOOLKNIT_WINDOWS_DIR\}\\WebView2-Setup-Guide\.txt"/);
 assert.match(source, /Section Uninstall\b[\s\S]*RemoveUninstallFile "\$INSTDIR\\WebView2-Setup-Guide\.txt"/);
 assert.match(guide, /^\uFEFF[\s\S]*独立安装程序[\s\S]*目标电脑离线[\s\S]*Evergreen Standalone Installer[\s\S]*target computer is offline/);
 assert.match(guide, /https:\/\/developer\.microsoft\.com\/microsoft-edge\/webview2\/#download-section/);

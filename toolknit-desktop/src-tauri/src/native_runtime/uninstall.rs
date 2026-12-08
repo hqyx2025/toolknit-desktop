@@ -234,12 +234,12 @@ pub(super) fn task_status(window: WebviewWindow) -> (bool, bool) {
     let _ = RESULT.compare_exchange(status, next, Ordering::AcqRel, Ordering::Acquire);
     (
         screen_recording::has_active_recording(window.app_handle()),
-        IS_CONVERTING.load(Ordering::Acquire),
+        IS_CONVERTING.load(Ordering::SeqCst),
     )
 }
 
 pub(super) fn blocks_new_work() -> bool {
-    RESULT.load(Ordering::Acquire) == EXITING
+    RESULT.load(Ordering::SeqCst) == EXITING
 }
 
 unsafe extern "system" fn receive(
@@ -374,7 +374,7 @@ pub(super) fn complete_tasks(window: WebviewWindow, outcome: String) {
     }
     match outcome.as_str() {
         "ready" => {
-            RESULT.store(EXITING, Ordering::Release);
+            RESULT.store(EXITING, Ordering::SeqCst);
             if task_status(window.clone()) != (false, false) {
                 finish(BLOCKED);
                 return;
@@ -383,7 +383,8 @@ pub(super) fn complete_tasks(window: WebviewWindow, outcome: String) {
         }
         "stop-recording" => screen_recording::request_stop(window.app_handle()),
         "stop-conversion" => {
-            let _ = super::cancel_convert();
+            super::cancel_conversion_for_uninstall();
+            super::cancel_pdf_to_image_for_uninstall();
         }
         "cancel" => finish(CANCELLED),
         _ => finish(BLOCKED),

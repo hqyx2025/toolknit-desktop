@@ -651,6 +651,38 @@ await closing;
 assert.equal(vetoCloseCount, 2, 'one return click invokes one close');
 assert.equal(vetoRegistry.activeToolId, '');
 await vetoRegistry.dispose();
+
+{
+  const backCover = deferred(), nextModule = deferred(), loadStarted = deferred();
+  const navigation = [];
+  let coverNextAction = false;
+  const movingRegistry = createLazyToolRegistry({
+    root: { getElementById: id => ({ id }) },
+    pageTransition: { run(action) {
+      if (!coverNextAction) return action();
+      coverNextAction = false;
+      return backCover.promise.then(action);
+    } },
+    specs: {
+      current: { overlayId: 'currentOverlay', init: 'initTool', async load() {
+        return { initTool: () => ({ open() { navigation.push('current:open'); }, close() { navigation.push('current:close'); } }) };
+      } },
+      next: { overlayId: 'nextOverlay', init: 'initTool', load() { loadStarted.resolve(); return nextModule.promise; } }
+    }
+  });
+  await movingRegistry.open('current');
+  coverNextAction = true;
+  const backPending = movingRegistry.closeActive();
+  const nextOpen = movingRegistry.open('next');
+  await loadStarted.promise;
+  backCover.resolve();
+  await backPending;
+  nextModule.resolve({ initTool: () => ({ open() { navigation.push('next:open'); } }) });
+  assert.ok(await nextOpen, 'Back may finish first while a newer tool is still loading');
+  assert.equal(movingRegistry.activeToolId, 'next');
+  assert.deepEqual(navigation, ['current:open', 'current:close', 'next:open']);
+  await movingRegistry.dispose();
+}
 assert.equal(errors.length, 0);
 
 const cargoConfig = await readFile(new URL('../src-tauri/Cargo.toml', import.meta.url), 'utf8');

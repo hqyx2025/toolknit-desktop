@@ -43,6 +43,7 @@ mod audio_clip_backend_tests {
             output_directory.clone(),
             1.0,
             2.25,
+            None,
         )
         .await
         .expect("first trim must succeed");
@@ -67,6 +68,7 @@ mod audio_clip_backend_tests {
             output_directory,
             1.0,
             2.25,
+            None,
         )
         .await
         .expect("second trim must succeed");
@@ -78,29 +80,16 @@ mod audio_clip_backend_tests {
 }
 
 #[tauri::command]
-pub(crate) fn cancel_convert() -> Result<(), String> {
-    CANCEL_FLAG.store(true, Ordering::SeqCst);
-    let pid = CURRENT_CHILD_ID.load(Ordering::SeqCst);
-    terminate_conversion_process(pid);
-    CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
+pub(crate) fn prepare_conversion(task_id: String) -> bool {
+    register_conversion(task_id)
+}
 
-    let video_pids: Vec<u32> = active_video_children()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .copied()
-        .collect();
-    for video_pid in video_pids {
-        terminate_conversion_process(video_pid);
-    }
-    let office_pids: Vec<u32> = active_office_children()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .copied()
-        .collect();
-    for office_pid in office_pids {
-        terminate_conversion_process(office_pid);
-    }
-    Ok(())
+#[tauri::command]
+pub(crate) async fn cancel_convert(task_id: String) -> bool {
+    cancel_owned_conversion(ConversionOwner::Task(task_id.into()))
+}
+
+#[tauri::command]
+pub(crate) fn release_conversion(task_id: String) {
+    unregister_conversion(&task_id);
 }

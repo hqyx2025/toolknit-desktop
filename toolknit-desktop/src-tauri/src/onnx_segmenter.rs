@@ -734,7 +734,7 @@ pub async fn download_matting_model(
         .trim()
         .to_ascii_lowercase();
     let candidates = match requested.as_str() {
-        "china" | "official" | "auto" | "auto-china" | "auto-official" | "7caiyun" => vec![dependency_download::MATTING_URL],
+        "china" | "official" | "auto" | "auto-china" | "auto-official" | "7caiyun" => vec![dependency_download::MATTING_URL, dependency_download::MATTING_MIRROR_URL],
         _ => return Err("matting:unknown-source".into()),
     };
     let mut last_error = String::from("matting:download-failed");
