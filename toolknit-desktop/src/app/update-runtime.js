@@ -1,5 +1,38 @@
+import { reportFeatureFailure } from '../platform/feature-diagnostics.js';
+import { activeLocalWork, activeTaskRows } from '../platform/uninstall-tasks.js';
 import { UPDATE_DOWNLOAD_PAGE } from '../update-service.js';
+import { taskCenter } from './task-center.js';
 import { createLifecycleScope } from './tool-lifecycle.js';
+
+/** Native update IPC is available only in the desktop application. */
+export function createNativeUpdateClient({ isTauri, tauriCorePromise, center = taskCenter, windowRef = globalThis.window }) {
+  if (!isTauri) return null;
+  return {
+    async check(version) {
+      const { invoke } = await tauriCorePromise;
+      const result = await invoke('app_update_check', { version });
+      return result?.available === true;
+    },
+    async download(version, onProgress) {
+      const { invoke, Channel } = await tauriCorePromise;
+      const progress = new Channel(onProgress);
+      await invoke('app_update_download', { version, progress });
+    },
+    async apply(version) {
+      const { invoke } = await tauriCorePromise;
+      const hasActiveWork = () => activeTaskRows(center).length || activeLocalWork(windowRef).length;
+      if (hasActiveWork()) throw new Error('update:active-tasks');
+      const recheckWork = ({ detail }) => { detail.blocked = Boolean(hasActiveWork()); };
+      center.flush();
+      windowRef.addEventListener('toolknit:update-quit-check', recheckWork);
+      try {
+        await invoke('app_update_apply', { version });
+      } finally {
+        windowRef.removeEventListener('toolknit:update-quit-check', recheckWork);
+      }
+    }
+  };
+}
 
 /** Update status, version lookup, and tag-check concurrency boundary. */
 export function createUpdateRuntime({
@@ -10,6 +43,7 @@ export function createUpdateRuntime({
   translate = key => key,
   statusElement = null,
   checkButton = null,
+  updateButton = null,
   releaseButton = null,
   getDialogController = () => null,
   openExternalUrl = async () => {},
@@ -17,6 +51,7 @@ export function createUpdateRuntime({
 } = {}) {
   let running = false;
   let state = { kind: 'neutral', version: fallbackVersion };
+  let availableRelease = null;
 
   const getLocalAppVersion = async () => {
     if (!isTauri) return fallbackVersion;
@@ -24,7 +59,7 @@ export function createUpdateRuntime({
       const version = await loadAppVersion();
       if (version && String(version).trim()) return String(version).trim();
     } catch (error) {
-      console.error('Failed to read app version:', error);
+      reportFeatureFailure('app-update', 'read-version', error);
     }
     return fallbackVersion;
   };
@@ -43,6 +78,7 @@ export function createUpdateRuntime({
             : translate('settings.versionCurrent', { version });
     statusElement.textContent = text;
     statusElement.dataset.kind = kind;
+    if (updateButton) updateButton.hidden = kind !== 'available' || !isTauri;
     if (releaseButton) releaseButton.hidden = kind !== 'available';
   };
 
@@ -60,12 +96,16 @@ export function createUpdateRuntime({
       const localVersion = await getLocalAppVersion();
       const result = await updateService.check({ force });
       if (compareVersions(result.release.version, localVersion) > 0) {
+        availableRelease = { ...result.release, currentVersion: localVersion };
         setState('available', result.release.version);
-        if (showUpdate) getDialogController()?.open({ ...result.release, currentVersion: localVersion });
-      } else setState('up-to-date', localVersion);
+        if (showUpdate) getDialogController()?.open(availableRelease);
+      } else {
+        availableRelease = null;
+        setState('up-to-date', localVersion);
+      }
       return result;
     } catch (error) {
-      if (showUpdate) console.error('Version update check failed:', error);
+      if (showUpdate) reportFeatureFailure('app-update', 'check-version', error);
       setState('error');
       return null;
     } finally {
@@ -77,6 +117,7 @@ export function createUpdateRuntime({
   return Object.freeze({
     getLocalAppVersion,
     getState: () => ({ ...state }),
+    openAvailableUpdate: () => availableRelease && getDialogController()?.open(availableRelease),
     openReleasePage: () => openExternalUrl(UPDATE_DOWNLOAD_PAGE),
     render,
     runCheck,

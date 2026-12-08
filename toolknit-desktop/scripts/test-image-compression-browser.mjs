@@ -14,7 +14,7 @@ const server = await createServer({ configFile: false, root: process.cwd(),
   plugins: [{ name: 'compression-test-shell', configureServer(server) {
     server.middlewares.use('/compression-test', (_req, res) => {
       res.setHeader('Content-Type', 'text/html');
-      res.end('<!doctype html><html data-theme="light"><head><link rel="stylesheet" href="/src/styles/index.css"><link rel="stylesheet" href="/src/tool-page-v2-final.css"><link rel="stylesheet" href="/src/tool-nav-unified.css"><link rel="stylesheet" href="/src/styles/themes/index.css"></head><body><div id="imageCompressOverlay" class="pdf-merge-overlay pdf-merge-v2 image-compress-v2 audio-convert-overlay" aria-hidden="true"></div></body></html>');
+      res.end('<!doctype html><html data-theme="light"><head><link rel="stylesheet" href="/src/styles/index.css"><link rel="stylesheet" href="/src/tool-page-v2-final.css"><link rel="stylesheet" href="/src/tool-nav-unified.css"></head><body><div id="imageCompressOverlay" class="pdf-merge-overlay pdf-merge-v2 image-compress-v2 audio-convert-overlay" aria-hidden="true"></div></body></html>');
     });
   } }]
 });
@@ -54,7 +54,7 @@ try {
       showError: message => qa.messages.push(message),
       tauriEvents: Promise.resolve({ listen: async () => () => {} }),
       tauriCore: Promise.resolve({ invoke: async command => {
-        if (command === 'cancel_convert') return;
+        if (command === 'cancel_convert') return true;
         if (command !== 'compress_image_batch') throw new Error(`Unexpected command: ${command}`);
         if (qa.pending) await new Promise(resolve => { qa.finish = resolve; });
         return qa.result;

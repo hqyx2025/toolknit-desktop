@@ -5,7 +5,10 @@ pub(super) fn encode_desktop_bgra(width: u32, height: u32, mut pixels: Vec<u8>) 
     use image::{codecs::png::{CompressionType, FilterType, PngEncoder}, ImageEncoder};
     check_pixels(width,height)?;
     let count=width as usize * height as usize;
-    if pixels.len()!=count*4 { return Err("screenshot:capture-failed".into()); }
+    if pixels.len()!=count*4 {
+        operation::failure("TK-SHOT-001", "pixel-buffer", "invalid-pixel-buffer");
+        return Err("screenshot:capture-failed".into());
+    }
     // GDI's alpha is undefined. Keep the aligned four-byte pixels so this
     // transform remains vectorizable; RGB compaction was slower in benchmarks.
     for pixel in pixels.chunks_exact_mut(4) {
@@ -14,7 +17,10 @@ pub(super) fn encode_desktop_bgra(width: u32, height: u32, mut pixels: Vec<u8>) 
     let mut encoded=Vec::new();
     PngEncoder::new_with_quality(&mut encoded,CompressionType::Fast,FilterType::Adaptive)
         .write_image(&pixels,width,height,image::ExtendedColorType::Rgba8)
-        .map_err(|_| "screenshot:capture-failed")?;
+        .map_err(|error| {
+            diagnostics::warn("TK-SHOT-001", "png-encode", error);
+            "screenshot:capture-failed"
+        })?;
     Ok(encoded)
 }
 
@@ -61,6 +67,7 @@ pub(super) fn capture() -> Result<(Desktop, Vec<u8>), String> {
         previous: HGDIOBJ::default(),
     };
     if surface.screen.0 == 0 {
+        operation::failure("TK-SHOT-001", "desktop-device-context", "device-context-unavailable");
         return Err("screenshot:capture-failed".into());
     }
     unsafe {
@@ -68,6 +75,8 @@ pub(super) fn capture() -> Result<(Desktop, Vec<u8>), String> {
         surface.bitmap =
             CreateCompatibleBitmap(surface.screen, bounds.width as i32, bounds.height as i32);
         if surface.memory.0 == 0 || surface.bitmap.0 == 0 {
+            let code = if surface.memory.0 == 0 { "memory-context-unavailable" } else { "bitmap-unavailable" };
+            operation::failure("TK-SHOT-001", "bitmap-allocation", code);
             return Err("screenshot:capture-failed".into());
         }
         surface.previous = SelectObject(surface.memory, surface.bitmap);
@@ -82,7 +91,10 @@ pub(super) fn capture() -> Result<(Desktop, Vec<u8>), String> {
             bounds.y,
             SRCCOPY | CAPTUREBLT,
         )
-        .map_err(|_| "screenshot:capture-failed")?;
+        .map_err(|error| {
+            diagnostics::warn("TK-SHOT-001", "desktop-bitblt", error);
+            "screenshot:capture-failed"
+        })?;
     }
     let mut pixels = vec![0u8; bounds.width as usize * bounds.height as usize * 4];
     let mut info = BITMAPINFO {
@@ -113,6 +125,7 @@ pub(super) fn capture() -> Result<(Desktop, Vec<u8>), String> {
         )
     } != bounds.height as i32
     {
+        operation::failure("TK-SHOT-001", "bitmap-read", "incomplete-bitmap-read");
         return Err("screenshot:capture-failed".into());
     }
     drop(surface);
@@ -157,7 +170,10 @@ pub(super) fn capture() -> Result<(Desktop, Vec<u8>), String> {
             Some(enumerate),
             LPARAM((&mut windows as *mut Vec<Rect>) as isize),
         )
-        .map_err(|_| "screenshot:windows-failed")?;
+        .map_err(|error| {
+            diagnostics::warn("TK-SHOT-002", "desktop-window-enumeration", error);
+            "screenshot:windows-failed"
+        })?;
     }
     Ok((
         Desktop {

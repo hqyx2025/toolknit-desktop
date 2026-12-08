@@ -17,24 +17,64 @@ pub(super) async fn capture_with_timeout(app: &tauri::AppHandle, deadline: std::
     let flag = app.state::<ScreenshotState>().capture_worker.clone();
     flag.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).map_err(|_| "screenshot:busy")?;
     let host=app.clone();
+    let operation_id = operation::current();
     let worker=tauri::async_runtime::spawn_blocking(move || {
         // The OS call cannot be forcibly cancelled. Keep its slot until it
         // actually returns so timeout/retry cannot accumulate blocked workers.
         let _slot=FlagGuard(&flag);
-        capture_frame(&host)
+        operation::worker(operation_id, || capture_frame(&host))
     });
-    tokio::time::timeout(deadline, worker).await.map_err(|_| "screenshot:capture-failed")?
-        .map_err(|_| "screenshot:capture-failed")?
+    tokio::time::timeout(deadline, worker).await.map_err(|_| {
+        operation::failure("TK-SHOT-001", "capture-timeout", "timeout");
+        "screenshot:capture-failed"
+    })?
+        .map_err(|error| {
+            diagnostics::warn("TK-SHOT-001", "capture-worker", error);
+            "screenshot:capture-failed"
+        })?
 }
 
-pub(super) async fn ensure_window(app: &tauri::AppHandle) -> Result<(), String> {
+#[derive(Clone, Copy)]
+pub(super) enum CaptureWindowUse {
+    Prewarm,
+    Capture,
+}
+
+impl CaptureWindowUse {
+    fn stage(self) -> &'static str {
+        match self {
+            Self::Prewarm => "capture-window-prewarm",
+            Self::Capture => "capture-window-build",
+        }
+    }
+
+    fn failed(self, error: impl std::fmt::Display) -> String {
+        const CODE: &str = "screenshot:window-failed";
+        match self {
+            Self::Prewarm => super::super::screen_recording::diagnostics::warn_nonblocking(
+                "TK-SHOT-002", self.stage(), CODE, error,
+            ),
+            Self::Capture => diagnostics::warn("TK-SHOT-002", self.stage(), error),
+        }
+        CODE.into()
+    }
+}
+
+pub(super) async fn ensure_window(app: &tauri::AppHandle, usage: CaptureWindowUse) -> Result<(), String> {
     let state=app.state::<ScreenshotState>();
     let _transition=state.capture_transition.lock().await;
     if app.get_webview_window(CAPTURE_LABEL).is_some() { return Ok(()); }
     state.capture_prepared.store(false, Ordering::Release);
-    let window=window_builder(app,CAPTURE_LABEL,"capture")?.always_on_top(true)
+    #[cfg(all(test, windows))]
+    if matches!(usage, CaptureWindowUse::Prewarm)
+        && app.try_state::<super::native_startup_tests::Fixture>().is_some_and(|fixture|
+            fixture.fail_prewarm_once.swap(false, Ordering::AcqRel))
+    {
+        return Err(usage.failed("test WebView2 failure (0x8007139F)"));
+    }
+    let window=window_builder(app,CAPTURE_LABEL,"capture").map_err(|error| usage.failed(error))?.always_on_top(true)
         .skip_taskbar(true).shadow(false).resizable(false).focused(false)
-        .build().map_err(|_|"screenshot:window-failed")?;
+        .build().map_err(|error| usage.failed(error))?;
     let handle=app.clone();
     window.on_window_event(move|event| {
         if matches!(event,tauri::WindowEvent::Destroyed) {
@@ -42,6 +82,7 @@ pub(super) async fn ensure_window(app: &tauri::AppHandle) -> Result<(), String> 
             finish(&handle);
         }
     });
+    operation::stage("screenshot", usage.stage(), "ok");
     Ok(())
 }
 
@@ -84,8 +125,9 @@ pub(super) fn capture_frame(app: &tauri::AppHandle) -> Result<(super::Desktop, V
 
 pub(super) async fn show_ready(app: &tauri::AppHandle, window: &tauri::WebviewWindow, id:u64, timing:serde_json::Value) -> Result<(), String> {
     let (send,receive)=tokio::sync::oneshot::channel();let app=app.clone();let target=window.clone();
+    let operation_id = operation::current();
     window.run_on_main_thread(move|| {
-        let result:Result<(),String>=(|| {
+        let result:Result<(),String>=operation::worker(operation_id, || {
             let state=app.state::<ScreenshotState>();
             {
                 let inner=lock(&state.inner);
@@ -98,7 +140,16 @@ pub(super) async fn show_ready(app: &tauri::AppHandle, window: &tauri::WebviewWi
             #[cfg(not(all(test, windows)))]
             {true}
             };
-            if visible {target.show().map_err(|_|"screenshot:window-failed")?;target.set_focus().map_err(|_|"screenshot:window-failed")?;}
+            if visible {
+                target.show().map_err(|error| {
+                    diagnostics::warn("TK-SHOT-002", "editor-show", error);
+                    "screenshot:window-failed"
+                })?;
+                target.set_focus().map_err(|error| {
+                    diagnostics::warn("TK-SHOT-002", "editor-focus", error);
+                    "screenshot:window-failed"
+                })?;
+            }
             let mut inner=lock(&state.inner);
             if !inner.session.as_ref().is_some_and(|s|s.id==id) {
                 let hide=inner.session.as_ref().is_none_or(|s|!s.ready);
@@ -107,8 +158,10 @@ pub(super) async fn show_ready(app: &tauri::AppHandle, window: &tauri::WebviewWi
                 return Err("screenshot:expired".into());
             }
             let session=inner.session.as_mut().unwrap();
-            session.ready=true;session.trace.mark("shown");session.trace.finish(&timing);Ok(())
-        })();let _=send.send(result);
+            session.ready=true;session.trace.mark("shown");session.trace.finish(&timing);
+            operation::stage("screenshot", "editor-ready", "ok");
+            Ok(())
+        });let _=send.send(result);
     }).map_err(|_|"screenshot:window-failed")?;
     receive.await.map_err(|_|"screenshot:window-failed")?
 }

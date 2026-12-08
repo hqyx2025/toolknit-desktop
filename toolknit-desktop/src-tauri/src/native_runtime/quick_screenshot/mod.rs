@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 mod capture;
+pub(super) mod diagnostics;
 mod feedback;
 mod history_actions;
 mod history_menu;
@@ -27,7 +28,7 @@ const HISTORY_BYTES: usize = 64 * 1024 * 1024;
 const CAPTURE_LABEL: &str = "screenshot-capture";
 const HISTORY_LABEL: &str = "screenshot-history";
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Rect {
     pub x: i32,
     pub y: i32,
@@ -57,6 +58,7 @@ impl Default for Preferences {
 #[derive(Clone)]
 struct Shot {
     id: u64,
+    operation_id: Option<String>,
     png: Arc<Vec<u8>>,
     width: u32,
     height: u32,
@@ -64,12 +66,14 @@ struct Shot {
 }
 struct Session {
     id: u64,
+    operation_id: Option<String>,
     desktop: Desktop,
     png: Arc<Vec<u8>>,
     restore: Vec<HiddenWindow>,
     _auxiliary: Option<crate::platform::auxiliary_windows::Suspension>,
     ready: bool,
     trace: startup::Trace,
+    region_picker: Option<tokio::sync::oneshot::Sender<super::screen_recording::Region>>,
 }
 #[derive(Default)]
 pub(crate) struct ScreenshotState {
@@ -125,6 +129,18 @@ fn store_preferences(p: &Preferences) -> Result<(), String> {
         serde_json::to_vec(p).map_err(|_| "screenshot:storage-failed")?,
     )
     .map_err(|_| "screenshot:storage-failed".into())
+}
+
+fn copy_image(app: &tauri::AppHandle, png: Vec<u8>, width: u32, height: u32) -> Result<(), String> {
+    #[cfg(all(test, windows))]
+    if let Some(fixture) = app.try_state::<native_startup_tests::Fixture>() {
+        if fixture.isolate_clipboard.load(Ordering::Acquire) {
+            fixture.clipboard_writes.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+    }
+    let _ = app;
+    crate::clipboard_history::copy_screenshot_image(png, width, height)
 }
 fn check_pixels(width: u32, height: u32) -> Result<(), String> {
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
@@ -188,8 +204,10 @@ fn window_builder<'a>(
         .path()
         .app_config_dir()
         .map_err(|_| "screenshot:window-failed")?
-        .join(format!("{label}-webview"));
-    Ok(WebviewWindowBuilder::new(
+        // Each data directory starts another WebView2 browser process group.
+        // Screenshot roles use the same origin and keep their state in Rust.
+        .join("screenshot-webview");
+    let builder = WebviewWindowBuilder::new(
         app,
         label,
         WebviewUrl::App(format!("screenshot.html?role={role}").into()),
@@ -198,7 +216,10 @@ fn window_builder<'a>(
     .decorations(false)
     .visible(false)
     .devtools(false)
-    .data_directory(directory))
+    .data_directory(directory);
+    #[cfg(windows)]
+    let builder = crate::platform::auxiliary_windows::match_shared_webview_profile(app, builder);
+    Ok(builder)
 }
 
 fn validate_shortcut(value: &str) -> Result<Shortcut, String> {
@@ -246,6 +267,9 @@ pub(crate) fn register_shortcut(app: &tauri::AppHandle, value: Option<&str>) -> 
         return Ok(());
     }
     if let Some(value) = value {
+        if let Ok(key) = value.parse::<Shortcut>() {
+            super::shortcuts::require_registrable(key)?;
+        }
         validate_shortcut(value)?;
         if app.global_shortcut().is_registered(value) {
             return Err("screenshot:shortcut-conflict".into());
@@ -278,17 +302,119 @@ pub(crate) fn register_shortcut(app: &tauri::AppHandle, value: Option<&str>) -> 
     inner.shortcut_error = None;
     Ok(())
 }
+
+fn save_shortcut(app: &tauri::AppHandle, shortcut: Option<String>) -> Result<serde_json::Value, String> {
+    let old = preferences();
+    let mut next = old.clone();
+    next.shortcut = shortcut;
+    if let Some(key) = next.shortcut.as_deref() {
+        super::shortcuts::validate(key)?;
+    }
+    let enabled = super::shortcuts::is_global(super::shortcuts::Action::Screenshot);
+    let registration = if enabled {
+        register_shortcut(app, next.shortcut.as_deref())
+    } else {
+        Ok(())
+    };
+    let warning = match registration {
+        Err(error) if matches!(error.as_str(), "screenshot:shortcut-conflict" | "shortcut:in-use" | "shortcut:input-method") => {
+            register_shortcut(app, None)?;
+            Some(error)
+        }
+        other => { other?; None }
+    };
+    if let Err(error) = store_preferences(&next) {
+        if enabled {
+            let _ = register_shortcut(app, old.shortcut.as_deref());
+        }
+        return Err(error);
+    }
+    let state = app.state::<ScreenshotState>();
+    lock(&state.inner).shortcut_error = warning;
+    let _ = app.emit_to("main", "screenshot-preferences-changed", ());
+    super::shortcuts::notify(app);
+    let result = preference_status(&next, &lock(&state.inner));
+    Ok(result)
+}
 pub(crate) fn initialize(app: &tauri::AppHandle) {
-    let p = preferences();
-    if let Err(e) = register_shortcut(app, p.shortcut.as_deref()) {
+    if let Err(e) = apply_shortcut_scope(app, super::shortcuts::is_global(super::shortcuts::Action::Screenshot)) {
         lock(&app.state::<ScreenshotState>().inner).shortcut_error = Some(e);
     }
     // The main renderer supplies theme/language context before restoring the shelf.
 }
+pub(crate) fn apply_shortcut_scope(app: &tauri::AppHandle, global: bool) -> Result<(), String> {
+    let config = preferences();
+    register_shortcut(app, config.shortcut.as_deref().filter(|_| global))?;
+    lock(&app.state::<ScreenshotState>().inner).shortcut_error = None;
+    Ok(())
+}
 pub(crate) async fn begin(app: &tauri::AppHandle) -> Result<(), String> {
+    start_capture(app, None).await
+}
+
+use super::core_runtime::capture_diagnostics as operation;
+
+async fn start_capture(app: &tauri::AppHandle, id: Option<&str>) -> Result<(), String> {
+    let id = operation::operation(id);
+    operation::scope(id.clone(), async {
+        let source = app.available_monitors().ok().filter(|monitors| !monitors.is_empty())
+            .map(|_| ()).ok_or("screenshot:capture-failed");
+        let check = operation::check("screenshot", "source", "TK-SHOT-001", source, true);
+        let result = match check.error {
+            Some(error) => Err(error.into()),
+            None => begin_capture(app, None).await,
+        };
+        if let Err(error) = &result {
+            if error != "screenshot:busy" {
+                let category = if error == "screenshot:window-failed" { "TK-SHOT-002" } else { "TK-SHOT-001" };
+                operation::failure(category, "capture-start", error);
+                diagnostics::notify_main(app, id.as_deref(), error);
+            }
+        }
+        result
+    }).await
+}
+
+pub(super) fn capture_active(app: &tauri::AppHandle) -> bool {
+    app.try_state::<ScreenshotState>().is_some_and(|state| {
+        state.starting.load(Ordering::Acquire)
+            || state.ending.load(Ordering::Acquire)
+            || lock(&state.inner).session.is_some()
+    })
+}
+
+pub(super) fn auxiliary_language(app: &tauri::AppHandle) -> &'static str {
+    app.try_state::<ScreenshotState>()
+        .and_then(|state| {
+            let inner = lock(&state.inner);
+            match inner.context["lang"].as_str() {
+                Some("en") => Some("en"),
+                Some("zh") => Some("zh"),
+                _ => None,
+            }
+        })
+        .unwrap_or("zh")
+}
+
+pub(super) async fn pick_recording_region(
+    app: &tauri::AppHandle,
+) -> Result<Option<super::screen_recording::Region>, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    begin_capture(app, Some(send)).await?;
+    Ok(receive.await.ok())
+}
+
+async fn begin_capture(
+    app: &tauri::AppHandle,
+    region_picker: Option<tokio::sync::oneshot::Sender<super::screen_recording::Region>>,
+) -> Result<(), String> {
+    let choosing_region = region_picker.is_some();
     let mut trace = startup::Trace::new();
     let state = app.state::<ScreenshotState>();
-    let Some(_starting) = startup::FlagGuard::acquire(&state.starting) else { return Ok(()); };
+    let Some(_starting) = startup::FlagGuard::acquire(&state.starting) else {
+        return if choosing_region { Err("screenshot:busy".into()) } else { Ok(()) };
+    };
+    let operation_id = operation::current();
     async {
         // Finish hiding the previous surface before taking the next desktop
         // frame. Otherwise a fast reopen can capture or hide the newer session.
@@ -296,9 +422,13 @@ pub(crate) async fn begin(app: &tauri::AppHandle) -> Result<(), String> {
             while state.ending.load(Ordering::Acquire) {
                 tokio::time::sleep(std::time::Duration::from_millis(2)).await;
             }
-        }).await.map_err(|_| "screenshot:window-failed")?;
+        }).await.map_err(|_| {
+            diagnostics::warn("TK-SHOT-002", "previous-session-timeout", "timeout");
+            "screenshot:window-failed"
+        })?;
         let active = { lock(&state.inner).session.as_ref().map(|session|session.ready) };
         if let Some(ready) = active {
+            if choosing_region { return Err("screenshot:busy".into()); }
             if ready { if let Some(window) = app.get_webview_window(CAPTURE_LABEL) {
                 if startup::is_visible(&window) { let _ = window.set_focus(); }
             } }
@@ -308,12 +438,15 @@ pub(crate) async fn begin(app: &tauri::AppHandle) -> Result<(), String> {
             .any(|window| window.label() != "main" && startup::is_visible(window));
         feedback::dismiss(app).await?;
         history_menu::dismiss(app, false);
-        let mut restore = hide_for_capture(app).await?;
+        let mut restore = hide_for_capture(app).await.inspect_err(|error| {
+            diagnostics::warn("TK-SHOT-002", "hide-before-capture", error);
+        })?;
         trace.mark("hidden");
         startup::settle_desktop(restore.changed || had_surfaces).await;
         trace.mark("settled");
         let (mut desktop, png) = startup::capture_with_timeout(app, std::time::Duration::from_secs(6)).await?;
         trace.mark("captured");
+        operation::stage("screenshot", "capture", "ok");
         if png.len() > MAX_BYTES {
             return Err("screenshot:image-too-large".into());
         }
@@ -332,20 +465,28 @@ pub(crate) async fn begin(app: &tauri::AppHandle) -> Result<(), String> {
             })
             .collect();
         let bounds = desktop.bounds.clone();
-        startup::ensure_window(app).await?;
+        startup::ensure_window(app, startup::CaptureWindowUse::Capture).await?;
         let window = app.get_webview_window(CAPTURE_LABEL).ok_or("screenshot:window-failed")?;
-        window.set_position(Position::Physical(PhysicalPosition::new(bounds.x,bounds.y))).map_err(|_|"screenshot:window-failed")?;
-        window.set_size(Size::Physical(PhysicalSize::new(bounds.width,bounds.height))).map_err(|_|"screenshot:window-failed")?;
+        window.set_position(Position::Physical(PhysicalPosition::new(bounds.x,bounds.y))).map_err(|error| {
+            diagnostics::warn("TK-SHOT-002", "capture-window-position", error);
+            "screenshot:window-failed"
+        })?;
+        window.set_size(Size::Physical(PhysicalSize::new(bounds.width,bounds.height))).map_err(|error| {
+            diagnostics::warn("TK-SHOT-002", "capture-window-size", error);
+            "screenshot:window-failed"
+        })?;
         trace.mark("window");
         let session = state.sequence.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&state.inner).session = Some(Session {
             id: session,
+            operation_id: operation_id.clone(),
             desktop,
             png: Arc::new(png),
             restore: std::mem::take(&mut restore.labels),
             _auxiliary: restore.auxiliary.take(),
             ready: false,
             trace,
+            region_picker,
         });
         let opened = window.emit("screenshot-opened", session).map_err(|_|"screenshot:window-failed".to_string());
         if opened.is_err() {
@@ -359,10 +500,12 @@ pub(crate) async fn begin(app: &tauri::AppHandle) -> Result<(), String> {
                     .as_ref()
                     .is_some_and(|s| s.id == session && !s.ready);
                 if expired {
+                    operation::worker(operation_id.clone(), || operation::failure("TK-SHOT-002", "editor-ready-timeout", "timeout"));
                     finish_session(&app,Some(session));
                     if let Some(main) = app.get_webview_window("main") {
                         let _ = main.emit("screenshot-error", "screenshot:window-failed");
                     }
+                    diagnostics::notify_main(&app, operation_id.as_deref(), "screenshot:window-failed");
                 }
             });
         }
@@ -374,6 +517,14 @@ pub(crate) fn finish(app: &tauri::AppHandle) {
     finish_session(app,None);
 }
 fn finish_session(app: &tauri::AppHandle, expected:Option<u64>) {
+    finish_capture(app, expected, None);
+}
+
+fn finish_capture(
+    app: &tauri::AppHandle,
+    expected: Option<u64>,
+    region: Option<super::screen_recording::Region>,
+) {
     let state = app.state::<ScreenshotState>();
     let (_ending, previous) = {
         let mut inner=lock(&state.inner);
@@ -389,6 +540,7 @@ fn finish_session(app: &tauri::AppHandle, expected:Option<u64>) {
         let _ = window.hide();
     }
     if let Some(session) = previous {
+        operation::worker(session.operation_id.clone(), || operation::stage("screenshot", "editor-closed", "ok"));
         for hidden in session.restore {
             if hidden.label == HISTORY_LABEL && !history_actions::allowed(app) {
                 continue;
@@ -396,6 +548,9 @@ fn finish_session(app: &tauri::AppHandle, expected:Option<u64>) {
             if let Some(window) = app.get_webview_window(&hidden.label) {
                 let _ = show_without_activation(&window, hidden.minimized);
             }
+        }
+        if let (Some(send), Some(region)) = (session.region_picker, region) {
+            let _ = send.send(region);
         }
     }
 }
@@ -515,6 +670,7 @@ pub(crate) fn open_clipboard_image(app: &tauri::AppHandle, png: Vec<u8>) -> Resu
     let state = app.state::<ScreenshotState>();
     let shot = Shot {
         id: state.sequence.fetch_add(1, Ordering::SeqCst) + 1,
+        operation_id: operation::operation(None),
         png: Arc::new(png),
         width,
         height,
@@ -689,20 +845,38 @@ async fn move_history_window(window: &tauri::WebviewWindow, bounds: Rect) -> Res
     receiver.await.map_err(|_| "screenshot:window-failed")?
 }
 
-fn show_history(app: &tauri::AppHandle) -> Result<(), String> {
+fn show_history(app: &tauri::AppHandle, optional: bool) -> Result<(), String> {
     if !history_actions::allowed(app) {
         return Ok(());
     }
     let state = app.state::<ScreenshotState>();
+    let failed = |stage, error: &dyn std::fmt::Display| {
+        if optional {
+            super::screen_recording::diagnostics::warn_nonblocking(
+                "TK-SHOT-002", stage, "screenshot:history-window-failed", error,
+            );
+        } else {
+            diagnostics::warn("TK-SHOT-002", stage, error);
+        }
+        "screenshot:history-window-failed".to_owned()
+    };
     let w = if let Some(w) = app.get_webview_window(HISTORY_LABEL) {
         w
     } else {
+        #[cfg(all(test, windows))]
+        if app.try_state::<native_startup_tests::Fixture>().is_some_and(|fixture|
+            fixture.fail_history_once.swap(false, Ordering::AcqRel))
+        {
+            return Err(failed("history-window-build", &"test WebView2 failure (0x8007139F)"));
+        }
         let p = app
             .cursor_position()
-            .map_err(|_| "screenshot:window-failed")?;
-        let (area, scale) = monitor_for(app, p.x, p.y)?;
+            .map_err(|error| failed("history-window-placement", &error))?;
+        let (area, scale) = monitor_for(app, p.x, p.y)
+            .map_err(|error| failed("history-window-placement", &error))?;
         let (bounds, _) = history_layout(&area, scale, None, false);
-        let w = window_builder(app, HISTORY_LABEL, "history")?
+        let w = window_builder(app, HISTORY_LABEL, "history")
+            .map_err(|error| failed("history-window-build", &error))?
             .always_on_top(true)
             .skip_taskbar(true)
             .transparent(true)
@@ -711,11 +885,11 @@ fn show_history(app: &tauri::AppHandle) -> Result<(), String> {
             .inner_size(bounds.width as f64 / scale, bounds.height as f64 / scale)
             .position(bounds.x as f64 / scale, bounds.y as f64 / scale)
             .build()
-            .map_err(|_| "screenshot:window-failed")?;
-        w.set_position(Position::Physical(PhysicalPosition::new(
-            bounds.x, bounds.y,
-        )))
-        .map_err(|_| "screenshot:window-failed")?;
+            .map_err(|error| failed("history-window-build", &error))?;
+        if let Err(error) = w.set_position(Position::Physical(PhysicalPosition::new(bounds.x, bounds.y))) {
+            let _ = w.destroy();
+            return Err(failed("history-window-placement", &error));
+        }
         let events = w.clone();
         w.on_window_event(move |event| {
             if matches!(event, tauri::WindowEvent::Moved(_)) {
@@ -735,7 +909,8 @@ fn show_history(app: &tauri::AppHandle) -> Result<(), String> {
         w
     };
     if lock(&state.inner).session.is_none() {
-        show_without_activation(&w, false)?;
+        show_without_activation(&w, false)
+            .map_err(|error| failed("history-window-show", &error))?;
     }
     Ok(())
 }
@@ -774,6 +949,29 @@ pub(crate) async fn quick_screenshot_image(
 
 #[tauri::command]
 pub(crate) async fn quick_screenshot(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let id = if window.label() == CAPTURE_LABEL {
+        session_operation(&app, request["session"].as_u64())
+    } else {
+        let state = app.state::<ScreenshotState>();
+        let inner = lock(&state.inner);
+        inner.viewers.get(window.label()).and_then(|shot| shot.operation_id.clone())
+    };
+    operation::scope(id, screenshot_action(app, window, request)).await
+}
+
+pub(super) fn session_operation(app: &tauri::AppHandle, requested: Option<u64>) -> Option<String> {
+    let state = app.state::<ScreenshotState>();
+    let inner = lock(&state.inner);
+    inner.session.as_ref()
+        .filter(|session| Some(session.id) == requested)
+        .and_then(|session| session.operation_id.clone())
+}
+
+async fn screenshot_action(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     request: serde_json::Value,
@@ -824,9 +1022,17 @@ pub(crate) async fn quick_screenshot(
         return Err("screenshot:forbidden".into());
     }
     let main = label == "main";
+    if label == CAPTURE_LABEL
+        && lock(&state.inner).session.as_ref().is_some_and(|session| session.region_picker.is_some())
+        && !matches!(action, "boot" | "metadata" | "prepared" | "ready" | "cancel" | "editor-failed" | "confirm-recording-region")
+    {
+        return Err("screenshot:forbidden".into());
+    }
     match action {
         "prepare" if main => {
-            startup::ensure_window(&app).await?;
+            let id = operation::operation(None);
+            // A failed prewarm leaves the active screenshot path free to create the window.
+            let _ = operation::scope(id, startup::ensure_window(&app, startup::CaptureWindowUse::Prewarm)).await;
             Ok(serde_json::Value::Null)
         }
         "prepared" if label == CAPTURE_LABEL => {
@@ -851,6 +1057,11 @@ pub(crate) async fn quick_screenshot(
             let inner = lock(&state.inner);
             Ok(preference_status(&p, &inner))
         }
+        "set-shortcut" if main => {
+            let _transition = state.history_transition.lock().await;
+            let shortcut = request["shortcut"].as_str().map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned);
+            super::shortcuts::on_main_thread(&app, move |app| save_shortcut(app, shortcut)).await
+        }
         "configure" if main => {
             history_menu::dismiss(&app, false);
             let _transition = state.history_transition.lock().await;
@@ -859,21 +1070,24 @@ pub(crate) async fn quick_screenshot(
             let mut p: Preferences = serde_json::from_value(request["preferences"].clone())
                 .map_err(|_| "screenshot:invalid-request")?;
             p.shortcut = p.shortcut.filter(|v| !v.trim().is_empty());
+            let global = super::shortcuts::is_global(super::shortcuts::Action::Screenshot);
             let shortcut_applied = apply_shortcut_preference(
                 &old,
                 &p,
                 request["updateShortcut"].as_bool().unwrap_or(false),
-                |value| register_shortcut(&app, value),
+                |value| if global { register_shortcut(&app, value) } else {
+                    value.map(super::shortcuts::validate).transpose().map(|_| ())
+                },
             )?;
             if let Err(e) = store_preferences(&p) {
-                if shortcut_applied {
+                if shortcut_applied && global {
                     let _ = register_shortcut(&app, old.shortcut.as_deref());
                 }
                 return Err(e);
             }
             state.history_hidden.store(false, Ordering::Release);
             let updated = if p.history {
-                show_history(&app)
+                show_history(&app, false)
             } else if let Some(w) = app.get_webview_window(HISTORY_LABEL) {
                 window_visibility::hide(&w).await
             } else {
@@ -882,7 +1096,7 @@ pub(crate) async fn quick_screenshot(
             if let Err(e) = updated {
                 state.history_hidden.store(old_hidden, Ordering::Release);
                 let _ = store_preferences(&old);
-                if shortcut_applied {
+                if shortcut_applied && global {
                     let _ = register_shortcut(&app, old.shortcut.as_deref());
                 }
                 if !old.history {
@@ -893,6 +1107,7 @@ pub(crate) async fn quick_screenshot(
                 return Err(e);
             }
             let _ = app.emit_to("main", "screenshot-preferences-changed", ());
+            if shortcut_applied { super::shortcuts::notify(&app); }
             Ok(preference_status(&p, &lock(&state.inner)))
         }
         "context" if main => {
@@ -906,7 +1121,7 @@ pub(crate) async fn quick_screenshot(
             }
             // Provider metadata, theme and language only; credentials stay in protected storage.
             let first = lock(&state.inner).context.is_null();
-            let next = serde_json::json!({"theme":context["theme"],"lang":context["lang"],"provider":context["provider"],"vision":context["vision"]});
+            let next = serde_json::json!({"theme":context["theme"],"appearance":super::appearance::normalize(&context["appearance"], &context["theme"]),"lang":context["lang"],"provider":context["provider"],"vision":context["vision"]});
             if lock(&state.inner).context == next {
                 return Ok(serde_json::Value::Null);
             }
@@ -917,13 +1132,28 @@ pub(crate) async fn quick_screenshot(
                 }
             }
             if first && preferences().history {
-                show_history(&app)?;
+                let _ = show_history(&app, true);
             }
             Ok(serde_json::Value::Null)
         }
         "start" if main => {
-            begin(&app).await?;
+            start_capture(&app, request["operationId"].as_str()).await?;
             Ok(serde_json::Value::Null)
+        }
+        "preflight" if main => {
+            let id = operation::operation(request["operationId"].as_str());
+            let source = app.available_monitors().ok().filter(|monitors| !monitors.is_empty())
+                .map(|_| ()).ok_or("screenshot:capture-failed");
+            let worker_id = id.clone();
+            let checks = tauri::async_runtime::spawn_blocking(move || operation::worker(worker_id, || {
+                let directory = super::core_runtime::developer::check_output_subdirectory(Some("Screenshots"));
+                let output = if directory.code == "ok" { Ok(()) } else { Err("screenshot:save-failed") };
+                vec![
+                    operation::check("screenshot", "source", "TK-SHOT-001", source, true),
+                    operation::check("screenshot", "default-directory", "TK-SHOT-003", output, false),
+                ]
+            })).await.map_err(|_| "screenshot:capture-failed")?;
+            Ok(serde_json::json!({"operationId": id, "checks": checks}))
         }
         "metadata" => Ok(serde_json::json!({"context":lock(&state.inner).context})),
         "navigate" if viewer || label == HISTORY_LABEL => {
@@ -957,6 +1187,10 @@ pub(crate) async fn quick_screenshot(
                     return Ok(result);
                 };
                 result["session"] = session.id.into();
+                result["operationId"] = serde_json::json!(session.operation_id);
+                if session.region_picker.is_some() {
+                    result["recordingRegion"] = true.into();
+                }
                 result["desktop"] = serde_json::to_value(&session.desktop)
                     .map_err(|_| "screenshot:capture-failed")?;
                 if request["binary"].as_bool() == Some(true) {
@@ -965,8 +1199,9 @@ pub(crate) async fn quick_screenshot(
                     result["image"] = format!("data:image/png;base64,{}", STANDARD.encode(session.png.as_slice())).into();
                 }
             } else if viewer {
-                result["shot"] =
-                    shot_json(inner.viewers.get(label).ok_or("screenshot:expired")?, true);
+                let shot = inner.viewers.get(label).ok_or("screenshot:expired")?;
+                result["shot"] = shot_json(shot, true);
+                result["operationId"] = serde_json::json!(shot.operation_id);
             }
             Ok(result)
         }
@@ -1055,6 +1290,29 @@ pub(crate) async fn quick_screenshot(
             finish_session(&app,request["session"].as_u64());
             Ok(serde_json::Value::Null)
         }
+        "editor-failed" if label == CAPTURE_LABEL => {
+            let id = request["session"].as_u64().ok_or("screenshot:expired")?;
+            require_session(&state, &request)?;
+            operation::failure("TK-SHOT-002", "editor-load", "screenshot:window-failed");
+            finish_session(&app, Some(id));
+            diagnostics::notify_main(&app, operation::current().as_deref(), "screenshot:window-failed");
+            Ok(serde_json::Value::Null)
+        }
+        "confirm-recording-region" if label == CAPTURE_LABEL => {
+            let id = request["session"].as_u64().ok_or("screenshot:expired")?;
+            let desktop = {
+                let inner = lock(&state.inner);
+                let session = inner.session.as_ref().filter(|session| {
+                    session.id == id && session.ready && session.region_picker.is_some()
+                }).ok_or("screenshot:expired")?;
+                session.desktop.bounds.clone()
+            };
+            let selection: Rect = serde_json::from_value(request["region"].clone())
+                .map_err(|_| "invalidRegion")?;
+            let region = super::screen_recording::select_region(&desktop, &selection)?;
+            finish_capture(&app, Some(id), Some(region));
+            Ok(serde_json::Value::Null)
+        }
         "copy-text" if label == CAPTURE_LABEL => {
             require_session(&state, &request)?;
             crate::clipboard_history::copy_screenshot_text(
@@ -1062,7 +1320,11 @@ pub(crate) async fn quick_screenshot(
                     .as_str()
                     .ok_or("screenshot:invalid-request")?
                     .to_string(),
-            )?;
+            ).inspect_err(|error| {
+                operation::failure("TK-SHOT-005", "clipboard-text", error);
+                diagnostics::notify_main(&app, operation::current().as_deref(), error);
+            })?;
+            operation::stage("screenshot", "clipboard-text", "ok");
             Ok(serde_json::Value::Null)
         }
         "copy" | "confirm" | "pin" | "save" | "ocr" if label == CAPTURE_LABEL || viewer => {
@@ -1073,7 +1335,7 @@ pub(crate) async fn quick_screenshot(
                 return Err("screenshot:forbidden".into());
             }
             let _work = startup::FlagGuard::acquire(&state.work).ok_or("screenshot:busy")?;
-            let result = async {
+            let result: Result<serde_json::Value, String> = async {
                 let bytes = if viewer {
                     lock(&state.inner)
                         .viewers
@@ -1089,7 +1351,9 @@ pub(crate) async fn quick_screenshot(
                 if action == "ocr" {
                     if request.get("language").and_then(|v|v.as_str()).is_some_and(|v|!matches!(v,"zh"|"en")){return Err("screenshot:invalid-request".into());}
                     let id=format!("capture-{}",request["session"].as_u64().ok_or("screenshot:invalid-request")?);
-                    let result=super::local_ocr::recognize(&app,label,&id,bytes).await?;
+                    let result = super::local_ocr::recognize(&app, label, &id, bytes).await;
+                    diagnostics::record_ocr_result(&app, result.as_ref().map(|_| ()).map_err(String::as_str));
+                    let result = result?;
                     require_session(&state,&request)?;
                     return Ok(result);
                 }
@@ -1107,8 +1371,11 @@ pub(crate) async fn quick_screenshot(
                             .unwrap_or_default()
                             .as_millis()
                     );
-                    let path = tauri::async_runtime::spawn_blocking(move || {
-                        let image = decode(&bytes)?;
+                    let operation_id = operation::current();
+                    let path = tauri::async_runtime::spawn_blocking(move || operation::worker(operation_id, || {
+                        let image = decode(&bytes).inspect_err(|error| {
+                            operation::failure("TK-SHOT-003", "save-encode", error);
+                        })?;
                         let mut encoded = std::io::Cursor::new(Vec::new());
                         image
                             .to_rgb8()
@@ -1120,11 +1387,19 @@ pub(crate) async fn quick_screenshot(
                                     image::ImageFormat::Png
                                 },
                             )
-                            .map_err(|_| "screenshot:save-failed")?;
+                            .map_err(|error| {
+                                diagnostics::warn("TK-SHOT-003", "save-encode", error);
+                                "screenshot:save-failed"
+                            })?;
                         write_unique_file_bytes(directory, filename, encoded.into_inner())
-                    })
+                            .map_err(|error| {
+                                diagnostics::warn("TK-SHOT-003", "save-write", error);
+                                "screenshot:save-failed".to_owned()
+                            })
+                    }))
                     .await
                     .map_err(|_| "screenshot:save-failed")??;
+                    operation::stage("screenshot", "save", "ok");
                     if label == CAPTURE_LABEL && request["finish"].as_bool() == Some(true)
                         && require_session(&state, &request).is_ok()
                     {
@@ -1137,11 +1412,11 @@ pub(crate) async fn quick_screenshot(
                 if label == CAPTURE_LABEL {
                     require_session(&state, &request)?;
                 }
-                tauri::async_runtime::spawn_blocking(move || {
-                    crate::clipboard_history::copy_screenshot_image(copied, width, height)
-                })
+                let clipboard_app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || copy_image(&clipboard_app, copied, width, height))
                 .await
                 .map_err(|_| "screenshot:copy-failed")??;
+                operation::stage("screenshot", "copy", "ok");
                 if action == "confirm" || action == "pin" {
                     require_session(&state, &request)?;
                     if preferences().history {
@@ -1160,13 +1435,16 @@ pub(crate) async fn quick_screenshot(
                             result.unwrap_or_else(|_| Err("clipboard:worker-failed".into()))
                         {
                             let _ = app.emit_to(HISTORY_LABEL, "clipboard-history-changed", 0u64);
-                            let _ = app.emit_to("main", "screenshot-error", error);
+                            super::screen_recording::diagnostics::warn_nonblocking(
+                                "TK-SHOT-005", "history-record", "screenshot:history-record-failed", error,
+                            );
                         }
                         require_session(&state, &request)?;
                     }
                     let id = state.sequence.fetch_add(1, Ordering::SeqCst) + 1;
                     let shot = Shot {
                         id,
+                        operation_id: operation::current(),
                         png: Arc::new(bytes),
                         width,
                         height,
@@ -1180,9 +1458,7 @@ pub(crate) async fn quick_screenshot(
                     }
                     finish(&app);
                     let _ = feedback::show(&app, "copied");
-                    if preferences().history {
-                        show_history(&app)?;
-                    }
+                    let _ = show_history(&app, true);
                     if action == "pin" {
                         if let Some(w) =
                             app.get_webview_window(&format!("screenshot-viewer-{}", shot.id))
@@ -1194,6 +1470,35 @@ pub(crate) async fn quick_screenshot(
                 Ok(serde_json::Value::Null)
             }
             .await;
+            if let Err(error) = &result {
+                if !matches!(error.as_str(), "screenshot:expired" | "screenshot:busy" | "screenshot:invalid-request" | "screenshot:forbidden") {
+                    let id = match error.as_str() {
+                        "screenshot:copy-failed" => "TK-SHOT-005",
+                        "screenshot:window-failed" | "screenshot:windows-failed" => "TK-SHOT-002",
+                        "screenshot:capture-failed" => "TK-SHOT-001",
+                        "screenshot:save-failed" => "TK-SHOT-003",
+                        _ => match action {
+                            "ocr" => "TK-SHOT-004",
+                            "pin" if error == "screenshot:viewer-limit" => "TK-SHOT-002",
+                            "save" => "TK-SHOT-003",
+                            _ => "TK-SHOT-005",
+                        },
+                    };
+                    let stage = match action {
+                        "ocr" => "ocr",
+                        "save" => "save",
+                        "pin" if id == "TK-SHOT-002" => "pin",
+                        _ => "clipboard",
+                    };
+                    if action != "ocr" || !error.starts_with("ocr:") {
+                        operation::failure(id, stage, error);
+                        diagnostics::notify_main(&app, operation::current().as_deref(), error);
+                    }
+                }
+            } else {
+                let stage = match action { "copy" | "confirm" => "clipboard", "pin" => "pin", "save" => "save-complete", _ => "ocr-complete" };
+                operation::stage("screenshot", stage, "ok");
+            }
             result
         }
         _ => Err("screenshot:forbidden".into()),
@@ -1222,6 +1527,7 @@ mod tests {
             .unwrap();
         let shot = Shot {
             id: 1,
+            operation_id: None,
             png: Arc::new(bytes.into_inner()),
             width: 1200,
             height: 720,

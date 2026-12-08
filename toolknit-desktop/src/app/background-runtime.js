@@ -1,4 +1,5 @@
-import { CUSTOM_BACKGROUND_STORAGE_KEY, DEFAULT_DARK_BACKGROUND_SRC, initializeDefaultBackground } from './custom-background-default.js';
+import { reportFeatureFailure } from '../platform/feature-diagnostics.js';
+import { backgroundGradientCss, CUSTOM_BACKGROUND_STORAGE_KEY, DEFAULT_DARK_BACKGROUND_SRC, initializeDefaultBackground, normalizeBackgroundGradient } from './custom-background-default.js';
 
 const CUSTOM_BACKGROUND_CHANGE_EVENT = 'toolknit-custom-background-change';
 
@@ -51,6 +52,7 @@ export function createBackgroundRuntime({
     try { parsed = JSON.parse(windowRef?.localStorage?.getItem(CUSTOM_BACKGROUND_STORAGE_KEY) || 'null'); } catch { parsed = null; }
     if (!parsed || typeof parsed !== 'object') return null;
     const type = String(parsed.media_type || parsed.type || '').toLowerCase();
+    if (type === 'gradient') return normalizeBackgroundGradient(parsed);
     if (type !== 'image' && type !== 'video') return null;
     const path = typeof parsed.path === 'string' ? parsed.path.trim() : '';
     const src = typeof parsed.src === 'string' ? parsed.src.trim() : '';
@@ -66,6 +68,7 @@ export function createBackgroundRuntime({
 
   const configKey = config => {
     if (!config) return '';
+    if (config.type === 'gradient') return backgroundGradientCss(config);
     const source = String(config.src || '');
     const fingerprint = source ? `${source.length}:${source.slice(0, 24)}:${source.slice(-24)}` : '';
     return [config.type, config.path, config.name, config.size || '', fingerprint, config.poster].join('|');
@@ -93,6 +96,7 @@ export function createBackgroundRuntime({
     if (runtimeDisposed || !allowCustomBackground()) return '';
     const current = config || refreshConfig();
     if (!current) return '';
+    if (current.type === 'gradient') return backgroundGradientCss(current);
     const key = configKey(current);
     if (runtime.sourceKey === key && runtime.source) return runtime.source;
     if (runtime.sourcePromise && runtime.sourceKey === key) return runtime.sourcePromise;
@@ -105,7 +109,7 @@ export function createBackgroundRuntime({
           const { invoke } = await tauriCorePromise;
           source = await invoke('get_custom_background_media_url', { path: current.path });
         } catch (error) {
-          console.error('Failed to resolve custom background:', error);
+          reportFeatureFailure('background', 'resolve', error);
           try {
             const { invoke } = await tauriCorePromise;
             await invoke('log_custom_background_event', { event: 'resolve-failed' });
@@ -148,7 +152,7 @@ export function createBackgroundRuntime({
         media.pause();
         media.removeAttribute('src');
         media.load();
-      } else media.removeAttribute('src');
+      } else if (media.tagName === 'IMG') media.removeAttribute('src');
     } catch {}
     media.remove();
   };
@@ -157,12 +161,16 @@ export function createBackgroundRuntime({
     if (runtimeDisposed || !allowCustomBackground() || !host || !config || !source || !host.isConnected) return null;
     disposeMedia();
     const token = runtime.mediaToken;
-    const media = documentRef.createElement(config.type === 'video' ? 'video' : 'img');
+    const isGradient = config.type === 'gradient';
+    const media = documentRef.createElement(isGradient ? 'div' : config.type === 'video' ? 'video' : 'img');
     media.className = 'toolknit-custom-background-media';
     media.dataset.backgroundRole = role;
     media.setAttribute('aria-hidden', 'true');
     media.setAttribute('draggable', 'false');
-    if (config.type === 'video') {
+    if (isGradient) {
+      media.classList.add('toolknit-custom-background-gradient');
+      media.style.backgroundImage = source;
+    } else if (config.type === 'video') {
       media.autoplay = true;
       media.loop = true;
       media.muted = true;
@@ -176,13 +184,21 @@ export function createBackgroundRuntime({
     runtime.media = media;
     runtime.mediaRole = role;
     host.appendChild(media);
+    const ready = isGradient ? Promise.resolve(true) : loadMedia(media, source, role, token);
+    return {
+      token,
+      media,
+      ready,
+      dispose: () => disposeMedia(token)
+    };
+  };
+
+  const loadMedia = (media, source, role, token) => new Promise(resolve => {
     let settled = false;
-    let resolveReady;
-    const ready = new Promise(resolve => { resolveReady = resolve; });
     const settle = ok => {
       if (settled || token !== runtime.mediaToken) return;
       settled = true;
-      resolveReady(Boolean(ok));
+      resolve(Boolean(ok));
       if (!ok && isTauri) {
         tauriCorePromise.then(({ invoke }) => invoke('log_custom_background_event', { event: `media-error:${role}` })).catch(() => {});
       }
@@ -199,13 +215,7 @@ export function createBackgroundRuntime({
     } else media.addEventListener('load', handleReady, { once: true });
     media.src = source;
     if (isVideoElement(media)) media.load();
-    return {
-      token,
-      media,
-      ready,
-      dispose: () => { if (token === runtime.mediaToken) disposeMedia(token); }
-    };
-  };
+  });
 
   const syncHome = () => {
     if (runtimeDisposed) return;
@@ -385,8 +395,13 @@ export function createBackgroundRuntime({
     runtime.toolSessions.forEach(session => session.dispose?.());
     runtime.toolSessions.clear();
     disposeMedia();
+    documentRef?.querySelector?.('.app')?.classList.remove('has-custom-background');
   };
+  let customAllowed = allowCustomBackground();
   permanentCleanup.push(onThemeChange(() => {
+    const allowed = allowCustomBackground();
+    if (allowed === customAllowed) return;
+    customAllowed = allowed;
     policyRevision += 1;
     refresh();
   }));

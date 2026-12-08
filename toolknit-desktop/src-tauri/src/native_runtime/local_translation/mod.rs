@@ -24,6 +24,10 @@ fn installed(root: &Path) -> PathBuf { root.join(VERSION) }
 fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Relaxed) { Err("translation:cancelled".into()) } else { Ok(()) }
 }
+fn storage_error(stage: &'static str, error: std::io::Error) -> &'static str {
+    log::warn!(target: "toolknit::translation", "error_id=TK-TRANSLATE-003 stage={stage} reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
+    "translation:storage"
+}
 fn safe_dir(path: &Path) -> Result<(), String> {
     for ancestor in path.ancestors() {
     if let Ok(meta) = std::fs::symlink_metadata(ancestor) {
@@ -34,7 +38,7 @@ fn safe_dir(path: &Path) -> Result<(), String> {
         }
     }
     }
-    std::fs::create_dir_all(path).map_err(|_| "translation:storage".into())
+    std::fs::create_dir_all(path).map_err(|error| storage_error("storage-directory", error).into())
 }
 fn regular_size(path: &Path, size: u64) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| {
@@ -83,7 +87,7 @@ struct Progress { phase: String, received: u64, total: u64, source: String }
 enum DownloadSource { #[default] Auto, Official, Accelerated }
 impl DownloadSource {
     fn candidates(self) -> Vec<(&'static str, String)> {
-        vec![("7caiyun", ENGINE_URL.to_string())]
+        crate::platform::dependency_download::resource_candidates("translation/4.0.33/mtranserver.exe")
     }
 }
 #[derive(Default)]
@@ -209,7 +213,8 @@ pub(super) async fn ocr_translation_fixture(dir: &Path, texts: &[String]) -> Res
 mod tests {
     use super::*;
     #[test] fn translation_sources_are_pinned_and_reject_arbitrary_urls() {
-        assert_eq!(DownloadSource::Auto.candidates(),vec![("7caiyun",ENGINE_URL.into())]);
+        assert_eq!(DownloadSource::Auto.candidates(),crate::platform::dependency_download::resource_candidates("translation/4.0.33/mtranserver.exe"));
+        assert_eq!(DownloadSource::Auto.candidates()[0].1, ENGINE_URL);
         assert_eq!(DownloadSource::Official.candidates(), DownloadSource::Auto.candidates());
         assert_eq!(DownloadSource::Accelerated.candidates(), DownloadSource::Auto.candidates());
         assert!(serde_json::from_value::<Request>(serde_json::json!({"action":"install"})).is_ok());
