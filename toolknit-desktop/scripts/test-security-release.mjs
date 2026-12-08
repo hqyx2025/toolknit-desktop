@@ -78,8 +78,8 @@ for (const workflowPath of ['.github/workflows/ci.yml', '.github/workflows/relea
     }
   }
 }
-const ciWorkflow = read('.github/workflows/ci.yml');
-const releaseWorkflow = read('.github/workflows/release.yml');
+const ciWorkflow = read('.github/workflows/ci.yml').replaceAll('\r\n', '\n');
+const releaseWorkflow = read('.github/workflows/release.yml').replaceAll('\r\n', '\n');
 const browserWorkflow = read('.github/workflows/browser-smoke.yml');
 for (const [name, workflow] of [['CI', ciWorkflow], ['Release', releaseWorkflow]]) {
   check(/\n  browser-smoke:\n(?:[^\n]*\n)*?    uses: \.\/\.github\/workflows\/browser-smoke\.yml/.test(workflow), `${name} must execute the browser workflow`);
