@@ -28,8 +28,10 @@ try {
     const page=await context.newPage();page.setDefaultTimeout(15000);
     page.on('pageerror',error=>report.errors.push(error.message));
     const measureFonts=trackBrowserFonts(page);
+    let releaseExtraFont;
     if(report.extraFont) {
-      await page.route('**/assets/performance-budget-extra.woff2',async route=>{await new Promise(resolve=>setTimeout(resolve,900));await route.fulfill({contentType:'font/otf',body:await readFile('public/assets/fonts/Montserrat-Regular.otf')});});
+      const startupMeasured = new Promise(resolve => { releaseExtraFont = resolve; });
+      await page.route('**/assets/performance-budget-extra.woff2',async route=>{await startupMeasured;await route.fulfill({contentType:'font/otf',body:await readFile('public/assets/fonts/Montserrat-Regular.otf')});});
       await page.addInitScript(()=>{window.__fontBudgetProbe=new FontFace('PerformanceBudgetProbe','url("/assets/performance-budget-extra.woff2")').load();});
     }
     await page.addInitScript(({key,appearance})=>localStorage.setItem(key,JSON.stringify(appearance)),{key:APPEARANCE_STORAGE_KEY,appearance:normalizeThemeConfig({mode:'light'})});
@@ -40,6 +42,7 @@ try {
       await page.waitForFunction(()=>!document.querySelector('#appStartupMask')&&!document.querySelector('.app')?.inert&&document.querySelector('#homeToolGrid [data-home-tool]'));
       await settle(page);
       const startupMs=await page.evaluate(()=>performance.now());
+      releaseExtraFont?.();
       const start=await page.evaluate(()=>performance.now());
       await page.keyboard.press('Control+k');await page.locator('#quickLauncherOverlay.visible').waitFor();
       await page.locator('[data-launcher-query]').fill('pdf-editor');
@@ -52,7 +55,7 @@ try {
       report.samples.push({sample,startupMs,firstToolMs,startupFontBytes,startupFonts:measuredFonts.resources,resources:await page.evaluate(startupMs=>performance.getEntriesByType('resource').map(row=>({name:new URL(row.name).pathname,startTime:row.startTime,duration:row.duration,bytes:row.decodedBodySize,requestedBeforeStartupReady:row.startTime<=startupMs})),startupMs)});
       await page.screenshot({path:path.join(output,`sample-${sample}.png`)});
     }catch(error){await page.screenshot({path:path.join(output,`failure-${sample}.png`)}).catch(()=>{});throw error;}
-    finally{await context.close();}
+    finally{releaseExtraFont?.();await context.close();}
   }
   Object.assign(report,checkBrowser(report.samples,budget));
   report.failures.push(...report.errors);
