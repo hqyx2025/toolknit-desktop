@@ -81,7 +81,7 @@ async function fixture(lang = 'zh') {
         if (action === 'defaultVideoPath') return hold('defaultPath', 'C:/Videos/output.mp4');
         if (action === 'playHistory') return hold('player', null);
         if (action === 'estimateTargetSize') return hold('estimate', { quality: 'targetQualityStandard', estimatedBytes: 80000000 });
-        if (action === 'exportTargetSize') return { bytes: 80000000 };
+        if (action === 'exportTargetSize') return hold('export', { bytes: 80000000 });
         return null;
       }
     });
@@ -157,6 +157,19 @@ const cases = [
     await page.evaluate(async () => { qa.available = true; await qa.gates[0].openFn(); });
     assert.equal(await page.evaluate(() => qa.calls.find(call => call.action === 'exportChapters').inputPath), 'C:/Videos/clip-1.mp4');
     assert.equal(await page.evaluate(() => qa.saved), 1);
+  }],
+  ['closing the review lets a submitted export finish', async page => {
+    await page.evaluate(() => qa.holds.push('export'));
+    await page.locator('[data-rec-estimate-target]').click();
+    await page.waitForFunction(() => !q('export-target').disabled);
+    await page.locator('[data-rec-export-target]').click();
+    await page.waitForFunction(() => qa.pending('export'));
+    await page.evaluate(() => qa.review.close());
+    assert.equal(await page.locator('[data-rec-review-panel]').isHidden(), true);
+    assert.equal(await page.evaluate(() => qa.pending('export')), true);
+    await page.evaluate(() => qa.release('export', { bytes: 80000000 }));
+    await page.waitForFunction(() => qa.saved === 1);
+    assert.equal(await page.locator('[data-rec-review-panel]').isHidden(), true);
   }],
   ['closing the review while the save dialog is open cannot start an export', async page => {
     await page.evaluate(() => qa.holds.push('saveDialog'));

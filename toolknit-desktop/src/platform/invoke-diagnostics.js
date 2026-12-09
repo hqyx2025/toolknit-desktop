@@ -16,7 +16,7 @@ const BATCH_CODES = new Map([
 const RECORDING_CODES = new Set([
   'captureFailed', 'previewFailed', 'sourcesFailed', 'noSources', 'unsupported', 'unavailable',
   'needsFfmpeg', 'saveFailed', 'fileExists', 'savedTemporary', 'diskSpaceFailed', 'lowSpace', 'historyUnavailable', 'historyFileUnavailable',
-  'historyDeleteFailed', 'historyRevealFailed', 'playFailed', 'audioMeterUnavailable', 'profilesFailed',
+  'historyDeleteFailed', 'historyIdentityMismatch', 'historyRevealFailed', 'playFailed', 'audioMeterUnavailable', 'profilesFailed',
   'recoveryFailed', 'recoverySourceUnavailable', 'invalidVideoOutput', 'maskGeometryChanged', 'toolbarExclusionFailed',
   'audioFailed', 'audioInterrupted', 'applicationAudioFailed', 'systemSoundFailed', 'microphoneFailed',
   'invalidPath', 'lowSpaceStopped', 'savedInterrupted', 'recoveryUnavailable', 'videoEncoderUnavailable', 'nativeEncoderUnavailable',

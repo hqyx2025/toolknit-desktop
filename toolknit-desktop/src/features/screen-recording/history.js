@@ -149,7 +149,7 @@ export function createRecordingHistory({ element, call, t, getLang, clock, displ
     } catch (reason) {
       if (!isCurrent(session)) return;
       if (historyAction === 'deleteHistory') {
-        const key = reason === 'historyUnavailable' || reason === 'historyFileUnavailable'
+        const key = ['historyUnavailable', 'historyFileUnavailable', 'historyIdentityMismatch'].includes(reason)
           ? reason : 'historyDeleteFailed';
         doc.defaultView?.showToast?.(tr(key), { kind: 'error' });
         return;

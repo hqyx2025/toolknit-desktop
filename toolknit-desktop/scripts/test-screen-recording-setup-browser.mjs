@@ -24,6 +24,12 @@ async function fixture(lang) {
   const page = await browser.newPage({ viewport: { width: 1024, height: 900 } });
   page.setDefaultTimeout(6000);
   page.on('pageerror', error => errors.push(error.message));
+  // Native JSON imports require a JSON response. Vite's dev server otherwise
+  // serves the transformed JavaScript module for the dynamic import URL.
+  await page.route('**/src/locales/*.json?import', route => route.fulfill({
+    contentType: 'application/json',
+    path: path.join('src/locales', path.basename(new URL(route.request().url()).pathname))
+  }));
   await page.route('**/setup-fixture', route => route.fulfill({ contentType: 'text/html',
     body: `<!doctype html><html data-tk-auxiliary><head><meta charset="utf-8">${styles}</head><body></body></html>` }));
   await page.goto(server.resolvedUrls.local[0] + 'setup-fixture');
@@ -485,6 +491,17 @@ const cases = [
     await page.evaluate(() => qa.release('deleteHistory', 'historyDeleteFailed', true));
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
     assert.deepEqual(await page.evaluate(() => qa.toasts), []);
+  }],
+  ['a replaced history file retains the entry and explains how to remove it', async page => {
+    await page.evaluate(() => qa.hold('deleteHistory'));
+    await page.locator('[data-history-action="deleteHistory"]').click();
+    await page.waitForFunction(() => qa.pending('deleteHistory'));
+    await page.evaluate(() => qa.release('deleteHistory', 'historyIdentityMismatch', true));
+    await page.waitForFunction(() => qa.toasts.length === 1);
+    const [message, options] = await page.evaluate(() => qa.toasts[0]);
+    assert.match(message, /移除历史|Remove from history/);
+    assert.equal(options.kind, 'error');
+    assert.equal(await page.locator('[data-history-action="removeHistory"]').count(), 1);
   }],
   ['a deletion already submitted refreshes current history when it finishes', async page => {
     await page.evaluate(() => qa.hold('deleteHistory'));

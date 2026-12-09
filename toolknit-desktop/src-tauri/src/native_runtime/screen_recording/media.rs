@@ -203,23 +203,6 @@ pub(super) fn plan_size(input: &Path, target_mb: u32) -> Result<SizePlan, &'stat
     })
 }
 
-struct PassLog(PathBuf);
-
-impl Drop for PassLog {
-    fn drop(&mut self) {
-        for suffix in [
-            "-0.log",
-            "-0.log.mbtree",
-            "-0.log.temp",
-            "-0.log.mbtree.temp",
-        ] {
-            let mut name = self.0.as_os_str().to_owned();
-            name.push(suffix);
-            let _ = fs::remove_file(name);
-        }
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SizeExport {
@@ -244,7 +227,6 @@ pub(super) fn export_size(
         fs::copy(input, &temp.path).map_err(|error| report("sizeExportFailed", error))?;
     } else {
         require_encoder(VideoOutput::default(), true)?;
-        let log = temp.path.with_extension("pass");
         let width = plan.max_height * 16 / 9;
         let filter = format!(
             "scale=w='min(iw,{width})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p",
@@ -254,15 +236,17 @@ pub(super) fn export_size(
         let target_bytes = u64::from(target_mb) * 1_000_000;
         let mut video_kbps = plan.video_kbps;
         for _ in 0..3 {
-            let pass_log = PassLog(log.clone());
             let video_rate = format!("{video_kbps}k");
-            for pass in ["1", "2"] {
-                let mut cmd = ffmpeg()?;
-                cmd.arg("-i")
+            // Single-pass VBV avoids the libx264 second-pass failure in FFmpeg 6.1.1.
+            run(
+                ffmpeg()?
+                    .arg("-i")
                     .arg(input)
                     .args([
                         "-map",
                         "0:v:0",
+                        "-map",
+                        "0:a?",
                         "-vf",
                         &filter,
                         "-c:v",
@@ -271,17 +255,10 @@ pub(super) fn export_size(
                         "veryfast",
                         "-b:v",
                         &video_rate,
-                        "-pass",
-                        pass,
-                        "-passlogfile",
-                    ])
-                    .arg(&pass_log.0);
-                if pass == "1" {
-                    cmd.args(["-an", "-f", "null", "NUL"]);
-                } else {
-                    cmd.args([
-                        "-map",
-                        "0:a?",
+                        "-maxrate:v",
+                        &video_rate,
+                        "-bufsize:v",
+                        &video_rate,
                         "-c:a",
                         "aac",
                         "-b:a",
@@ -289,10 +266,9 @@ pub(super) fn export_size(
                         "-movflags",
                         "+faststart",
                     ])
-                    .arg(&temp.path);
-                }
-                run(&mut cmd, "sizeExportFailed")?;
-            }
+                    .arg(&temp.path),
+                "sizeExportFailed",
+            )?;
             let measured = fs::metadata(&temp.path)
                 .map_err(|error| report("sizeExportFailed", error))?
                 .len();
@@ -1128,6 +1104,7 @@ pub(super) fn recover(id: &str, path: Option<&str>) -> Result<PathBuf, &'static 
 #[cfg(test)]
 mod target_size_tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
     #[ignore = "requires the FFmpeg runtime"]
@@ -1166,6 +1143,7 @@ mod target_size_tests {
         )
         .unwrap();
         let original_bytes = fs::metadata(&input).unwrap().len();
+        let original_hash = Sha256::digest(fs::read(&input).unwrap());
         assert!(original_bytes > 1_000_000);
         let plan = plan_size(&input, 1).unwrap();
         assert!(plan.estimated_bytes <= 1_000_000);
@@ -1173,7 +1151,12 @@ mod target_size_tests {
         let result = export_size(&input, target.to_str().unwrap(), 1).unwrap();
         assert!(result.bytes <= 1_000_000, "exported {} bytes", result.bytes);
         assert!(duration(&result.path).unwrap().abs_diff(plan.duration_ms) <= 80);
-        assert_eq!(fs::metadata(input).unwrap().len(), original_bytes);
+        run(
+            ffmpeg().unwrap().arg("-i").arg(&result.path)
+                .args(["-xerror", "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"]),
+            "sizeExportFailed",
+        ).unwrap();
+        assert_eq!(Sha256::digest(fs::read(&input).unwrap()), original_hash);
         assert_eq!(fs::read_dir(&run_dir).unwrap().count(), 2);
         println!(
             "Target 1 MB: estimated {}, exported {} bytes",

@@ -454,6 +454,46 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[cfg(windows)]
+static ACTIVE_EXPORTS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(windows)]
+struct ActiveExport;
+
+#[cfg(windows)]
+impl ActiveExport {
+    fn begin() -> Result<Self, &'static str> {
+        // Register before reading the update gate. The updater closes its gate
+        // before checking for active work.
+        ACTIVE_EXPORTS.fetch_add(1, Ordering::SeqCst);
+        let export = Self;
+        #[cfg(target_arch = "x86_64")]
+        if super::app_update::blocks_new_work() {
+            return Err("busy");
+        }
+        Ok(export)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ActiveExport {
+    fn drop(&mut self) {
+        ACTIVE_EXPORTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(windows)]
+pub(super) async fn export_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, &'static str> + Send + 'static,
+) -> Result<T, &'static str> {
+    let export = ActiveExport::begin()?;
+    blocking(move || {
+        let _export = export;
+        work()
+    })
+    .await
+}
+
+#[cfg(windows)]
 fn start_profile(app: &AppHandle, id: Option<&str>) -> Result<(), &'static str> {
     let profile = profiles::load(id)?;
     let (source, path) = profile.resolve()?;
@@ -520,6 +560,11 @@ pub(super) fn request_stop(app: &AppHandle) {
 #[cfg(windows)]
 pub(super) fn has_active_recording(app: &AppHandle) -> bool {
     app.state::<RecordingState>().lock().stop.is_some()
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn has_active_exports() -> bool {
+    ACTIVE_EXPORTS.load(Ordering::SeqCst) != 0
 }
 
 fn toggle_pause(app: &AppHandle) {
@@ -1087,7 +1132,7 @@ pub(crate) async fn screen_recording(
             target_mb,
         } => {
             let current = last_recording(&state);
-            let output = blocking(move || {
+            let output = export_blocking(move || {
                 let (input, markers, stable_id) = edit_input(id, current, Some(input_path))?;
                 let output = media::export_size(&input, &path, target_mb)?;
                 let titles = history::titles(stable_id).unwrap_or_default();
@@ -1112,7 +1157,7 @@ pub(crate) async fn screen_recording(
             cuts,
         } => {
             let current = last_recording(&state);
-            let output = blocking(move || {
+            let output = export_blocking(move || {
                 let (input, markers, id) = edit_input(id, current, input_path)?;
                 media::edit(
                     &input,
@@ -1145,7 +1190,7 @@ pub(crate) async fn screen_recording(
                 return Err("invalidTrim");
             }
             let current = last_recording(&state);
-            let output = blocking(move || {
+            let output = export_blocking(move || {
                 let (input, markers, stable_id) = edit_input(id, current, Some(input_path))?;
                 let record_history = stable_id.is_some() || !markers.is_empty();
                 media::edit(
@@ -1171,7 +1216,7 @@ pub(crate) async fn screen_recording(
             output,
         } => {
             let current = last_recording(&state);
-            let output = blocking(move || {
+            let output = export_blocking(move || {
                 let (input, markers, stable_id) = edit_input(id, current, Some(input_path))?;
                 let output = media::burn_subtitles(&input, &path, &subtitles, output)?;
                 if stable_id.is_some() || !markers.is_empty() {
@@ -1215,7 +1260,7 @@ pub(crate) async fn screen_recording(
             opening_title,
         } => {
             let current = last_recording(&state);
-            let output = blocking(move || {
+            let output = export_blocking(move || {
                 let (input, markers, stable_id) = edit_input(id, current, Some(input_path))?;
                 let chapters = media::validate_chapters(chapters, &markers)?;
                 let output =

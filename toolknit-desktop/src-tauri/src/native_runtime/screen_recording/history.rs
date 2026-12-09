@@ -9,6 +9,9 @@ use std::{
 
 const HISTORY_LIMIT: u32 = 50;
 
+#[cfg(windows)]
+mod file_identity;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Entry {
@@ -60,6 +63,10 @@ impl History {
              CREATE TABLE IF NOT EXISTS recording_operations (
                 recording_id INTEGER PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
                 operation_id TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS recording_file_identities (
+                recording_id INTEGER PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+                fingerprint BLOB NOT NULL
              );",
         )?;
         Ok(Self(db))
@@ -97,6 +104,15 @@ impl History {
             params![path, saved_at_ms, duration_ms],
         )?;
         let id = transaction.last_insert_rowid();
+        #[cfg(windows)]
+        if let Ok(file) = file_identity::open(path, false) {
+            if let Ok(fingerprint) = file_identity::fingerprint(&file) {
+                transaction.execute(
+                    "INSERT INTO recording_file_identities (recording_id, fingerprint) VALUES (?1, ?2)",
+                    params![id, &fingerprint[..]],
+                )?;
+            }
+        }
         if let Some(operation_id) = operation_id.filter(|id| super::trace::valid(id)) {
             transaction.execute(
                 "INSERT INTO recording_operations (recording_id, operation_id) VALUES (?1, ?2)",
@@ -180,37 +196,47 @@ impl History {
         Ok(())
     }
 
+    #[cfg(windows)]
     fn delete(&mut self, id: i64) -> Result<(String, bool), &'static str> {
         let transaction = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(report)?;
-        let path: String = transaction
-            .query_row("SELECT path FROM recordings WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
+        let (path, fingerprint): (String, Option<Vec<u8>>) = transaction
+            .query_row(
+                "SELECT r.path, f.fingerprint FROM recordings r
+                 LEFT JOIN recording_file_identities f ON f.recording_id = r.id WHERE r.id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()
             .map_err(report)?
             .ok_or("historyFileUnavailable")?;
-        let exists = match checked_file(&path) {
-            Ok(_) => true,
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
+        let file = match file_identity::open(&path, fingerprint.is_some()) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(report_delete(error)),
         };
+        if let Some(file) = &file {
+            let actual = file_identity::fingerprint(file).map_err(report_delete)?;
+            if fingerprint.as_deref() != Some(&actual[..]) {
+                return Err("historyIdentityMismatch");
+            }
+        }
         transaction
             .execute("DELETE FROM recordings WHERE id = ?1", [id])
             .map_err(report)?;
-        let deleted = if exists {
-            match fs::remove_file(&path) {
-                Ok(()) => true,
-                Err(error) if error.kind() == ErrorKind::NotFound => false,
-                Err(error) => return Err(report_delete(error)),
-            }
-        } else {
-            false
-        };
+        let deleted = file.is_some();
+        if let Some(file) = file {
+            file_identity::delete(file).map_err(report_delete)?;
+        }
         transaction.commit().map_err(report)?;
         Ok((path, deleted))
+    }
+
+    #[cfg(not(windows))]
+    fn delete(&mut self, _id: i64) -> Result<(String, bool), &'static str> {
+        Err("historyIdentityMismatch")
     }
 }
 
@@ -303,6 +329,7 @@ pub(super) fn delete(id: i64) -> Result<(String, bool), &'static str> {
     current_history()?.delete(id)
 }
 
+#[cfg(windows)]
 fn report_delete(error: io::Error) -> &'static str {
     log::warn!("error_id=TK-REC-007 stage=history-delete io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
     "historyDeleteFailed"
@@ -372,6 +399,7 @@ pub(super) fn open(id: i64, reveal: bool) -> Result<(), &'static str> {
 mod tests {
     use super::{file, Chapter, History, HISTORY_LIMIT};
 
+    #[cfg(windows)]
     #[test]
     fn permanent_delete_removes_only_the_selected_file_and_its_history() {
         let root =
@@ -437,6 +465,35 @@ mod tests {
         std::fs::remove_file(&other).unwrap();
         std::fs::remove_file(root.join("screen-recording-history.sqlite3")).unwrap();
         std::fs::remove_dir(invalid).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn permanent_delete_preserves_replacements_and_legacy_files() {
+        let root = crate::test_temp_dir().join(format!("recording-history-identity-{}", std::process::id()));
+        let mut history = History::open(&root).unwrap();
+        let video = root.join("recording.mp4");
+        let original = root.join("moved.mp4");
+        let path = video.to_str().unwrap();
+        std::fs::write(&video, b"original").unwrap();
+        history.record(path, 1, 2000).unwrap();
+        let id = history.list().unwrap()[0].id;
+        std::fs::rename(&video, &original).unwrap();
+        std::fs::write(&video, b"new file").unwrap();
+        assert_eq!(history.delete(id), Err("historyIdentityMismatch"));
+        assert!(history.path(id).unwrap().is_some());
+        assert_eq!(std::fs::read(&video).unwrap(), b"new file");
+        assert_eq!(std::fs::read(&original).unwrap(), b"original");
+        history.0.execute("DELETE FROM recording_file_identities", []).unwrap();
+        assert_eq!(history.delete(id), Err("historyIdentityMismatch"));
+        history.remove(id).unwrap();
+        assert!(history.path(id).unwrap().is_none());
+        assert_eq!(std::fs::read(&video).unwrap(), b"new file");
+        drop(history);
+        std::fs::remove_file(video).unwrap();
+        std::fs::remove_file(original).unwrap();
+        std::fs::remove_file(root.join("screen-recording-history.sqlite3")).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
 

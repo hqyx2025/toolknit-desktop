@@ -3948,6 +3948,7 @@
       "historyDeleted": "Recording entry and source video permanently deleted.",
       "historyMissingRemoved": "The source video is already missing. The history entry was removed.",
       "historyDeleteFailed": "Could not delete the source video. Check file permissions or close any app using the file, then try again.",
+      "historyIdentityMismatch": "The original recording could not be verified. Use Remove from history to clear this entry.",
       "historyUnavailable": "Could not read or update recording history. Refresh to try again.",
       "historyWriteFailed": "The video was saved. Its history entry could not be written.",
       "historyFileUnavailable": "The video file is unavailable at its original location.",

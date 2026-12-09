@@ -221,12 +221,9 @@ pub(super) async fn start(
     }
 
     super::super::super::runner::save_before_quit(window, true).await?;
-    let app = window.app_handle();
-    if super::IS_CONVERTING.load(std::sync::atomic::Ordering::SeqCst)
-        || super::screen_recording::has_active_recording(app)
-    {
-        return Err("update:active-tasks");
-    }
+    super::ensure_no_active_tasks(|| {
+        super::screen_recording::has_active_recording(window.app_handle())
+    })?;
     // Without this explicit byte, a cancelled handoff always leaves the staged
     // installer inert, even if the user quits the application later.
     input.write_u8(COMMIT).await.map_err(|_| INSTALL_ERROR)?;

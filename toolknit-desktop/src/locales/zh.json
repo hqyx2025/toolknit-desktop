@@ -3948,6 +3948,7 @@
       "historyDeleted": "已彻底删除录制记录和源视频。",
       "historyMissingRemoved": "源视频已不存在，已移除录制记录。",
       "historyDeleteFailed": "无法删除源视频。请检查文件权限或关闭正在使用该文件的程序后重试。",
+      "historyIdentityMismatch": "无法确认当前文件是原录像。你可以使用「移除历史」来清除此记录。",
       "historyUnavailable": "无法读取或更新录制历史，请刷新重试。",
       "historyWriteFailed": "视频已保存，写入录制历史失败。",
       "historyFileUnavailable": "视频文件在原位置不可用。",

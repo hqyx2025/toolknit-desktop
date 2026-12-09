@@ -8,17 +8,40 @@ import { trimOcrOwnedFragments } from '../src/features/pdf-to-word/core/ocr-frag
 const realSimHei=GlobalFonts.has('SimHei');
 if(!realSimHei)console.log('Real-SimHei mixed-face counterexamples unavailable; pinned/common-face ownership contracts still run.');
 const fixtureFont=GlobalFonts.registerFromPath('public/assets/fonts/NotoSansSC-Regular.ttf','SimHei');assert(fixtureFont);
+const portableFonts = new Map([
+  ['SimHei', 'GlyphFixtureNoto'],
+  ['SimSun', 'GlyphFixtureAlibaba'],
+]);
+const portableFontKeys = [
+  GlobalFonts.registerFromPath('public/assets/fonts/NotoSansSC-Regular.ttf', portableFonts.get('SimHei')),
+  GlobalFonts.registerFromPath('public/assets/fonts/Alibaba-PuHuiTi-Medium.ttf', portableFonts.get('SimSun')),
+];
+assert(portableFontKeys.every(Boolean));
+
+function createPortableCanvas(width, height) {
+  const canvas = createCanvas(width, height);
+  const context = canvas.getContext('2d');
+  const font = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(context), 'font');
+  // Give both the painter and the matcher the same two outlines without
+  // letting system aliases change the primary mixed-face fixture.
+  Object.defineProperty(context, 'font', {
+    get: () => font.get.call(context),
+    set: value => font.set.call(context, value.replace(/"([^"]+)"/g,
+      (_, family) => `"${portableFonts.get(family) ?? portableFonts.get('SimHei')}"`)),
+  });
+  return canvas;
+}
 try {
 // A small area may use a different CJK face from the dominant line. A drifted
 // comma must not inherit its neighbour's strokes merely because the otherwise
 // strong line cannot be aligned using one uniform face.
 const optionalFangSong=GlobalFonts.has('FangSong');
-if(!optionalFangSong)console.log('Optional real-FangSong outline controls unavailable; SimSun ownership and common-face alignment contracts still run.');
+if(!optionalFangSong)console.log('Optional real-FangSong outline controls unavailable; pinned mixed-face and common-face contracts still run.');
 const optionalKaiTi=GlobalFonts.has('KaiTi');
 if(!optionalKaiTi)console.log('Optional real-KaiTi outline control unavailable; common-face punctuation contracts still run.');
-for(const inner of [...(optionalFangSong?['FangSong']:[]),'SimSun']){
+for(const [inner, makeCanvas] of [['SimSun', createPortableCanvas], ...(optionalFangSong ? [['FangSong', createCanvas]] : [])]){
   const phrase='请在此处核对材料名称、法律条款以及约定事项。',mark=[...phrase].indexOf('、');
-  const canvas=createCanvas(1800,160),ctx=canvas.getContext('2d');
+  const canvas=makeCanvas(1800,160),ctx=canvas.getContext('2d');
   ctx.fillStyle='white';ctx.fillRect(0,0,1800,160);ctx.fillStyle='black';ctx.fontKerning='none';
   const expected=[],words=[];let x=25;
   for(const [i,char]of [...phrase].entries()){
@@ -33,15 +56,16 @@ for(const inner of [...(optionalFangSong?['FangSong']:[]),'SimSun']){
   const pixels=ctx.getImageData(0,0,1800,160).data,line={text:phrase,x:left,y:top,width:right-left,height:bottom-top,words,confidence:.99};
   const before=structuredClone(line),options={line,pixels,width:1800,height:160,sx:3,sy:3,
     tight:{x:left/3,y:top/3,width:(right-left)/3,height:(bottom-top)/3},allowSymbolCorrection:true,
-    inkAt:(x,y)=>pixels[(y*1800+x)*4]<220},fit=createOcrTypography(createCanvas);
+    inkAt:(x,y)=>pixels[(y*1800+x)*4]<220},fit=createOcrTypography(makeCanvas);
   const control=fit({...options,alignmentBudget:{remaining:100000,punctuationFace:{remaining:0,pixelsRemaining:0},
     localMarks:{remaining:0,pixelsRemaining:0,anchorUpgrade:{remaining:0,pixelsRemaining:0}},
     localHan:{remaining:0,pixelsRemaining:0,anchorUpgrade:{remaining:0,pixelsRemaining:0}}}});
   const budget={remaining:100000},result=fit({...options,alignmentBudget:budget});
   const error=output=>Math.max(...output.words.flatMap((c,i)=>['x','y','width','height'].map(k=>Math.abs(c.rect[k]-expected[i][k]/3))));
-  if(realSimHei)assert(error(control)>5,'the real-SimHei control exposes the source ownership defect');
-  else assert(error(result)<=error(control)+.01,'a portable font set may repair the same ink in an earlier pass');
-  assert(error(result)<1,'the independently rendered glyphs retain their actual ink bounds');
+  if(inner === 'FangSong' && realSimHei)assert(error(control)>5,'the real-SimHei control exposes the source ownership defect');
+  else assert(error(result)<=error(control)+.01,'the controlled font set may repair the same ink in an earlier pass');
+  const maxError = error(result);
+  assert(maxError<1,`${inner}: maximum independently painted glyph edge error was ${maxError.toFixed(3)} pt`);
   assert.equal(result.words.map(c=>c.text).join(''),phrase);
   for(let i=0;i<words.length;i++)if(Math.abs(i-mark)>8)assert.deepEqual(result.words[i],control.words[i],'distant inferred styles remain exact');
   // Another installed-font set can repair the same ink in an earlier bounded
@@ -415,4 +439,7 @@ for(const [font,shift] of realSimHei?[['SimSun',-24],...(optionalKaiTi?[['KaiTi'
   assert.deepEqual(line,before);canvas.width=canvas.height=0;
 }
 console.log('OCR glyph alignment: clipped anchors/strokes, mixed-face Han/mark ownership, unchanged remote spelling/styles and bounded fallback passed.');
-} finally { GlobalFonts.remove(fixtureFont); }
+} finally {
+  for (const key of portableFontKeys) GlobalFonts.remove(key);
+  GlobalFonts.remove(fixtureFont);
+}

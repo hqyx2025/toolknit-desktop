@@ -257,10 +257,26 @@ pub(in crate::native_runtime) fn blocks_new_work() -> bool {
 
 struct ApplyGuard;
 
+impl ApplyGuard {
+    fn begin() -> Result<Self, &'static str> {
+        APPLYING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| BUSY)?;
+        Ok(Self)
+    }
+}
+
 impl Drop for ApplyGuard {
     fn drop(&mut self) {
         APPLYING.store(false, Ordering::SeqCst);
     }
+}
+
+fn ensure_no_active_tasks(is_recording: impl FnOnce() -> bool) -> Result<(), &'static str> {
+    if IS_CONVERTING.load(Ordering::SeqCst) || is_recording() || screen_recording::has_active_exports() {
+        return Err("update:active-tasks");
+    }
+    Ok(())
 }
 
 pub(super) async fn apply(window: &WebviewWindow, version: &str) -> Result<(), &'static str> {
@@ -270,14 +286,9 @@ pub(super) async fn apply(window: &WebviewWindow, version: &str) -> Result<(), &
         .as_mut()
         .filter(|item| item.version == version && item.scope == installation.scope)
         .ok_or(UNAVAILABLE)?;
-    APPLYING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .map_err(|_| BUSY)?;
-    let guard = ApplyGuard;
+    let guard = ApplyGuard::begin()?;
     let app = window.app_handle();
-    if IS_CONVERTING.load(Ordering::SeqCst) || screen_recording::has_active_recording(app) {
-        return Err("update:active-tasks");
-    }
+    ensure_no_active_tasks(|| screen_recording::has_active_recording(app))?;
     let result = handoff::start(staged, installation, current, window).await;
     if result == Err(INTEGRITY_ERROR) {
         state.take();
@@ -290,7 +301,33 @@ pub(super) async fn apply(window: &WebviewWindow, version: &str) -> Result<(), &
 
 #[cfg(test)]
 mod tests {
-    use super::parse_version;
+    use super::{ensure_no_active_tasks, parse_version, screen_recording, ApplyGuard};
+    use std::{sync::mpsc, time::Duration};
+
+    #[tokio::test]
+    async fn slow_recording_export_blocks_update_without_an_open_review() {
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (finish, wait) = mpsc::channel();
+        let export = tokio::spawn(screen_recording::export_blocking(move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            Ok(())
+        }));
+        running.await.unwrap();
+
+        // Closing the review does not end the native export. No capture is active.
+        let update = ApplyGuard::begin().unwrap();
+        assert_eq!(ensure_no_active_tasks(|| false), Err("update:active-tasks"));
+        drop(update);
+
+        finish.send(()).unwrap();
+        export.await.unwrap().unwrap();
+
+        let _update = ApplyGuard::begin().unwrap();
+        assert!(ensure_no_active_tasks(|| false).is_ok());
+        assert_eq!(screen_recording::export_blocking(|| Ok(())).await, Err("busy"));
+        assert!(ensure_no_active_tasks(|| false).is_ok());
+    }
 
     #[test]
     fn updater_accepts_canonical_windows_versions_only() {
