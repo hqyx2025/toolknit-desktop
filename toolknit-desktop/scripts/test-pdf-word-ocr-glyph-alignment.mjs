@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
+import { pinnedFontCanvas } from './lib/pdf-word-font-fixture.mjs';
 import { createOcrTypography } from '../src/features/pdf-to-word/adapters/ocr-typography.js';
 import { trimOcrOwnedFragments } from '../src/features/pdf-to-word/core/ocr-fragment-ownership.js';
 
@@ -18,18 +19,7 @@ const portableFontKeys = [
 ];
 assert(portableFontKeys.every(Boolean));
 
-function createPortableCanvas(width, height) {
-  const canvas = createCanvas(width, height);
-  const context = canvas.getContext('2d');
-  const font = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(context), 'font');
-  // Use the same pinned outlines for synthetic scans and glyph matching.
-  Object.defineProperty(context, 'font', {
-    get: () => font.get.call(context),
-    set: value => font.set.call(context, value.replace(/"([^"]+)"/g,
-      (_, family) => `"${portableFonts.get(family) ?? portableFonts.get('SimHei')}"`)),
-  });
-  return canvas;
-}
+const createPortableCanvas = pinnedFontCanvas(portableFonts, portableFonts.get('SimHei'));
 try {
 // A small area may use a different CJK face from the dominant line. A drifted
 // comma must not inherit its neighbour's strokes merely because the otherwise
