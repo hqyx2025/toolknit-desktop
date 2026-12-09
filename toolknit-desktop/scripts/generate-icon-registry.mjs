@@ -32,7 +32,7 @@ export async function iconRegistrySource() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const expected = await iconRegistrySource();
   if (process.argv.includes('--check')) {
-    if (await readFile(destination, 'utf8') !== expected) throw new Error('Icon registry is stale. Run node scripts/generate-icon-registry.mjs.');
+    if ((await readFile(destination, 'utf8')).replaceAll('\r\n', '\n') !== expected) throw new Error('Icon registry is stale. Run node scripts/generate-icon-registry.mjs.');
   } else await writeFile(destination, expected);
   console.log(`Icon registry ${process.argv.includes('--check') ? 'checked' : 'generated'}: ${expected.match(/Object.freeze\(\{ (.*?) \}/)[1].split(', ').length} icons.`);
 }
