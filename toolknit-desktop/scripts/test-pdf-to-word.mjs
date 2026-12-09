@@ -12,7 +12,6 @@ import './test-pdf-word-source-owned-scan-fit.mjs';
 import './test-pdf-word-ocr-latin-recovery.mjs';
 import './test-pdf-word-shorthand-integral.mjs';
 import './test-pdf-word-source-font.mjs';
-import './test-pdf-word-numeric-label.mjs';
 import './test-pdf-word-ocr-small-punctuation.mjs';
 import './test-pdf-word-source-face-boundary.mjs';
 import './test-pdf-word-source-owned-table-fit.mjs';
@@ -124,6 +123,7 @@ import { groupLines } from '../src/features/pdf-to-word/core/text.js';
 // Canvas font registration is process-wide. Removing a font file also removes
 // its other aliases, so these modules must complete one at a time.
 await import('./test-pdf-word-native-fallback.mjs');
+await import('./test-pdf-word-numeric-label.mjs');
 await import('./test-pdf-word-ocr-colons.mjs');
 await import('./test-pdf-word-ocr-writing-lines.mjs');
 await import('./test-pdf-word-ocr-glyph-alignment.mjs');
