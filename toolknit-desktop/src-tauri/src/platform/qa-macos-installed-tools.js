@@ -187,8 +187,9 @@ async ({ runId, reportDirectory }) => {
     const search = await waitFor(() => {
       const app = query('.app');
       const search = query(searchSelector);
-      return app && !app.inert && !query('#appStartupMask') && visible(search) && search;
+      return app && !query('#appStartupMask') && visible(search) && search;
     }, 'the desktop home page', 25000);
+    report.homeInteractive = !query('.app')?.inert;
 
     const catalog = [...document.querySelectorAll('.audio-list-item[data-tool]')];
     const toolIds = [...new Set(catalog.map(card => card.dataset.tool).filter(Boolean))].sort();
