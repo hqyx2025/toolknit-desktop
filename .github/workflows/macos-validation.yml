@@ -160,6 +160,7 @@ jobs:
         if: always() && !cancelled() && steps.runtimes.outcome == 'success' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_dmg))
         id: dmg
         run: |
+          exec > >(tee -a "$TOOLKNIT_MACOS_OUTPUT/dmg-build.log") 2>&1
           npm run tauri build -- --ci --target "$TOOLKNIT_MACOS_TARGET" --bundles app,dmg --no-sign \
             --config "$TOOLKNIT_MACOS_OUTPUT/runtimes/tauri-runtime.conf.json" -- --locked --features qa-devtools
           mkdir -p "$TOOLKNIT_MACOS_OUTPUT/dmg"
@@ -207,6 +208,14 @@ jobs:
           done
           cd "$TOOLKNIT_MACOS_OUTPUT/dmg"
           shasum -a 256 -- *.dmg > SHA256SUMS
+      - name: Upload development DMG build log
+        if: always() && !cancelled() && steps.runtimes.outcome == 'success' && steps.dmg.outcome != 'skipped'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: macos-dmg-log-${{ matrix.arch }}
+          path: toolknit-desktop/tmp/test-runs/macos-ci-${{ matrix.arch }}/dmg-build.log
+          retention-days: 7
+          if-no-files-found: warn
       - name: Upload development DMG
         if: always() && !cancelled() && steps.dmg.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
