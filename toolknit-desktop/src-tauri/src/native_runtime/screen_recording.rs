@@ -1,6 +1,8 @@
 use super::core_runtime::capture_diagnostics as trace;
 use super::quick_screenshot::Rect;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicI32;
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -34,7 +36,7 @@ mod webcam;
 mod windows_capture;
 #[cfg(windows)]
 pub(super) use windows_capture::dispatch_encoder_preflight;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 mod macos_capture;
 use format::VideoOutput;
 use timeline::RecordingTimeline;
@@ -257,6 +259,8 @@ struct Recording {
     volume_count: usize,
     operation_id: Option<String>,
     interruptions: Vec<String>,
+    #[cfg(target_os = "macos")]
+    capture_pid: Option<Arc<AtomicI32>>,
     #[cfg(windows)]
     pending_save_id: Option<String>,
 }
@@ -438,6 +442,18 @@ impl Recording {
 
     fn pause(&mut self) {
         if self.phase == Phase::Recording {
+            #[cfg(target_os = "macos")]
+            if let Some(pid) = self
+                .capture_pid
+                .as_ref()
+                .map(|value| value.load(Ordering::Acquire))
+            {
+                if pid > 0 {
+                    unsafe {
+                        libc::kill(pid, libc::SIGSTOP);
+                    }
+                }
+            }
             trace::worker(self.operation_id.clone(), || {
                 trace::stage("recording", "pause", "ok")
             });
@@ -448,6 +464,18 @@ impl Recording {
 
     fn resume(&mut self) {
         if self.phase == Phase::Paused {
+            #[cfg(target_os = "macos")]
+            if let Some(pid) = self
+                .capture_pid
+                .as_ref()
+                .map(|value| value.load(Ordering::Acquire))
+            {
+                if pid > 0 {
+                    unsafe {
+                        libc::kill(pid, libc::SIGCONT);
+                    }
+                }
+            }
             trace::worker(self.operation_id.clone(), || {
                 trace::stage("recording", "resume", "ok")
             });
@@ -942,7 +970,22 @@ pub(crate) async fn screen_recording(
                     .map_err(|_| "sourcesFailed")??;
                 return Ok(serde_json::json!(sources));
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            {
+                let id = trace::operation(operation_id.as_deref());
+                let region = state.lock().region.clone();
+                let checks = macos_capture::preflight(
+                    &window,
+                    &source,
+                    &path,
+                    audio,
+                    &options,
+                    region.as_ref(),
+                    test_encoder,
+                );
+                return Ok(serde_json::json!({ "operationId": id, "checks": checks }));
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 #[cfg(target_os = "macos")]
                 return Ok(serde_json::to_value(macos_capture::sources(&window)?)
@@ -1549,7 +1592,7 @@ pub(crate) async fn screen_recording(
     Ok(serde_json::json!(status))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn start_with_options(
     _: &AppHandle,
     _: String,
@@ -1558,6 +1601,17 @@ fn start_with_options(
     _: RecordingOptions,
 ) -> Result<(), &'static str> {
     Err("unavailable")
+}
+
+#[cfg(target_os = "macos")]
+fn start_with_options(
+    app: &AppHandle,
+    source: String,
+    path: String,
+    audio: AudioOptions,
+    options: RecordingOptions,
+) -> Result<(), &'static str> {
+    macos_capture::begin(app, source, path, audio, options, None)
 }
 
 #[cfg(windows)]

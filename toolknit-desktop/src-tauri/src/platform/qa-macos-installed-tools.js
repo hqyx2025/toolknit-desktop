@@ -106,6 +106,9 @@ async ({ runId, reportDirectory }) => {
 
   const searchSelector = '#homeToolSearch';
   const overlayOpen = () => query(overlaySelector)?.getAttribute('aria-hidden') === 'false';
+  const visibleToolOverlays = () => [...document.querySelectorAll('[id$="Overlay"]')]
+    .filter(element => element.getAttribute('aria-hidden') === 'false' && visible(element));
+  const smokeTools = {};
   const pageErrors = [];
   const captureError = event => pageErrors.push(String(event.message ?? event.reason));
   window.addEventListener('error', captureError);
@@ -116,6 +119,51 @@ async ({ runId, reportDirectory }) => {
       const search = query(searchSelector);
       return app && !app.inert && !query('#appStartupMask') && visible(search) && search;
     }, 'the desktop home page', 25000);
+
+    const catalog = [...document.querySelectorAll('.audio-list-item[data-tool]')];
+    const toolIds = [...new Set(catalog.map(card => card.dataset.tool).filter(Boolean))].sort();
+    expect(toolIds.length === 93, `Expected 93 catalog tools, found ${toolIds.length}`);
+    for (const id of toolIds) {
+      const start = performance.now();
+      const result = { opened: false, returned: false };
+      smokeTools[id] = result;
+      try {
+        const card = catalog.find(item => item.dataset.tool === id);
+        const title = card?.querySelector('.audio-list-title')?.textContent.trim();
+        expect(title, `Tool ${id} is missing its catalog title`);
+        setValue(search, title);
+        const searchResult = await waitFor(() => {
+          const candidate = query(`[data-home-tool="${id}"]`);
+          return visible(candidate) && candidate;
+        }, `the ${id} launch result`);
+        const overlaysBefore = new Set(visibleToolOverlays());
+        searchResult.click();
+        const activeOverlays = await waitFor(() => {
+          const current = visibleToolOverlays().filter(element => !overlaysBefore.has(element));
+          return current.length ? current : visibleToolOverlays();
+        }, `the ${id} tool surface`, 10000);
+        result.opened = true;
+        const overlay = activeOverlays.at(-1);
+        const close = overlay.querySelector('[data-tool-close], .tool-page-v2-back, [id$="Back"]');
+        if (close && visible(close)) {
+          close.click();
+        } else {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        }
+        await waitFor(() => !visibleToolOverlays().length && visible(search), `the ${id} return to home`, 10000);
+        result.returned = true;
+      } catch (error) {
+        result.error = error.message;
+        const active = visibleToolOverlays();
+        const overlay = active.at(-1);
+        const close = overlay?.querySelector('[data-tool-close], .tool-page-v2-back, [id$="Back"]');
+        if (close && visible(close)) close.click();
+        else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      } finally {
+        result.durationMs = Math.round(performance.now() - start);
+      }
+    }
+
     for (const [id, test] of Object.entries(tests)) {
       const start = performance.now();
       const result = { passed: false };
@@ -150,6 +198,7 @@ async ({ runId, reportDirectory }) => {
   }
 
   report.pageErrors = pageErrors;
+  report.smokeTools = smokeTools;
   try {
     await window.__TAURI_INTERNALS__.invoke('write_unique_file_bytes', {
       directory: reportDirectory,

@@ -25,6 +25,8 @@
 
 当前 Mac 安装版验收为 **0／93**。Apple Silicon 和 Intel 的 [macOS CI](../.github/workflows/macos-validation.yml) 已在 `codex/macos-validation` 启动。首轮源码以公开的 3.5.0 提交 `db3379b` 为底，含 93 个入口和首轮打包改动。两架构的 Playwright WebKit 各通过 22 项，PDF 合并因为排序按钮被画布遮挡失败。已修复工作台样式加载顺序，5 项 PDF 测试在隔离检出的生产构建上经 Windows WebKit 复验通过。双架构 CI 日志和报告放在 `tmp/test-runs/macos-ci-48484444709/`。[GitHub Actions 首轮构建](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48484444709)
 
+最新已完成的 [macOS 构建](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48508173811) 中，Intel Runner 的前端构建、现有 WebKit 回归和原生 `cargo check` 通过，运行时暂存失败，DMG 阶段未执行。Apple Silicon job 以 cancelled 结束。该提交之后，安装版 QA 已扩展为 93 个工具入口的打开／返回 smoke 检查，并单独记录 6 项功能场景；两者都还没有在 macOS Runner 执行。增加运行时暂存日志制品后重跑，并从每个架构的安装版报告逐项记录结果。工具完整验收仍按本文件后续用例执行，不能以入口 smoke 代替功能验收。
+
 | 范围 | 已复现的结果 | 证据与待验收项 |
 | --- | --- | --- |
 | `json-tools`、`xml-tools`、`base64`、`url-codec`、`uuid`、`jwt` | Windows 上的 Playwright WebKit 26.5 逐项通过主流程和异常用例 | `tmp/test-runs/developer-toolbox-webkit-kUKxeM/report.json`。Mac 安装版及系统剪贴板待测 |

@@ -130,21 +130,32 @@ jobs:
         if: always() && !cancelled() && steps.native.outcome == 'success'
         id: runtimes
         run: |
-          runtime="$TOOLKNIT_MACOS_OUTPUT/runtimes"
-          python3 scripts/stage-macos-runtimes.py "$TOOLKNIT_MACOS_ARCH" "$runtime"
-          dylib="$runtime/libonnxruntime.1.22.0.dylib"
-          lipo "$dylib" -verify_arch "$TOOLKNIT_MACOS_ARCH"
-          otool -L "$dylib"
-          python3 -c 'from ctypes import CDLL; import sys; CDLL(sys.argv[1]).OrtGetApiBase' "$dylib"
-          qpdf="$runtime/qpdf-$TOOLKNIT_MACOS_TARGET"
-          install_name_tool -rpath @loader_path/../lib @loader_path/../Frameworks "$qpdf"
-          codesign --force --sign - "$qpdf"
-          python3 scripts/stage-macos-whisper.py "$TOOLKNIT_MACOS_ARCH" "$runtime"
-          export TOOLKNIT_MACOS_QPDF_PATH="$qpdf"
-          export TOOLKNIT_MACOS_QPDF_LIBRARY="$runtime/libqpdf.30.dylib"
-          export TOOLKNIT_MACOS_WHISPER_PATH="$runtime/whisper/MacOS/whisper-cli-$TOOLKNIT_MACOS_TARGET"
-          export TOOLKNIT_MACOS_WHISPER_FRAMEWORKS="$runtime/whisper/Frameworks"
-          npm run test:cli-package
+          set -o pipefail
+          {
+            runtime="$TOOLKNIT_MACOS_OUTPUT/runtimes"
+            python3 scripts/stage-macos-runtimes.py "$TOOLKNIT_MACOS_ARCH" "$runtime"
+            dylib="$runtime/libonnxruntime.1.22.0.dylib"
+            lipo "$dylib" -verify_arch "$TOOLKNIT_MACOS_ARCH"
+            otool -L "$dylib"
+            python3 -c 'from ctypes import CDLL; import sys; CDLL(sys.argv[1]).OrtGetApiBase' "$dylib"
+            qpdf="$runtime/qpdf-$TOOLKNIT_MACOS_TARGET"
+            install_name_tool -rpath @loader_path/../lib @loader_path/../Frameworks "$qpdf"
+            codesign --force --sign - "$qpdf"
+            python3 scripts/stage-macos-whisper.py "$TOOLKNIT_MACOS_ARCH" "$runtime"
+            export TOOLKNIT_MACOS_QPDF_PATH="$qpdf"
+            export TOOLKNIT_MACOS_QPDF_LIBRARY="$runtime/libqpdf.30.dylib"
+            export TOOLKNIT_MACOS_WHISPER_PATH="$runtime/whisper/MacOS/whisper-cli-$TOOLKNIT_MACOS_TARGET"
+            export TOOLKNIT_MACOS_WHISPER_FRAMEWORKS="$runtime/whisper/Frameworks"
+            npm run test:cli-package
+          } 2>&1 | tee "$TOOLKNIT_MACOS_OUTPUT/runtime-stage.log"
+      - name: Upload runtime staging log
+        if: always() && !cancelled() && steps.native.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: macos-runtime-stage-log-${{ matrix.arch }}
+          path: toolknit-desktop/tmp/test-runs/macos-ci-${{ matrix.arch }}/runtime-stage.log
+          retention-days: 7
+          if-no-files-found: warn
       - name: Build development DMG
         if: always() && !cancelled() && steps.runtimes.outcome == 'success' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_dmg))
         id: dmg

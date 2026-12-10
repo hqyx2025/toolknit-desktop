@@ -226,7 +226,7 @@ fn current_history() -> Result<History, &'static str> {
     History::open(&directory).map_err(report)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn record_capture(
     path: &str,
     duration_ms: u64,

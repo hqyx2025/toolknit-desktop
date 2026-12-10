@@ -41,6 +41,7 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
   const quality = find('quality');
   const tracks = find('tracks');
   const storage = overlay.ownerDocument.defaultView;
+  const macOS = /Macintosh|Mac OS X/.test(storage.navigator?.userAgent || '');
   const hasAudio = () => systemSound.checked || microphone.checked;
   const separateTracksSelected = () => systemSound.checked && microphone.checked && tracks.checked;
   let sources = [];
@@ -772,7 +773,7 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
     const separateTracks = separateTracksSelected();
     const recoverable = find('recovery').checked;
     const splitting = Number(find('split-mb').value) > 0;
-    if ((separateTracks || recoverable || splitting || needsEncoding()) && ensureFfmpegAvailable) {
+    if ((macOS || separateTracks || recoverable || splitting || needsEncoding()) && ensureFfmpegAvailable) {
       busy = true;
       render();
       let available;
