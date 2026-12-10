@@ -35,12 +35,12 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - runner: macos-15
-            arch: arm64
-            target: aarch64-apple-darwin
           - runner: macos-15-intel
             arch: x86_64
             target: x86_64-apple-darwin
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
     defaults:
       run:
         working-directory: toolknit-desktop
