@@ -9,13 +9,16 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const runCommand = promisify(execFile);
-const tools = ['json-tools', 'xml-tools', 'base64', 'url-codec', 'uuid', 'jwt'];
+const functionalTools = ['json-tools', 'xml-tools', 'base64', 'url-codec', 'uuid', 'jwt'];
 const [dmgArgument, architecture, ...extra] = process.argv.slice(2);
 assert(dmgArgument && ['arm64', 'x86_64'].includes(architecture) && extra.length === 0,
   'Usage: node scripts/qa-macos-installed-tools.mjs <QA.dmg> <arm64|x86_64>');
 assert.equal(process.platform, 'darwin', 'Installed DMG acceptance requires macOS');
 
 const project = fileURLToPath(new URL('../', import.meta.url));
+const catalog = await readFile(path.join(project, 'index.html'), 'utf8');
+const toolIds = [...new Set([...catalog.matchAll(/\bdata-tool="([\w-]+)"/g)].map(match => match[1]))].sort();
+assert.equal(toolIds.length, 93, 'The installed-app smoke suite expects the 93-tool catalog');
 const runsPath = path.join(project, 'tmp', 'test-runs');
 await mkdir(runsPath, { recursive: true });
 const runs = await realpath(runsPath);
@@ -27,7 +30,17 @@ console.log(`Installed macOS acceptance evidence: ${runDirectory}`);
 const mount = path.join(runDirectory, 'volume');
 const appData = path.join(runDirectory, 'app-data');
 const nativeReport = path.join(runDirectory, 'native-report.json');
-const report = { runId, architecture, tools: {}, passed: false };
+const report = {
+  runId,
+  architecture,
+  installedAcceptance: {
+    surfaceSmoke: { status: 'not-run', total: toolIds.length },
+    functionalScenarios: { status: 'not-run', coverage: 'partial', covered: functionalTools.length, total: toolIds.length }
+  },
+  tools: {},
+  smokeTools: {},
+  passed: false
+};
 const env = { ...process.env, TMPDIR: runs, TEMP: runs, TMP: runs };
 delete env.TOOLKNIT_QA_DEBUG_PORT;
 const commandOptions = { cwd: runDirectory, env, timeout: 120_000 };
@@ -149,15 +162,26 @@ try {
   report.source = received.source;
   report.userAgent = received.userAgent;
   report.tools = received.tools;
+  report.smokeTools = received.smokeTools;
   report.pageErrors = received.pageErrors;
   assert(!received.error, received.error);
-  assert.deepEqual(Object.keys(received.tools).sort(), tools.slice().sort(), 'Native receipt must cover all six tools');
-  for (const id of tools) {
+  assert.deepEqual(Object.keys(received.smokeTools).sort(), toolIds, 'Native receipt must include a launch/return smoke result for every catalog tool');
+  for (const id of toolIds) {
+    const result = received.smokeTools[id];
+    console.log(`${result.opened && result.returned ? 'SMOKE PASS' : 'SMOKE FAIL'} ${id}${result.error ? ` — ${result.error}` : ''}`);
+  }
+  const smokeFailures = toolIds.filter(id => received.smokeTools[id].opened !== true || received.smokeTools[id].returned !== true);
+  assert.deepEqual(smokeFailures, [], 'One or more installed tool surfaces failed launch/return smoke checks');
+  report.installedAcceptance.surfaceSmoke.status = 'passed';
+
+  assert.deepEqual(Object.keys(received.tools).sort(), functionalTools.slice().sort(), 'Native receipt must contain all six detailed functional checks');
+  for (const id of functionalTools) {
     const result = received.tools[id];
-    console.log(`${result.passed === true ? 'PASS' : 'FAIL'} ${id}${result.error ? ` — ${result.error}` : ''}`);
+    console.log(`${result.passed === true ? 'FUNCTIONAL PASS' : 'FUNCTIONAL FAIL'} ${id}${result.error ? ` — ${result.error}` : ''}`);
   }
   assert.deepEqual(received.pageErrors, [], 'The packaged page logged unhandled errors');
-  assert.deepEqual(tools.filter(id => received.tools[id].passed !== true), [], 'One or more tools failed installed app acceptance');
+  assert.deepEqual(functionalTools.filter(id => received.tools[id].passed !== true), [], 'One or more detailed functional scenarios failed');
+  report.installedAcceptance.functionalScenarios.status = 'passed';
   report.passed = true;
 } catch (error) {
   report.error = error.message;
