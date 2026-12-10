@@ -972,25 +972,11 @@ pub(crate) async fn screen_recording(
             }
             #[cfg(target_os = "macos")]
             {
-                let id = trace::operation(operation_id.as_deref());
-                let region = state.lock().region.clone();
-                let checks = macos_capture::preflight(
-                    &window,
-                    &source,
-                    &path,
-                    audio,
-                    &options,
-                    region.as_ref(),
-                    test_encoder,
-                );
-                return Ok(serde_json::json!({ "operationId": id, "checks": checks }));
+                let sources = macos_capture::sources(&window)?;
+                return Ok(serde_json::to_value(sources).map_err(|_| "sourcesFailed")?);
             }
             #[cfg(not(any(windows, target_os = "macos")))]
             {
-                #[cfg(target_os = "macos")]
-                return Ok(serde_json::to_value(macos_capture::sources(&window)?)
-                    .map_err(|_| "sourcesFailed")?);
-                #[cfg(not(target_os = "macos"))]
                 return Err("unavailable");
             }
         }
@@ -1056,7 +1042,22 @@ pub(crate) async fn screen_recording(
                 .await?;
                 return Ok(serde_json::json!({ "operationId": id, "checks": checks }));
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            {
+                let id = trace::operation(operation_id.as_deref());
+                let region = state.lock().region.clone();
+                let checks = macos_capture::preflight(
+                    &window,
+                    &source,
+                    &path,
+                    audio,
+                    &options,
+                    region.as_ref(),
+                    test_encoder,
+                );
+                return Ok(serde_json::json!({ "operationId": id, "checks": checks }));
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 let _ = (source, path, audio, options, operation_id, test_encoder);
                 return Err("unavailable");
