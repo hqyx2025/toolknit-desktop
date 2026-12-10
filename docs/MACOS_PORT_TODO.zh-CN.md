@@ -31,6 +31,8 @@
 
 验证分支后续运行 [48541056483](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48541056483) 的 Intel 前端构建、WebKit 回归和原生 `cargo check` 通过，Whisper CLI 运行时暂存因可执行文件仍引用构建目录的 `@loader_path/../Frameworks` 而失败，DMG 未生成。现已在 CLI 暂存阶段按最终目录修正动态库引用并新增 `otool -L` 包路径断言。Windows 上 `npm run test:cli-package` 通过，macOS 双架构运行时暂存、DMG 构建和安装版验收待新 CI 运行确认。安装版工具验收仍为 **0／93**。
 
+安装版验收驱动已增加 `pdf-page-number` 的功能场景，使用合成三页 PDF 通过打包 App 的真实文件输入控件导入，验证越界页面范围反馈、设置中文页码并导出到隔离目录，再从导出的 PDF 检查页数和“第 7 页”至“第 9 页”文本。该脚本及报告字段已接入，核心与工具契约测试在 Windows 通过；必须等待 macOS DMG CI 执行并读取报告后，才能将此工具计为已验收。当前已配置 7 个详细功能场景，完整工具安装版验收仍为 **0／93**。
+
 | 范围 | 已复现的结果 | 证据与待验收项 |
 | --- | --- | --- |
 | `json-tools`、`xml-tools`、`base64`、`url-codec`、`uuid`、`jwt` | Windows 上的 Playwright WebKit 26.5 四次逐项通过主流程和异常用例 | `toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-9EkQzN/report.json`。Mac 安装版及系统剪贴板待测 |

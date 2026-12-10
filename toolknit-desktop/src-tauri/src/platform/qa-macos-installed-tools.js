@@ -104,6 +104,61 @@ async ({ runId, reportDirectory }) => {
     }
   };
 
+  async function checkPdfPageNumber(search) {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    await invoke('set_output_root', { outputDir: reportDirectory });
+    const inputBytes = await invoke('read_file_bytes', {
+      path: `${reportDirectory}/pdf-page-number-input.pdf`
+    });
+    const file = new File([Uint8Array.from(inputBytes)], 'macOS 验收输入.pdf', { type: 'application/pdf' });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+
+    setValue(search, query('.audio-list-item[data-tool="pdf-page-number"] .audio-list-title').textContent.trim());
+    const card = await waitFor(() => {
+      const result = query('[data-home-tool="pdf-page-number"]');
+      return visible(result) && result;
+    }, 'the PDF page numbering launch result');
+    card.click();
+    const overlay = query('#pdfPageNumberOverlay');
+    await waitFor(() => overlay?.classList.contains('visible'), 'the PDF page numbering tool');
+    const input = query('#pdfPageNumberFileInput');
+    Object.defineProperty(input, 'files', { configurable: true, value: transfer.files });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => document.querySelectorAll('#pdfPageNumberOverlay .pdf-page-number-page-item').length === 3
+      && !query('#pdfPageNumberExport').disabled, 'the imported three-page PDF');
+
+    const scope = query('#pdfPageNumberScope');
+    scope.value = 'custom';
+    scope.dispatchEvent(new Event('change', { bubbles: true }));
+    setValue(query('#pdfPageNumberCustomRange'), '4-5');
+    await waitFor(() => query('#pdfPageNumberSettingStatus')?.classList.contains('is-error'), 'invalid page-range feedback');
+    const invalidRangeRejected = query('#pdfPageNumberSettingStatus').classList.contains('is-error');
+    expect(query('#pdfPageNumberExport').disabled === false, 'An invalid range unexpectedly changed document availability');
+
+    scope.value = 'all';
+    scope.dispatchEvent(new Event('change', { bubbles: true }));
+    setValue(query('#pdfPageNumberStart'), '7');
+    const preset = query('#pdfPageNumberTemplatePreset + .tool-custom-select button');
+    preset.click();
+    const menuId = preset.getAttribute('aria-controls');
+    await waitFor(() => query(`#${menuId} [data-tool-select-value="chinese"]`), 'the Chinese numbering template option');
+    query(`#${menuId} [data-tool-select-value="chinese"]`).click();
+    setValue(query('#pdfPageNumberOutputName'), 'macos-page-number-acceptance');
+    query('#pdfPageNumberExport').click();
+    await waitFor(() => query('#pdfPageNumberSuccessOverlay')?.classList.contains('visible'), 'the exported numbered PDF');
+    const outputPath = query('#pdfPageNumberSuccessPath').textContent.trim();
+    expect(outputPath.endsWith('/PDF_Page_Number/macos-page-number-acceptance.pdf'), `Unexpected output path: ${outputPath}`);
+    report.tools['pdf-page-number'] = {
+      passed: true,
+      inputPages: 3,
+      invalidRangeRejected,
+      outputPath
+    };
+    query('#pdfPageNumberSuccessOk').click();
+    await waitFor(() => !overlay.classList.contains('visible') && visible(search), 'return from the PDF page numbering tool');
+  }
+
   const searchSelector = '#homeToolSearch';
   const overlayOpen = () => query(overlaySelector)?.getAttribute('aria-hidden') === 'false';
   const visibleToolOverlays = () => [...document.querySelectorAll('[id$="Overlay"]')]
@@ -187,6 +242,19 @@ async ({ runId, reportDirectory }) => {
         if (overlayOpen()) tool('[data-dev-close]')?.click();
       } finally {
         result.durationMs = Math.round(performance.now() - start);
+      }
+    }
+    {
+      const start = performance.now();
+      const result = { passed: false };
+      report.tools['pdf-page-number'] = result;
+      try {
+        await checkPdfPageNumber(search);
+        Object.assign(result, report.tools['pdf-page-number'], { durationMs: Math.round(performance.now() - start) });
+      } catch (error) {
+        result.error = error.message;
+        const overlay = query('#pdfPageNumberOverlay');
+        overlay?.querySelector('#pdfPageNumberBack')?.click();
       }
     }
     setValue(search, '');

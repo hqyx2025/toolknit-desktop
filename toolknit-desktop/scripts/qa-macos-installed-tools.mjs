@@ -7,9 +7,11 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { withPdf } from '../cli/lib/pdf-headless.mjs';
 
 const runCommand = promisify(execFile);
-const functionalTools = ['json-tools', 'xml-tools', 'base64', 'url-codec', 'uuid', 'jwt'];
+const functionalTools = ['json-tools', 'xml-tools', 'base64', 'url-codec', 'uuid', 'jwt', 'pdf-page-number'];
 const [dmgArgument, architecture, ...extra] = process.argv.slice(2);
 assert(dmgArgument && ['arm64', 'x86_64'].includes(architecture) && extra.length === 0,
   'Usage: node scripts/qa-macos-installed-tools.mjs <QA.dmg> <arm64|x86_64>');
@@ -35,7 +37,8 @@ const report = {
   architecture,
   installedAcceptance: {
     surfaceSmoke: { status: 'not-run', total: toolIds.length },
-    functionalScenarios: { status: 'not-run', coverage: 'partial', covered: functionalTools.length, total: toolIds.length }
+    functionalScenarios: { status: 'not-run', coverage: 'partial', covered: functionalTools.length, total: toolIds.length },
+    toolDetails: { status: 'not-run', tools: ['pdf-page-number'] }
   },
   tools: {},
   smokeTools: {},
@@ -128,6 +131,14 @@ try {
   assert(imageInfo.isFile() && dmg.toLowerCase().endsWith('.dmg'), 'Expected a DMG file');
   report.image = { path: dmg, bytes: imageInfo.size, sha256: await sha256(dmg) };
   await Promise.all([mkdir(mount), mkdir(appData)]);
+  const inputPdf = path.join(runDirectory, 'pdf-page-number-input.pdf');
+  const inputDocument = await PDFDocument.create();
+  const inputFont = await inputDocument.embedFont(StandardFonts.Helvetica);
+  for (const label of ['First', 'Second', 'Third']) {
+    const page = inputDocument.addPage([360, 480]);
+    page.drawText(label, { x: 24, y: 440, size: 18, font: inputFont });
+  }
+  await writeFile(inputPdf, await inputDocument.save());
   await command('/usr/bin/hdiutil', ['verify', dmg]);
   await command('/usr/bin/hdiutil', ['attach', dmg, '-readonly', '-nobrowse', '-mountpoint', mount]);
   mounted = true;
@@ -179,6 +190,21 @@ try {
     const result = received.tools[id];
     console.log(`${result.passed === true ? 'FUNCTIONAL PASS' : 'FUNCTIONAL FAIL'} ${id}${result.error ? ` — ${result.error}` : ''}`);
   }
+  const pageNumber = received.tools['pdf-page-number'];
+  assert.equal(pageNumber.invalidRangeRejected, true, 'PDF page numbering must report an invalid out-of-bounds range');
+  const expectedOutput = path.join(runDirectory, 'PDF_Page_Number', 'macos-page-number-acceptance.pdf');
+  assert.equal(await realpath(pageNumber.outputPath), expectedOutput, 'Numbered PDF was written to the isolated QA output folder');
+  const numberedPdfBytes = await readFile(expectedOutput);
+  await withPdf(numberedPdfBytes, async document => {
+    assert.equal(document.numPages, 3, 'Numbering must preserve the input PDF page count');
+    for (let number = 7; number <= 9; number += 1) {
+      const page = await document.getPage(number - 6);
+      const { items } = await page.getTextContent();
+      assert.ok(items.some(item => item.str.replace(/\s/g, '') === `第${number}页`),
+        `The exported PDF must contain page number ${number}`);
+    }
+  });
+  report.installedAcceptance.toolDetails.status = 'passed';
   assert.deepEqual(received.pageErrors, [], 'The packaged page logged unhandled errors');
   assert.deepEqual(functionalTools.filter(id => received.tools[id].passed !== true), [], 'One or more detailed functional scenarios failed');
   report.installedAcceptance.functionalScenarios.status = 'passed';

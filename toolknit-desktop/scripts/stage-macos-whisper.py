@@ -134,6 +134,9 @@ def main():
     source = output / f"whisper.cpp-{COMMIT}"
     install = build(source, output, args.architecture)
     libraries, cli = stage_binaries(install, output, args.architecture)
+    whisper_license = runtime / "licenses" / "whisper" / "LICENSE"
+    whisper_license.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source / "LICENSE", whisper_license)
 
     config_path = runtime / "tauri-runtime.conf.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
