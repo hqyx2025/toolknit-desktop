@@ -33,6 +33,8 @@
 
 安装版验收驱动已增加 `pdf-page-number` 的功能场景，使用合成三页 PDF 通过打包 App 的真实文件输入控件导入，验证越界页面范围反馈、设置中文页码并导出到隔离目录，再从导出的 PDF 检查页数和“第 7 页”至“第 9 页”文本。该脚本及报告字段已接入，核心与工具契约测试在 Windows 通过；必须等待 macOS DMG CI 执行并读取报告后，才能将此工具计为已验收。当前已配置 7 个详细功能场景，完整工具安装版验收仍为 **0／93**。
 
+运行 [48555463735](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48555463735) 已通过 Intel 前端、WebKit、原生编译、Whisper／qpdf／ONNX 运行时暂存和 DMG 构建。安装版脚本因工作流尚未卸载外层 DMG，就再次挂载同一镜像而遇到 `hdiutil: attach failed - Resource busy`。已将安装版 QA 移至外层卸载之后，并添加 DMG 步骤日志制品以供后续故障定位。该修复及 macOS 安装版功能报告尚待新 CI 执行，验收仍为 **0／93**。
+
 | 范围 | 已复现的结果 | 证据与待验收项 |
 | --- | --- | --- |
 | `json-tools`、`xml-tools`、`base64`、`url-codec`、`uuid`、`jwt` | Windows 上的 Playwright WebKit 26.5 四次逐项通过主流程和异常用例 | `toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-9EkQzN/report.json`。Mac 安装版及系统剪贴板待测 |

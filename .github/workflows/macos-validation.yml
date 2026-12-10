@@ -202,9 +202,9 @@ jobs:
             "$qpdf" "$source_pdf" --encrypt synthetic-input synthetic-owner 256 -- "$TOOLKNIT_MACOS_OUTPUT/encrypted.pdf"
             "$qpdf" --password=synthetic-input --decrypt "$TOOLKNIT_MACOS_OUTPUT/encrypted.pdf" "$TOOLKNIT_MACOS_OUTPUT/decrypted.pdf"
             "$qpdf" --check "$TOOLKNIT_MACOS_OUTPUT/decrypted.pdf"
-            node scripts/qa-macos-installed-tools.mjs "$image" "$TOOLKNIT_MACOS_ARCH"
             hdiutil detach "$mount"
             trap - EXIT
+            node scripts/qa-macos-installed-tools.mjs "$image" "$TOOLKNIT_MACOS_ARCH"
             cp "$image" "$TOOLKNIT_MACOS_OUTPUT/dmg/"
           done
           cd "$TOOLKNIT_MACOS_OUTPUT/dmg"
