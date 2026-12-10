@@ -234,6 +234,21 @@ pub(super) fn get_whisper_cli_path() -> Result<std::path::PathBuf, String> {
     };
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let exe_dir = exe.parent().ok_or("Cannot find executable directory")?;
+    #[cfg(target_os = "macos")]
+    {
+        use crate::platform::runtime_discovery;
+        let package_dirs = runtime_discovery::macos_system_bins()
+            .into_iter()
+            .map(std::path::Path::to_path_buf)
+            .chain(runtime_discovery::path_directories());
+        if let Some(path) = macos_whisper_bundled_path(exe_dir, "MacOS", executable)
+            .into_iter()
+            .chain(package_dirs.map(|directory| directory.join(executable)))
+            .find(|path| runtime_discovery::is_executable(path))
+        {
+            return Ok(path);
+        }
+    }
     let bundled = exe_dir
         .join("resources")
         .join("whisper")
@@ -271,6 +286,12 @@ pub(super) fn get_whisper_library_path() -> Result<std::path::PathBuf, String> {
     };
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let exe_dir = exe.parent().ok_or("Cannot find executable directory")?;
+    #[cfg(target_os = "macos")]
+    if let Some(path) =
+        macos_whisper_bundled_path(exe_dir, "Frameworks", library).filter(|path| path.is_file())
+    {
+        return Ok(path);
+    }
     let bundled = exe_dir
         .join("resources")
         .join("whisper")
@@ -289,6 +310,17 @@ pub(super) fn get_whisper_library_path() -> Result<std::path::PathBuf, String> {
         return Ok(source_resource);
     }
     Err("Offline transcription engine is unavailable. Please reinstall ToolKnit.".to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_whisper_bundled_path(
+    exe_dir: &std::path::Path,
+    directory: &str,
+    name: &str,
+) -> Option<std::path::PathBuf> {
+    let contents = exe_dir.parent()?;
+    (exe_dir.file_name()? == "MacOS" && contents.file_name()? == "Contents")
+        .then(|| contents.join(directory).join(name))
 }
 
 // ===== Teleprompter live offline recognition =====

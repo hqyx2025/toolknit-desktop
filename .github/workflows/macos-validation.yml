@@ -78,6 +78,9 @@ jobs:
       - name: Verify text, calculator and productivity tools in Playwright WebKit
         if: success() || failure()
         run: node scripts/test-text-calculator-webkit.mjs
+      - name: Verify platform window contracts
+        if: success() || failure()
+        run: node scripts/test-window-controls-browser.mjs
       - name: Verify image exports in Playwright WebKit
         if: success() || failure()
         run: node scripts/test-image-tools-webkit.mjs
@@ -94,17 +97,23 @@ jobs:
             toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-*/*.png
             toolknit-desktop/tmp/test-runs/text-calculator-webkit-*/report.json
             toolknit-desktop/tmp/test-runs/text-calculator-webkit-*/*.png
+            toolknit-desktop/tmp/test-runs/window-controls-browser-*/browser.json
+            toolknit-desktop/tmp/test-runs/window-controls-browser-*/*.png
             toolknit-desktop/tmp/test-runs/image-tools-webkit-*/report.json
             toolknit-desktop/tmp/test-runs/image-tools-webkit-*/*.png
             toolknit-desktop/tmp/test-runs/pdf-tools-webkit-*/report.json
             toolknit-desktop/tmp/test-runs/pdf-tools-webkit-*/*.png
+          toolknit-desktop/tmp/test-runs/macos-installed-tools-*/report.json
+          toolknit-desktop/tmp/test-runs/macos-installed-tools-*/native-report.json
+          toolknit-desktop/tmp/test-runs/macos-installed-tools-*/app-stdout.log
+          toolknit-desktop/tmp/test-runs/macos-installed-tools-*/app-stderr.log
           retention-days: 7
           if-no-files-found: warn
       - name: Check native compilation
         if: always() && !cancelled() && steps.frontend.outcome == 'success'
         id: native
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked --target "$TOOLKNIT_MACOS_TARGET"
-      - name: Stage the matching ONNX Runtime and qpdf
+      - name: Stage the matching ONNX Runtime, qpdf and whisper.cpp
         if: always() && !cancelled() && steps.native.outcome == 'success'
         id: runtimes
         run: |
@@ -117,12 +126,13 @@ jobs:
           qpdf="$runtime/qpdf-$TOOLKNIT_MACOS_TARGET"
           install_name_tool -rpath @loader_path/../lib @loader_path/../Frameworks "$qpdf"
           codesign --force --sign - "$qpdf"
+          python3 scripts/stage-macos-whisper.py "$TOOLKNIT_MACOS_ARCH" "$runtime"
       - name: Build development DMG
         if: always() && !cancelled() && steps.runtimes.outcome == 'success' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_dmg))
         id: dmg
         run: |
           npm run tauri build -- --ci --target "$TOOLKNIT_MACOS_TARGET" --bundles app,dmg --no-sign \
-            --config "$TOOLKNIT_MACOS_OUTPUT/runtimes/tauri-runtime.conf.json" -- --locked
+            --config "$TOOLKNIT_MACOS_OUTPUT/runtimes/tauri-runtime.conf.json" -- --locked --features qa-devtools
           mkdir -p "$TOOLKNIT_MACOS_OUTPUT/dmg"
           bundle_dir="$CARGO_TARGET_DIR/$TOOLKNIT_MACOS_TARGET/release/bundle/dmg"
           mount="$TOOLKNIT_MACOS_OUTPUT/mount"
@@ -150,12 +160,18 @@ jobs:
             test -s "$contents/Resources/licenses/onnxruntime/ThirdPartyNotices.txt"
             test -s "$contents/Resources/licenses/qpdf/LICENSE.txt"
             test -s "$contents/Resources/licenses/qpdf/NOTICE.md"
+            test -s "$contents/Resources/licenses/whisper/LICENSE"
+            lipo -verify_arch "$TOOLKNIT_MACOS_ARCH" "$contents/MacOS/whisper-cli"
+            lipo -verify_arch "$TOOLKNIT_MACOS_ARCH" "$contents/Frameworks/libwhisper.dylib"
+            "$contents/MacOS/whisper-cli" --version
+            python3 -c 'from pathlib import Path; from runpy import run_path; import sys; run_path("scripts/stage-macos-whisper.py")["check_library"](Path(sys.argv[1]))' "$contents/Frameworks"
             qpdf="$contents/MacOS/qpdf"
             lipo -verify_arch "$TOOLKNIT_MACOS_ARCH" "$qpdf"
             "$qpdf" --version
             "$qpdf" "$source_pdf" --encrypt synthetic-input synthetic-owner 256 -- "$TOOLKNIT_MACOS_OUTPUT/encrypted.pdf"
             "$qpdf" --password=synthetic-input --decrypt "$TOOLKNIT_MACOS_OUTPUT/encrypted.pdf" "$TOOLKNIT_MACOS_OUTPUT/decrypted.pdf"
             "$qpdf" --check "$TOOLKNIT_MACOS_OUTPUT/decrypted.pdf"
+            node scripts/qa-macos-installed-tools.mjs "$image" "$TOOLKNIT_MACOS_ARCH"
             hdiutil detach "$mount"
             trap - EXIT
             cp "$image" "$TOOLKNIT_MACOS_OUTPUT/dmg/"

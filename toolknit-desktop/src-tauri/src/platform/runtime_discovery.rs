@@ -44,6 +44,27 @@ pub(crate) fn path_directories() -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_system_bins() -> [&'static Path; 3] {
+    let homebrew = if cfg!(target_arch = "aarch64") {
+        ["/opt/homebrew/bin", "/usr/local/bin"]
+    } else {
+        ["/usr/local/bin", "/opt/homebrew/bin"]
+    };
+    [
+        Path::new(homebrew[0]),
+        Path::new(homebrew[1]),
+        Path::new("/opt/local/bin"),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+}
+
 #[cfg(target_os = "windows")]
 fn registry_string(
     root: windows::Win32::System::Registry::HKEY,
