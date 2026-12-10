@@ -37,6 +37,8 @@
 
 运行 [48562468783](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48562468783) 的 Intel DMG 已成功构建、校验并完成 Whisper 和 qpdf 运行检查；安装版 App 启动后未能在 25 秒内显示首页。复核发现 Node 验收脚本在 `tmp/test-runs/` 下建目录，而 App 按 `TMPDIR` 在 `tmp/test-runs/macos-ci-<arch>/temp/` 下查找同一目录，导致原生注入无法定位验收 run。现已统一从 `TMPDIR` 创建目录，并添加无论 QA 成败都会上传的报告和 App 日志制品。详细功能验收仍为 **0／93**，需新 CI 确认首页启动、93 项 smoke 和各项功能结果。
 
+运行 [48569088116](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48569088116) 确认验收目录一致后已成功复制 DMG 内的 App 并取得 WKWebView 原生报告，`tauri://localhost` 页面和 macOS WebKit 均已启动，但首页就绪探测在 25 秒超时。日志中 App 未退出，也没有标准错误输出。已在验收失败信息中加入首页 DOM 状态快照，下一轮将据此区分启动遮罩、输入状态和工具目录加载问题。因 93 项 smoke 尚未执行，安装版验收仍为 **0／93**。
+
 | 范围 | 已复现的结果 | 证据与待验收项 |
 | --- | --- | --- |
 | `json-tools`、`xml-tools`、`base64`、`url-codec`、`uuid`、`jwt` | Windows 上的 Playwright WebKit 26.5 四次逐项通过主流程和异常用例 | `toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-9EkQzN/report.json`。Mac 安装版及系统剪贴板待测 |

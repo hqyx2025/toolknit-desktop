@@ -21,6 +21,21 @@ async ({ runId, reportDirectory }) => {
       if (result) return result;
       await new Promise(resolve => setTimeout(resolve, 25));
     } while (performance.now() < deadline);
+    if (description === 'the desktop home page') {
+      const app = query('.app');
+      const mask = query('#appStartupMask');
+      throw new Error(`Timed out waiting for ${description}: ${JSON.stringify({
+        readyState: document.readyState,
+        appFound: Boolean(app),
+        appInert: app?.inert,
+        startup: document.documentElement.dataset.tkStartup ?? null,
+        startupMaskPresent: Boolean(mask),
+        startupMaskVisible: visible(mask),
+        searchFound: Boolean(query(searchSelector)),
+        searchVisible: visible(query(searchSelector)),
+        bodyText: document.body.innerText.slice(0, 400)
+      })}`);
+    }
     throw new Error(`Timed out waiting for ${description}`);
   }
 
