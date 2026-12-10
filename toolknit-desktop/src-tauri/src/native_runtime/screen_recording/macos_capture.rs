@@ -11,6 +11,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(target_os = "macos")]
+use tauri::Manager;
 use tauri::{Monitor, WebviewWindow};
 
 fn monitor_bounds(monitor: &Monitor) -> Rect {
@@ -297,7 +299,7 @@ pub(super) fn begin(
     let timeline = Arc::new(RecordingTimeline::default());
     {
         let mut recording = app.state::<RecordingState>().lock();
-        if super::uninstall::blocks_new_work()
+        if super::super::uninstall::blocks_new_work()
             || recording.stop.is_some()
             || recording.picking_region
             || recording.exiting
