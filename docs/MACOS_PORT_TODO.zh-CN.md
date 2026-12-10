@@ -39,6 +39,8 @@
 
 运行 [48569088116](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48569088116) 确认验收目录一致后已成功复制 DMG 内的 App 并取得 WKWebView 原生报告，`tauri://localhost` 页面和 macOS WebKit 均已启动，但首页就绪探测在 25 秒超时。日志中 App 未退出，也没有标准错误输出。已在验收失败信息中加入首页 DOM 状态快照，下一轮将据此区分启动遮罩、输入状态和工具目录加载问题。因 93 项 smoke 尚未执行，安装版验收仍为 **0／93**。
 
+运行 [48576499651](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48576499651) 的首页 DOM 快照显示文档已完成加载、搜索框可见、启动遮罩已移除且没有页面异常，但根 `.app` 仍带 `inert` 状态，导致原等待条件拒绝继续执行。现将“首页内容就绪”和根交互状态分开记录，继续在已加载的已安装 App 中执行真实工具入口及功能场景，结果报告保留 `homeInteractive` 字段。工具通过仍依赖实际逐项成功，不能由页面就绪状态推定。
+
 | 范围 | 已复现的结果 | 证据与待验收项 |
 | --- | --- | --- |
 | `json-tools`、`xml-tools`、`base64`、`url-codec`、`uuid`、`jwt` | Windows 上的 Playwright WebKit 26.5 四次逐项通过主流程和异常用例 | `toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-9EkQzN/report.json`。Mac 安装版及系统剪贴板待测 |
