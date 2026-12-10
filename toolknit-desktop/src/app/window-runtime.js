@@ -1,3 +1,5 @@
+import { getLocalStorage } from '../platform/safe-storage.js';
+import { reportFeatureFailure } from '../platform/feature-diagnostics.js';
 import { createLifecycleScope } from './tool-lifecycle.js';
 
 const WINDOW_RADIUS_KEY = 'toolknit.window-radius.v3';
@@ -19,10 +21,11 @@ export function createWindowRuntime({
   appWindow = null,
   isTauri = false,
   isScreenPickerWindow = false,
+  usesNativeWindowChrome = false,
   tauriCorePromise,
   documentRef = globalThis.document,
   windowRef = globalThis.window,
-  storage = globalThis.localStorage,
+  storage = getLocalStorage(),
   getTheme = () => 'dark',
   onThemeChange = () => () => {},
   translate = key => key,
@@ -68,7 +71,7 @@ export function createWindowRuntime({
     : WINDOW_RADIUS_PRESETS[setting.mode] ?? 0;
 
   const repairChrome = () => {
-    if (scope.disposed || !isTauri || !appWindow || isScreenPickerWindow) return Promise.resolve();
+    if (scope.disposed || !isTauri || !appWindow || isScreenPickerWindow || usesNativeWindowChrome) return Promise.resolve();
     chromeQueue = chromeQueue
       .catch(() => undefined)
       .then(async () => {
@@ -91,21 +94,21 @@ export function createWindowRuntime({
         }
         const { invoke } = await tauriCorePromise;
         if (scope.disposed) return;
-        // Read the latest theme/radius after pending native calls.
+        // Read the latest radius and frame state after pending native calls.
         const radius = requestedRadius ?? pixels(read());
-        const shadow = getTheme() === 'light' && !frameMaximized;
+        const shadow = !frameMaximized;
         const surface = `${radius}:${shadow}`;
         if (surface !== appliedSurface) {
           await invoke('set_window_corner_radius', { radius, shadow });
           appliedSurface = surface;
         }
       })
-      .catch(error => console.warn('Native frameless chrome repair failed:', error));
+      .catch(error => reportFeatureFailure('window', 'frame-repair', error));
     return chromeQueue;
   };
 
   const apply = (setting = read()) => {
-    if (scope.disposed || isScreenPickerWindow) return 0;
+    if (scope.disposed || isScreenPickerWindow || usesNativeWindowChrome) return 0;
     const radius = pixels(setting);
     const value = `${radius}px`;
     const root = documentRef?.documentElement;
@@ -157,7 +160,7 @@ export function createWindowRuntime({
       button.setAttribute('aria-pressed', maximized ? 'true' : 'false');
     });
     if (iconChanged) {
-      try { refreshIcons(); } catch (error) { console.warn('Window control icon refresh failed:', error); }
+      try { refreshIcons(); } catch (error) { reportFeatureFailure('window', 'control-icons', error); }
     }
   };
 
@@ -186,7 +189,7 @@ export function createWindowRuntime({
   };
 
   const scheduleChromeRepair = ({ reapplyRadius = true } = {}) => {
-    if (scope.disposed || !isTauri || !appWindow || isScreenPickerWindow) return;
+    if (scope.disposed || !isTauri || !appWindow || isScreenPickerWindow || usesNativeWindowChrome) return;
     windowRef?.clearTimeout?.(chromeTimer);
     chromeTimer = windowRef?.setTimeout?.(() => {
       chromeTimer = 0;
@@ -213,18 +216,18 @@ export function createWindowRuntime({
         if (method !== 'onFocusChanged' || event.payload) scheduleFrameSync();
       })
         .then(unlisten => scope.use(unlisten))
-        .catch(error => console.warn(`Native window ${method} listener failed:`, error));
+        .catch(error => reportFeatureFailure('window', `${method}-listener`, error));
     });
   };
 
   const syncRadiusAfterLayout = () => {
-    if (scope.disposed || !isTauri || !appWindow || isScreenPickerWindow) return;
+    if (scope.disposed || !isTauri || !appWindow || isScreenPickerWindow || usesNativeWindowChrome) return;
     windowRef?.clearTimeout?.(radiusTimer);
     radiusTimer = windowRef?.setTimeout?.(() => apply(read()), 80) || null;
   };
 
   const handleControl = action => {
-    if (scope.disposed || !isTauri || !appWindow || isScreenPickerWindow || !['minimize', 'maximize', 'close'].includes(action)) return Promise.resolve();
+    if (scope.disposed || !isTauri || !appWindow || isScreenPickerWindow || usesNativeWindowChrome || !['minimize', 'maximize', 'close'].includes(action)) return Promise.resolve();
     if (pendingActions.has(action)) return pendingActions.get(action);
     const task = actionQueue.then(async () => {
       if (scope.disposed) return;
@@ -272,8 +275,28 @@ export function createWindowRuntime({
     radiusTimer = null;
   };
 
+  if (usesNativeWindowChrome) {
+    documentRef?.documentElement?.setAttribute('data-native-window-chrome', '');
+    const dragAttribute = 'data-tauri-drag-region';
+    const removeDragRegions = node => {
+      node.removeAttribute?.(dragAttribute);
+      node.querySelectorAll?.(`[${dragAttribute}]`).forEach(element => element.removeAttribute(dragAttribute));
+    };
+    if (documentRef?.body) {
+      removeDragRegions(documentRef.body);
+      // Some tool initializers mount their headers after the lazy context is created.
+      if (windowRef?.MutationObserver) {
+        const observer = new windowRef.MutationObserver(records => {
+          for (const record of records) record.addedNodes.forEach(removeDragRegions);
+        });
+        observer.observe(documentRef.body, { subtree: true, childList: true });
+        scope.use(() => observer.disconnect());
+      }
+    }
+  }
+
   if (isTauri && appWindow && !isScreenPickerWindow) {
-    scope.use(onThemeChange(() => { void repairChrome(); }));
+    if (!usesNativeWindowChrome) scope.use(onThemeChange(() => { void repairChrome(); }));
     if (windowRef?.addEventListener) scope.event(windowRef, 'pagehide', event => { if (!event.persisted) dispose(); });
     if (windowRef?.addEventListener) scope.event(windowRef, 'focus', scheduleFrameSync);
     if (documentRef?.addEventListener) scope.event(documentRef, 'visibilitychange', () => {

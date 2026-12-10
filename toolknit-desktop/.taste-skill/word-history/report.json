@@ -1,0 +1,1374 @@
+{
+ "url": "http://127.0.0.1:5198/scripts/fixtures/word-to-pdf-browser.html?history-demo",
+ "at": "2026-11-21T06:32:27.954Z",
+ "allow": [
+  "gradient",
+  "heavy-shadow"
+ ],
+ "viewports": [
+  {
+   "width": 1440,
+   "height": 900,
+   "load": "load",
+   "screens": 1,
+   "filled": [
+    0.33
+   ],
+   "motion": {
+    "elements": 22,
+    "css": 2,
+    "transitions": 20,
+    "scripted": 0,
+    "videos": 0,
+    "playingVideos": 0
+   },
+   "metrics": {
+    "viewport": {
+     "w": 1440,
+     "h": 900
+    },
+    "page": {
+     "height": 900,
+     "screens": 1,
+     "words": 131,
+     "img": 0,
+     "video": 0,
+     "canvas": 1,
+     "svg": 88,
+     "sections": 5,
+     "horizontalOverflow": 0,
+     "overflowCulprits": [],
+     "uiFragments": 0,
+     "uiAbuse": false,
+     "realPictures": 0,
+     "videoCount": 0,
+     "uiPictures": 0,
+     "pictureSamples": [],
+     "blendText": 0,
+     "sideScrollers": 0,
+     "brokenImages": [],
+     "emoji": [],
+     "videosNoPoster": 0
+    },
+    "hero": {
+     "text": "把 Word 定稿为 PDF",
+     "words": 4,
+     "chars": 14,
+     "lines": 1,
+     "size": 28,
+     "vw": 1.9,
+     "font": "ToolKnitBuiltinCnHeading",
+     "weight": 700,
+     "tracking": 0,
+     "leading": 1.25,
+     "top": 119,
+     "tag": "h1",
+     "kind": "heading",
+     "align": "left",
+     "position": "left"
+    },
+    "h1": {
+     "text": "把 Word 定稿为 PDF",
+     "words": 4,
+     "lines": 1,
+     "size": 28,
+     "font": "ToolKnitBuiltinCnHeading"
+    },
+    "headings": [
+     {
+      "text": "把 Word 定稿为 PDF",
+      "words": 4,
+      "chars": 14,
+      "lines": 1,
+      "size": 28,
+      "vw": 1.9,
+      "font": "ToolKnitBuiltinCnHeading",
+      "weight": 700,
+      "tracking": 0,
+      "leading": 1.25,
+      "upper": false,
+      "italic": false,
+      "mono": false,
+      "align": "left",
+      "position": "center",
+      "widthRatio": 0.27,
+      "top": 119,
+      "tag": "h1",
+      "kind": "heading"
+     },
+     {
+      "text": "Word 转 PDF",
+      "words": 3,
+      "chars": 10,
+      "lines": 2,
+      "size": 66,
+      "vw": 4.6,
+      "font": "ToolKnitBuiltinCnHeading",
+      "weight": 900,
+      "tracking": -0.06,
+      "leading": 0.94,
+      "upper": false,
+      "italic": false,
+      "mono": false,
+      "align": "left",
+      "position": "left",
+      "widthRatio": 0.21,
+      "top": 143,
+      "tag": "h2",
+      "kind": "heading"
+     },
+     {
+      "text": "转换队列",
+      "words": 1,
+      "chars": 4,
+      "lines": 1,
+      "size": 28,
+      "vw": 1.9,
+      "font": "ToolKnitBuiltinCnHeading",
+      "weight": 900,
+      "tracking": -0.045,
+      "leading": 1.08,
+      "upper": false,
+      "italic": false,
+      "mono": false,
+      "align": "left",
+      "position": "left",
+      "widthRatio": 0.07,
+      "top": 634,
+      "tag": "h2",
+      "kind": "heading"
+     }
+    ],
+    "headingSummary": {
+     "count": 3,
+     "maxLines": 2,
+     "over2Lines": 0,
+     "statements": 0,
+     "centered": 0,
+     "medianWords": 4,
+     "mixedFontHeadings": 0
+    },
+    "type": {
+     "families": [
+      {
+       "family": "ToolKnitBuiltinCnHeading",
+       "share": 0.91,
+       "mono": false
+      },
+      {
+       "family": "ToolKnitBuiltinEn",
+       "share": 0.05,
+       "mono": false
+      },
+      {
+       "family": "ToolKnitBuiltinEnHeading",
+       "share": 0.04,
+       "mono": false
+      }
+     ],
+     "familyCount": 3,
+     "sizes": [
+      12,
+      13,
+      14,
+      16,
+      20,
+      28,
+      66
+     ],
+     "sizeCount": 7,
+     "notLoaded": [],
+     "body": {
+      "font": "ToolKnitBuiltinCnHeading",
+      "size": 12,
+      "leading": 1.6,
+      "weight": 400,
+      "tracking": 0,
+      "contrast": 6
+     },
+     "measureChars": 125,
+     "max": {
+      "size": 66,
+      "vw": 4.6,
+      "font": "ToolKnitBuiltinCnHeading",
+      "text": "Word 转 PDF"
+     },
+     "monoShare": 0,
+     "monoProseShare": 0,
+     "monoFamilies": [],
+     "monoSamples": [],
+     "microLabels": 0,
+     "microLabelShare": 0,
+     "microSamples": [],
+     "upperShare": 0.5,
+     "centerShare": 0.1,
+     "smallText": 11
+    },
+    "eyebrows": [],
+    "numbered": [
+     {
+      "text": "01",
+      "size": 12,
+      "top": 629
+     },
+     {
+      "text": "02",
+      "size": 12,
+      "top": 705
+     },
+     {
+      "text": "03",
+      "size": 12,
+      "top": 780
+     }
+    ],
+    "color": {
+     "bodyBg": "#ffffff",
+     "bodyBgHsl": {
+      "h": 0,
+      "s": 0,
+      "l": 1
+     },
+     "dark": false,
+     "sectionBgs": [
+      {
+       "color": "#ffffff",
+       "top": 0,
+       "hsl": {
+        "h": 0,
+        "s": 0,
+        "l": 1
+       }
+      }
+     ],
+     "textColors": [
+      {
+       "color": "#616367",
+       "share": 0.78
+      },
+      {
+       "color": "#191919",
+       "share": 0.17
+      },
+      {
+       "color": "#ffffff",
+       "share": 0.04
+      },
+      {
+       "color": "#333333",
+       "share": 0.01
+      }
+     ],
+     "button": {
+      "bg": "#dddfe2",
+      "hsl": {
+       "h": 216,
+       "s": 0.08,
+       "l": 0.88
+      },
+      "fg": "#616367"
+     },
+     "lowContrast": []
+    },
+    "buttons": {
+     "count": 41,
+     "inHero": 40,
+     "radius": 11,
+     "height": 40,
+     "withShadow": 0,
+     "withGradient": 0,
+     "mono": 0,
+     "upper": 0,
+     "heroLabels": [
+      "支持作者",
+      "添加 Word / ZIP",
+      "重新核对文件",
+      "重新生成全部",
+      "清空列表"
+     ]
+    },
+    "surfaces": {
+     "shadowStatic": 0,
+     "shadowOverlay": 2,
+     "shadowSamples": [],
+     "gradients": 0,
+     "scrims": 0,
+     "gradientSamples": [],
+     "gradientText": 0,
+     "hairlines": 11,
+     "hairlineSamples": [
+      "div.pdf-merge-v2-poster-note 298px",
+      "section.pdf-merge-v2-upload 942px",
+      "section#wordPdfHistory.word-pdf-history 942px",
+      "label.word-pdf-field-option 942px",
+      "label.word-pdf-field-option 942px"
+     ],
+     "outlinedBoxes": 2,
+     "dashed": 0,
+     "blurred": 1,
+     "roundedBoxes": 4,
+     "boxRadius": 24,
+     "squareMedia": 0,
+     "roundedMedia": 0,
+     "mediaRadius": 0,
+     "textShadow": 0,
+     "cardRows": []
+    },
+    "heroMedia": [],
+    "nav": {
+     "links": 0,
+     "fixed": true,
+     "height": 900,
+     "floatingPill": false,
+     "blur": false
+    },
+    "fontsLoaded": [
+     "toolknitbuiltincn",
+     "toolknitbuiltinen",
+     "toolknitbuiltincnheading",
+     "toolknitbuiltinenheading"
+    ]
+   },
+   "layout": {
+    "viewport": {
+     "w": 1440,
+     "h": 900
+    },
+    "pageH": 900,
+    "margins": {
+     "left": null,
+     "right": null
+    },
+    "sections": [],
+    "gaps": [],
+    "h1s": [
+     {
+      "text": "把 Word 定稿为 PDF",
+      "size": 28,
+      "top": 119,
+      "firstScreen": true
+     }
+    ],
+    "edgeText": [],
+    "edges": [],
+    "leftBlocks": 0,
+    "bodySize": 16,
+    "stage": false,
+    "explains": false,
+    "slivers": [],
+    "voidShare": 0.15,
+    "voidBox": {
+     "x": 840,
+     "y": 360,
+     "w": 360,
+     "h": 540
+    }
+   },
+   "app": {
+    "viewport": {
+     "w": 1440,
+     "h": 900
+    },
+    "dark": false,
+    "ground": "#ffffff",
+    "sidebar": null,
+    "topbar": {
+     "h": 68
+    },
+    "canvas": {
+     "left": 46,
+     "right": 57
+    },
+    "hero": {
+     "text": "把 Word 定稿为 PDF",
+     "words": 4,
+     "chars": 14,
+     "lines": 1,
+     "size": 28,
+     "vw": 1.9,
+     "font": "ToolKnitBuiltinCnHeading",
+     "weight": 700,
+     "tracking": 0,
+     "leading": 1.25,
+     "top": 119,
+     "tag": "h1",
+     "kind": "heading",
+     "align": "left",
+     "position": "left"
+    },
+    "charts": 0,
+    "layout": {
+     "panels": 4,
+     "firstScreen": 4,
+     "ragged": [],
+     "voids": [
+      {
+       "gap": 44,
+       "at": 443,
+       "panel": "本次处理完成"
+      }
+     ]
+    },
+    "tiles": 0,
+    "panels": {
+     "count": 5,
+     "radii": [
+      [
+       24,
+       2
+      ],
+      [
+       20,
+       2
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "heavyBorders": 0,
+     "borderSamples": [],
+     "heavyShadows": 2,
+     "softShadows": 0,
+     "shadowSamples": [
+      "rgba(0, 0, 0, 0.3) 0px 20px 60px 0px",
+      "rgba(17, 17, 17, 0.14) 0px 18px 50px 0px"
+     ],
+     "glass": 0
+    },
+    "chips": {
+     "count": 0,
+     "hues": 0,
+     "samples": []
+    },
+    "numbers": {
+     "cells": 0,
+     "leftAligned": 0,
+     "figures": 3,
+     "tabularShare": 0,
+     "kpiMax": 12
+    },
+    "rows": null,
+    "chartHues": 0,
+    "placeholders": [],
+    "type": {
+     "under13": 0.48,
+     "tiny": 0,
+     "tinySamples": [],
+     "sizes": [
+      12,
+      13,
+      14,
+      16,
+      20,
+      28,
+      66
+     ]
+    },
+    "title": {
+     "text": "把 Word 定稿为 PDF",
+     "size": 28,
+     "top": 119
+    },
+    "colourShare": 0
+   },
+   "consoleErrors": []
+  },
+  {
+   "width": 1024,
+   "height": 768,
+   "load": "load",
+   "screens": 1,
+   "filled": [
+    0.2
+   ],
+   "motion": {
+    "elements": 22,
+    "css": 2,
+    "transitions": 20,
+    "scripted": 0,
+    "videos": 0,
+    "playingVideos": 0
+   },
+   "metrics": {
+    "viewport": {
+     "w": 1024,
+     "h": 768
+    },
+    "page": {
+     "height": 768,
+     "screens": 1,
+     "words": 101,
+     "img": 0,
+     "video": 0,
+     "canvas": 1,
+     "svg": 88,
+     "sections": 5,
+     "horizontalOverflow": 0,
+     "overflowCulprits": [],
+     "uiFragments": 0,
+     "uiAbuse": false,
+     "realPictures": 0,
+     "videoCount": 0,
+     "uiPictures": 0,
+     "pictureSamples": [],
+     "blendText": 0,
+     "sideScrollers": 0,
+     "brokenImages": [],
+     "emoji": [],
+     "videosNoPoster": 0
+    },
+    "hero": {
+     "text": "把 Word 定稿为 PDF",
+     "words": 4,
+     "chars": 14,
+     "lines": 1,
+     "size": 22,
+     "vw": 2.1,
+     "font": "ToolKnitBuiltinCnHeading",
+     "weight": 700,
+     "tracking": 0,
+     "leading": 1.25,
+     "top": 119,
+     "tag": "h1",
+     "kind": "heading",
+     "align": "left",
+     "position": "left"
+    },
+    "h1": {
+     "text": "把 Word 定稿为 PDF",
+     "words": 4,
+     "lines": 1,
+     "size": 22,
+     "font": "ToolKnitBuiltinCnHeading"
+    },
+    "headings": [
+     {
+      "text": "转换队列",
+      "words": 1,
+      "chars": 4,
+      "lines": 1,
+      "size": 28,
+      "vw": 2.7,
+      "font": "ToolKnitBuiltinCnHeading",
+      "weight": 900,
+      "tracking": -0.045,
+      "leading": 1.08,
+      "upper": false,
+      "italic": false,
+      "mono": false,
+      "align": "left",
+      "position": "left",
+      "widthRatio": 0.1,
+      "top": 627,
+      "tag": "h2",
+      "kind": "heading"
+     }
+    ],
+    "headingSummary": {
+     "count": 1,
+     "maxLines": 1,
+     "over2Lines": 0,
+     "statements": 0,
+     "centered": 0,
+     "medianWords": null,
+     "mixedFontHeadings": 0
+    },
+    "type": {
+     "families": [
+      {
+       "family": "ToolKnitBuiltinCnHeading",
+       "share": 0.9,
+       "mono": false
+      },
+      {
+       "family": "ToolKnitBuiltinEn",
+       "share": 0.06,
+       "mono": false
+      },
+      {
+       "family": "ToolKnitBuiltinEnHeading",
+       "share": 0.04,
+       "mono": false
+      }
+     ],
+     "familyCount": 3,
+     "sizes": [
+      12,
+      13,
+      14,
+      16,
+      20,
+      22,
+      28
+     ],
+     "sizeCount": 7,
+     "notLoaded": [],
+     "body": {
+      "font": "ToolKnitBuiltinCnHeading",
+      "size": 12,
+      "leading": 1.6,
+      "weight": 400,
+      "tracking": 0,
+      "contrast": 6
+     },
+     "measureChars": 120,
+     "max": {
+      "size": 28,
+      "vw": 2.7,
+      "font": "ToolKnitBuiltinCnHeading",
+      "text": "转换队列"
+     },
+     "monoShare": 0,
+     "monoProseShare": 0,
+     "monoFamilies": [],
+     "monoSamples": [],
+     "microLabels": 0,
+     "microLabelShare": 0,
+     "microSamples": [],
+     "upperShare": 0.43,
+     "centerShare": 0.12,
+     "smallText": 8
+    },
+    "eyebrows": [],
+    "numbered": [],
+    "color": {
+     "bodyBg": "#ffffff",
+     "bodyBgHsl": {
+      "h": 0,
+      "s": 0,
+      "l": 1
+     },
+     "dark": false,
+     "sectionBgs": [
+      {
+       "color": "#ffffff",
+       "top": 0,
+       "hsl": {
+        "h": 0,
+        "s": 0,
+        "l": 1
+       }
+      }
+     ],
+     "textColors": [
+      {
+       "color": "#616367",
+       "share": 0.73
+      },
+      {
+       "color": "#191919",
+       "share": 0.2
+      },
+      {
+       "color": "#ffffff",
+       "share": 0.05
+      },
+      {
+       "color": "#333333",
+       "share": 0.01
+      }
+     ],
+     "button": {
+      "bg": "#dddfe2",
+      "hsl": {
+       "h": 216,
+       "s": 0.08,
+       "l": 0.88
+      },
+      "fg": "#616367"
+     },
+     "lowContrast": []
+    },
+    "buttons": {
+     "count": 41,
+     "inHero": 37,
+     "radius": 11,
+     "height": 40,
+     "withShadow": 0,
+     "withGradient": 0,
+     "mono": 0,
+     "upper": 0,
+     "heroLabels": [
+      "支持作者",
+      "添加 Word / ZIP",
+      "重新核对文件",
+      "重新生成全部",
+      "清空列表"
+     ]
+    },
+    "surfaces": {
+     "shadowStatic": 0,
+     "shadowOverlay": 2,
+     "shadowSamples": [],
+     "gradients": 0,
+     "scrims": 0,
+     "gradientSamples": [],
+     "gradientText": 0,
+     "hairlines": 10,
+     "hairlineSamples": [
+      "section.pdf-merge-v2-upload 910px",
+      "section#wordPdfHistory.word-pdf-history 910px",
+      "label.word-pdf-field-option 910px",
+      "label.word-pdf-field-option 910px",
+      "label.word-pdf-field-option 910px"
+     ],
+     "outlinedBoxes": 1,
+     "dashed": 0,
+     "blurred": 1,
+     "roundedBoxes": 3,
+     "boxRadius": 20,
+     "squareMedia": 0,
+     "roundedMedia": 0,
+     "mediaRadius": 0,
+     "textShadow": 0,
+     "cardRows": []
+    },
+    "heroMedia": [],
+    "nav": {
+     "links": 0,
+     "fixed": true,
+     "height": 768,
+     "floatingPill": false,
+     "blur": false
+    },
+    "fontsLoaded": [
+     "toolknitbuiltincn",
+     "toolknitbuiltinen",
+     "toolknitbuiltincnheading",
+     "toolknitbuiltinenheading"
+    ]
+   },
+   "layout": {
+    "viewport": {
+     "w": 1024,
+     "h": 768
+    },
+    "pageH": 768,
+    "margins": {
+     "left": null,
+     "right": null
+    },
+    "sections": [],
+    "gaps": [],
+    "h1s": [
+     {
+      "text": "把 Word 定稿为 PDF",
+      "size": 22,
+      "top": 119,
+      "firstScreen": true
+     }
+    ],
+    "edgeText": [],
+    "edges": [],
+    "leftBlocks": 0,
+    "bodySize": 16,
+    "stage": false,
+    "explains": false,
+    "slivers": [],
+    "voidShare": 0.22,
+    "voidBox": {
+     "x": 469,
+     "y": 307,
+     "w": 555,
+     "h": 307
+    }
+   },
+   "app": {
+    "viewport": {
+     "w": 1024,
+     "h": 768
+    },
+    "dark": false,
+    "ground": "#ffffff",
+    "sidebar": null,
+    "topbar": {
+     "h": 68
+    },
+    "canvas": {
+     "left": 46,
+     "right": 38
+    },
+    "hero": {
+     "text": "把 Word 定稿为 PDF",
+     "words": 4,
+     "chars": 14,
+     "lines": 1,
+     "size": 22,
+     "vw": 2.1,
+     "font": "ToolKnitBuiltinCnHeading",
+     "weight": 700,
+     "tracking": 0,
+     "leading": 1.25,
+     "top": 119,
+     "tag": "h1",
+     "kind": "heading",
+     "align": "left",
+     "position": "left"
+    },
+    "charts": 0,
+    "layout": {
+     "panels": 3,
+     "firstScreen": 3,
+     "ragged": [],
+     "voids": [
+      {
+       "gap": 44,
+       "at": 377,
+       "panel": "本次处理完成"
+      }
+     ]
+    },
+    "tiles": 0,
+    "panels": {
+     "count": 4,
+     "radii": [
+      [
+       20,
+       2
+      ],
+      [
+       24,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "heavyBorders": 0,
+     "borderSamples": [],
+     "heavyShadows": 2,
+     "softShadows": 0,
+     "shadowSamples": [
+      "rgba(0, 0, 0, 0.3) 0px 20px 60px 0px",
+      "rgba(17, 17, 17, 0.14) 0px 18px 50px 0px"
+     ],
+     "glass": 0
+    },
+    "chips": {
+     "count": 0,
+     "hues": 0,
+     "samples": []
+    },
+    "numbers": {
+     "cells": 0,
+     "leftAligned": 0,
+     "figures": 0,
+     "tabularShare": null,
+     "kpiMax": null
+    },
+    "rows": null,
+    "chartHues": 0,
+    "placeholders": [],
+    "type": {
+     "under13": 0.48,
+     "tiny": 0,
+     "tinySamples": [],
+     "sizes": [
+      12,
+      13,
+      14,
+      16,
+      20,
+      22,
+      28,
+      51
+     ]
+    },
+    "title": {
+     "text": "把 Word 定稿为 PDF",
+     "size": 22,
+     "top": 119
+    },
+    "colourShare": 0
+   },
+   "consoleErrors": []
+  },
+  {
+   "width": 390,
+   "height": 844,
+   "load": "load",
+   "screens": 1,
+   "filled": [
+    0.43
+   ],
+   "motion": {
+    "elements": 22,
+    "css": 2,
+    "transitions": 20,
+    "scripted": 0,
+    "videos": 0,
+    "playingVideos": 0
+   },
+   "metrics": {
+    "viewport": {
+     "w": 390,
+     "h": 844
+    },
+    "page": {
+     "height": 844,
+     "screens": 1,
+     "words": 101,
+     "img": 0,
+     "video": 0,
+     "canvas": 1,
+     "svg": 88,
+     "sections": 5,
+     "horizontalOverflow": 0,
+     "overflowCulprits": [],
+     "uiFragments": 0,
+     "uiAbuse": false,
+     "realPictures": 0,
+     "videoCount": 0,
+     "uiPictures": 0,
+     "pictureSamples": [],
+     "blendText": 0,
+     "sideScrollers": 0,
+     "brokenImages": [],
+     "emoji": [],
+     "videosNoPoster": 0
+    },
+    "hero": {
+     "text": "把 Word 定稿为 PDF",
+     "words": 4,
+     "chars": 14,
+     "lines": 1,
+     "size": 22,
+     "vw": 5.6,
+     "font": "ToolKnitBuiltinCnHeading",
+     "weight": 700,
+     "tracking": 0,
+     "leading": 1.25,
+     "top": 208,
+     "tag": "h1",
+     "kind": "heading",
+     "align": "left",
+     "position": "left"
+    },
+    "h1": {
+     "text": "把 Word 定稿为 PDF",
+     "words": 4,
+     "lines": 1,
+     "size": 22,
+     "font": "ToolKnitBuiltinCnHeading"
+    },
+    "headings": [
+     {
+      "text": "把 Word 定稿为 PDF",
+      "words": 4,
+      "chars": 14,
+      "lines": 1,
+      "size": 22,
+      "vw": 5.6,
+      "font": "ToolKnitBuiltinCnHeading",
+      "weight": 700,
+      "tracking": 0,
+      "leading": 1.25,
+      "upper": false,
+      "italic": false,
+      "mono": false,
+      "align": "left",
+      "position": "center",
+      "widthRatio": 0.75,
+      "top": 208,
+      "tag": "h1",
+      "kind": "heading"
+     },
+     {
+      "text": "转换队列",
+      "words": 1,
+      "chars": 4,
+      "lines": 1,
+      "size": 28,
+      "vw": 7.2,
+      "font": "ToolKnitBuiltinCnHeading",
+      "weight": 900,
+      "tracking": -0.045,
+      "leading": 1.08,
+      "upper": false,
+      "italic": false,
+      "mono": false,
+      "align": "left",
+      "position": "center",
+      "widthRatio": 0.75,
+      "top": 874,
+      "tag": "h2",
+      "kind": "heading"
+     }
+    ],
+    "headingSummary": {
+     "count": 2,
+     "maxLines": 1,
+     "over2Lines": 0,
+     "statements": 0,
+     "centered": 0,
+     "medianWords": 1,
+     "mixedFontHeadings": 0
+    },
+    "type": {
+     "families": [
+      {
+       "family": "ToolKnitBuiltinCnHeading",
+       "share": 0.9,
+       "mono": false
+      },
+      {
+       "family": "ToolKnitBuiltinEn",
+       "share": 0.06,
+       "mono": false
+      },
+      {
+       "family": "ToolKnitBuiltinEnHeading",
+       "share": 0.04,
+       "mono": false
+      }
+     ],
+     "familyCount": 3,
+     "sizes": [
+      12,
+      13,
+      14,
+      16,
+      20,
+      22,
+      28
+     ],
+     "sizeCount": 7,
+     "notLoaded": [],
+     "body": {
+      "font": "ToolKnitBuiltinCnHeading",
+      "size": 12,
+      "leading": 1.6,
+      "weight": 400,
+      "tracking": 0,
+      "contrast": 6
+     },
+     "measureChars": 37,
+     "max": {
+      "size": 28,
+      "vw": 7.2,
+      "font": "ToolKnitBuiltinCnHeading",
+      "text": "转换队列"
+     },
+     "monoShare": 0,
+     "monoProseShare": 0,
+     "monoFamilies": [],
+     "monoSamples": [],
+     "microLabels": 0,
+     "microLabelShare": 0,
+     "microSamples": [],
+     "upperShare": 0.43,
+     "centerShare": 0.12,
+     "smallText": 8
+    },
+    "eyebrows": [],
+    "numbered": [],
+    "color": {
+     "bodyBg": "#ffffff",
+     "bodyBgHsl": {
+      "h": 0,
+      "s": 0,
+      "l": 1
+     },
+     "dark": false,
+     "sectionBgs": [
+      {
+       "color": "#ffffff",
+       "top": 0,
+       "hsl": {
+        "h": 0,
+        "s": 0,
+        "l": 1
+       }
+      }
+     ],
+     "textColors": [
+      {
+       "color": "#616367",
+       "share": 0.73
+      },
+      {
+       "color": "#191919",
+       "share": 0.2
+      },
+      {
+       "color": "#ffffff",
+       "share": 0.05
+      },
+      {
+       "color": "#333333",
+       "share": 0.01
+      }
+     ],
+     "button": {
+      "bg": "#dddfe2",
+      "hsl": {
+       "h": 216,
+       "s": 0.08,
+       "l": 0.88
+      },
+      "fg": "#616367"
+     },
+     "lowContrast": []
+    },
+    "buttons": {
+     "count": 41,
+     "inHero": 16,
+     "radius": 11,
+     "height": 40,
+     "withShadow": 0,
+     "withGradient": 0,
+     "mono": 0,
+     "upper": 0,
+     "heroLabels": [
+      "支持作者",
+      "添加 Word / ZIP",
+      "重新核对文件",
+      "重新生成全部",
+      "打开所在文件夹"
+     ]
+    },
+    "surfaces": {
+     "shadowStatic": 0,
+     "shadowOverlay": 2,
+     "shadowSamples": [],
+     "gradients": 0,
+     "scrims": 0,
+     "gradientSamples": [],
+     "gradientText": 0,
+     "hairlines": 10,
+     "hairlineSamples": [
+      "section.pdf-merge-v2-upload 292px",
+      "section#wordPdfHistory.word-pdf-history 292px",
+      "label.word-pdf-field-option 292px",
+      "label.word-pdf-field-option 292px",
+      "label.word-pdf-field-option 292px"
+     ],
+     "outlinedBoxes": 1,
+     "dashed": 0,
+     "blurred": 1,
+     "roundedBoxes": 3,
+     "boxRadius": 20,
+     "squareMedia": 0,
+     "roundedMedia": 0,
+     "mediaRadius": 0,
+     "textShadow": 0,
+     "cardRows": []
+    },
+    "heroMedia": [],
+    "nav": {
+     "links": 0,
+     "fixed": true,
+     "height": 844,
+     "floatingPill": false,
+     "blur": false
+    },
+    "fontsLoaded": [
+     "toolknitbuiltincn",
+     "toolknitbuiltinen",
+     "toolknitbuiltincnheading",
+     "toolknitbuiltinenheading"
+    ]
+   },
+   "layout": {
+    "viewport": {
+     "w": 390,
+     "h": 844
+    },
+    "pageH": 844,
+    "margins": {
+     "left": null,
+     "right": null
+    },
+    "sections": [],
+    "gaps": [],
+    "h1s": [
+     {
+      "text": "把 Word 定稿为 PDF",
+      "size": 22,
+      "top": 208,
+      "firstScreen": true
+     }
+    ],
+    "edgeText": [],
+    "edges": [],
+    "leftBlocks": 0,
+    "bodySize": 16,
+    "stage": false,
+    "explains": false,
+    "slivers": [],
+    "voidShare": 0,
+    "voidBox": null
+   },
+   "app": {
+    "viewport": {
+     "w": 390,
+     "h": 844
+    },
+    "dark": false,
+    "ground": "#ffffff",
+    "sidebar": null,
+    "topbar": null,
+    "canvas": {
+     "left": 31,
+     "right": 49
+    },
+    "hero": {
+     "text": "把 Word 定稿为 PDF",
+     "words": 4,
+     "chars": 14,
+     "lines": 1,
+     "size": 22,
+     "vw": 5.6,
+     "font": "ToolKnitBuiltinCnHeading",
+     "weight": 700,
+     "tracking": 0,
+     "leading": 1.25,
+     "top": 208,
+     "tag": "h1",
+     "kind": "heading",
+     "align": "left",
+     "position": "left"
+    },
+    "charts": 0,
+    "layout": {
+     "panels": 3,
+     "firstScreen": 3,
+     "ragged": [],
+     "voids": [
+      {
+       "gap": 44,
+       "at": 389,
+       "panel": "本次处理完成"
+      }
+     ]
+    },
+    "tiles": 0,
+    "panels": {
+     "count": 4,
+     "radii": [
+      [
+       20,
+       2
+      ],
+      [
+       24,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "heavyBorders": 0,
+     "borderSamples": [],
+     "heavyShadows": 2,
+     "softShadows": 0,
+     "shadowSamples": [
+      "rgba(0, 0, 0, 0.3) 0px 20px 60px 0px",
+      "rgba(17, 17, 17, 0.14) 0px 18px 50px 0px"
+     ],
+     "glass": 0
+    },
+    "chips": {
+     "count": 0,
+     "hues": 0,
+     "samples": []
+    },
+    "numbers": {
+     "cells": 0,
+     "leftAligned": 0,
+     "figures": 0,
+     "tabularShare": null,
+     "kpiMax": null
+    },
+    "rows": null,
+    "chartHues": 0,
+    "placeholders": [],
+    "type": {
+     "under13": 0.48,
+     "tiny": 0,
+     "tinySamples": [],
+     "sizes": [
+      12,
+      13,
+      14,
+      16,
+      20,
+      22,
+      28,
+      42
+     ]
+    },
+    "title": {
+     "text": "把 Word 定稿为 PDF",
+     "size": 22,
+     "top": 208
+    },
+    "colourShare": 0
+   },
+   "consoleErrors": []
+  }
+ ],
+ "findings": [
+  {
+   "level": "WARN",
+   "id": "font-count",
+   "width": 1440,
+   "message": "3 typefaces in use (ToolKnitBuiltinCnHeading, ToolKnitBuiltinEn, ToolKnitBuiltinEnHeading).",
+   "fix": "Two at most.",
+   "alsoAt": [
+    1024,
+    390
+   ]
+  },
+  {
+   "level": "WARN",
+   "id": "tiny-text",
+   "width": 1440,
+   "message": "48% of the text is under 13px.",
+   "fix": "Data and labels read at 13–14px; keep 11–12px for sublines and axis ticks.",
+   "alsoAt": [
+    1024,
+    390
+   ]
+  },
+  {
+   "level": "WARN",
+   "id": "panel-void",
+   "width": 1440,
+   "message": "1 card(s) hold a blank band inside: 44px in \"本次处理完成\".",
+   "fix": "A card stretches to its neighbour only when it has content to fill. Keep a legend or a note directly under its chart (only an action or a total may sit at a stretched card's foot), let a short card keep its own height (align-items: start), and let a filtered block shrink to its rows."
+  }
+ ],
+ "images": [
+  {
+   "viewport": "desktop",
+   "width": 1440,
+   "fold": "D:\\ToolKnit\\hqyx2025\\toolknit-desktop\\toolknit-desktop\\.taste-skill\\word-history\\desktop-fold.jpg",
+   "pages": [
+    "D:\\ToolKnit\\hqyx2025\\toolknit-desktop\\toolknit-desktop\\.taste-skill\\word-history\\desktop-page-01.jpg"
+   ],
+   "film": []
+  },
+  {
+   "viewport": "tablet",
+   "width": 1024,
+   "fold": "D:\\ToolKnit\\hqyx2025\\toolknit-desktop\\toolknit-desktop\\.taste-skill\\word-history\\tablet-fold.jpg",
+   "pages": [
+    "D:\\ToolKnit\\hqyx2025\\toolknit-desktop\\toolknit-desktop\\.taste-skill\\word-history\\tablet-page-01.jpg"
+   ],
+   "film": []
+  },
+  {
+   "viewport": "mobile",
+   "width": 390,
+   "fold": "D:\\ToolKnit\\hqyx2025\\toolknit-desktop\\toolknit-desktop\\.taste-skill\\word-history\\mobile-fold.jpg",
+   "pages": [
+    "D:\\ToolKnit\\hqyx2025\\toolknit-desktop\\toolknit-desktop\\.taste-skill\\word-history\\mobile-page-01.jpg"
+   ],
+   "film": []
+  }
+ ]
+}

@@ -1,3 +1,4 @@
+import { getLocalStorage } from './platform/safe-storage.js';
 import { readResponseTextLimited } from './core/bounded-response.js';
 
 export const UPDATE_DOWNLOAD_PAGE = 'https://toolknit.com/exe.html';
@@ -105,9 +106,16 @@ function readCache(storage) {
 }
 
 export function createUpdateService({
-  fetchImpl = globalThis.fetch?.bind(globalThis), storage = globalThis.localStorage,
-  now = () => Date.now(), timeoutMs = REQUEST_TIMEOUT_MS
+  fetchImpl = globalThis.fetch?.bind(globalThis), storage = getLocalStorage(),
+  now = () => Date.now(), timeoutMs = REQUEST_TIMEOUT_MS, platform
 } = {}) {
+  if (platform === 'macos') {
+    return Object.freeze({
+      canCheck: false,
+      check: async () => ({ release: null, fromCache: false }),
+      shouldPrompt: () => false
+    });
+  }
   let inFlight = null;
   async function check({ force = false } = {}) {
     if (inFlight) return inFlight;
@@ -128,6 +136,7 @@ export function createUpdateService({
     try { return await inFlight; } finally { inFlight = null; }
   }
   return {
+    canCheck: true,
     check,
     shouldPrompt: (result, currentVersion) => Boolean(normalizeVersion(currentVersion) && result?.release && compareVersions(result.release.version, currentVersion) > 0)
   };

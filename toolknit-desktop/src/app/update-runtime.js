@@ -1,3 +1,4 @@
+import { reportFeatureFailure } from '../platform/feature-diagnostics.js';
 import { UPDATE_DOWNLOAD_PAGE } from '../update-service.js';
 import { createLifecycleScope } from './tool-lifecycle.js';
 
@@ -15,8 +16,9 @@ export function createUpdateRuntime({
   openExternalUrl = async () => {},
   loadAppVersion = async () => fallbackVersion
 } = {}) {
+  const canCheck = updateService?.canCheck !== false;
   let running = false;
-  let state = { kind: 'neutral', version: fallbackVersion };
+  let state = { kind: canCheck ? 'neutral' : 'pending', version: fallbackVersion };
 
   const getLocalAppVersion = async () => {
     if (!isTauri) return fallbackVersion;
@@ -24,35 +26,29 @@ export function createUpdateRuntime({
       const version = await loadAppVersion();
       if (version && String(version).trim()) return String(version).trim();
     } catch (error) {
-      console.error('Failed to read app version:', error);
+      reportFeatureFailure('app-update', 'read-version', error);
     }
     return fallbackVersion;
   };
 
   const render = () => {
+    if (checkButton) checkButton.hidden = !canCheck;
+    if (releaseButton) releaseButton.hidden = state.kind !== 'available';
     if (!statusElement) return;
     const { kind, version } = state;
-    const text = kind === 'checking'
-      ? translate('settings.versionChecking')
-      : kind === 'available'
-        ? translate('settings.versionAvailable', { version })
-        : kind === 'up-to-date'
-          ? translate('settings.versionUpToDate', { version })
-          : kind === 'error'
-            ? translate('settings.versionUpdateFailed')
-            : translate('settings.versionCurrent', { version });
-    statusElement.textContent = text;
+    const key = { checking: 'versionChecking', available: 'versionAvailable', 'up-to-date': 'versionUpToDate',
+      error: 'versionUpdateFailed', pending: 'versionMacUpdatePending' }[kind] ?? 'versionCurrent';
+    statusElement.textContent = translate(`settings.${key}`, { version });
     statusElement.dataset.kind = kind;
-    if (releaseButton) releaseButton.hidden = kind !== 'available';
   };
 
   const setState = (kind, version = fallbackVersion) => {
-    state = { kind, version };
+    state = { kind: canCheck ? kind : 'pending', version };
     render();
   };
 
   const runCheck = async ({ force = true, showUpdate = true } = {}) => {
-    if (running) return null;
+    if (!canCheck || running) return null;
     running = true;
     if (checkButton) checkButton.disabled = true;
     setState('checking');
@@ -65,7 +61,7 @@ export function createUpdateRuntime({
       } else setState('up-to-date', localVersion);
       return result;
     } catch (error) {
-      if (showUpdate) console.error('Version update check failed:', error);
+      if (showUpdate) reportFeatureFailure('app-update', 'check-version', error);
       setState('error');
       return null;
     } finally {
@@ -75,9 +71,10 @@ export function createUpdateRuntime({
   };
 
   return Object.freeze({
+    canCheck,
     getLocalAppVersion,
     getState: () => ({ ...state }),
-    openReleasePage: () => openExternalUrl(UPDATE_DOWNLOAD_PAGE),
+    openReleasePage: async () => canCheck && openExternalUrl(UPDATE_DOWNLOAD_PAGE),
     render,
     runCheck,
     service: updateService,
@@ -94,7 +91,7 @@ export function scheduleAutomaticUpdateCheck({
   delayMs = 5_000
 } = {}) {
   const scope = createLifecycleScope();
-  if (!enabled) return scope.dispose;
+  if (!enabled || runtime.canCheck === false) return scope.dispose;
   let ready = false;
   let running = false;
   let completed = false;

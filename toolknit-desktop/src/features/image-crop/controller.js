@@ -27,7 +27,7 @@ const IMAGE_FILE_ACCEPT = 'image/jpeg,image/png,image/webp,image/bmp,image/gif';
 
 function errorMessage(error) {
   const code = String(error?.message || error || '');
-  if (code.includes('invalid-output-name')) return '文件名包含 Windows 不允许的字符，请修改后重试。';
+  if (code.includes('invalid-output-name')) return '文件名包含不支持的字符，请修改后重试。';
   if (code.includes('crop-out-of-bounds')) return '裁剪区域超出图片边界，请重置裁剪框后重试。';
   if (code.includes('invalid-input') || code.includes('decode-failed')) return '无法读取这张图片，文件可能已损坏或格式不受支持。';
   if (code.includes('output-dir') || code.includes('publish-failed')) return '无法写入输出目录，请检查存储设置和磁盘权限。';
@@ -778,13 +778,16 @@ export function createImageCropController({
   listen(canvas, 'pointercancel', finishPointer);
   listen(canvas, 'lostpointercapture', finishPointer);
   listen(canvas, 'keydown', event => {
-    if (!cropRect || busy || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    if (!cropRect || busy) return;
+    const direction = Object.entries({ nudgeLeft: [-1, 0], nudgeRight: [1, 0], nudgeUp: [0, -1], nudgeDown: [0, 1] })
+      .find(([action]) => matchesShortcut(event, action));
+    if (!direction) return;
     event.preventDefault();
     const step = event.shiftKey ? 10 : 1;
     cropRect = moveCropRect(
       cropRect,
-      event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0,
-      event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0,
+      direction[1][0] * step,
+      direction[1][1] * step,
       currentSize()
     );
     pushHistory();
@@ -941,3 +944,4 @@ export function createImageCropController({
 
   return api;
 }
+import { matchesShortcut } from '../../app/shortcuts.js';

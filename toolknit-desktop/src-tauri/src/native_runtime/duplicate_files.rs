@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::Ordering, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -354,11 +356,21 @@ fn scan_with_limits(
     let mut stack = Vec::with_capacity(roots.len());
     for root in roots {
         s.guard.set_root(root);
-        stack.push(root.clone());
+        #[cfg(target_os = "macos")]
+        let device = match std::fs::symlink_metadata(root) {
+            Ok(metadata) => metadata.dev(),
+            Err(_) => {
+                s.progress.lock().unwrap().skipped += 1;
+                continue;
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let device = ();
+        stack.push((root.clone(), device));
     }
     let mut visited = 0;
     let mut protected_dirs = 0;
-    'walk: while let Some(directory) = stack.pop() {
+    'walk: while let Some((directory, device)) = stack.pop() {
         s.guard.check()?;
         if cleanup_guard::reject_links(&directory).is_err()
             || installed
@@ -389,6 +401,11 @@ fn scan_with_limits(
                 s.progress.lock().unwrap().skipped += 1;
                 continue;
             };
+            #[cfg(target_os = "macos")]
+            if metadata.dev() != device {
+                s.progress.lock().unwrap().skipped += 1;
+                continue;
+            }
             if metadata.is_file() {
                 let allowed = extensions
                     .map(|list| {
@@ -416,7 +433,7 @@ fn scan_with_limits(
                 {
                     s.progress.lock().unwrap().skipped += 1;
                 } else if recursive {
-                    stack.push(path);
+                    stack.push((path, device));
                 }
                 continue;
             }
@@ -654,9 +671,18 @@ fn fixed_drive_roots() -> Result<Vec<PathBuf>, String> {
     Ok(roots)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+#[path = "duplicate_files/macos.rs"]
+mod macos;
+
+#[cfg(target_os = "macos")]
 fn fixed_drive_roots() -> Result<Vec<PathBuf>, String> {
-    Err("Scanning all computer files is available in the Windows desktop app".into())
+    macos::scan_roots()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn fixed_drive_roots() -> Result<Vec<PathBuf>, String> {
+    Err("Scanning all folders requires Windows or macOS".into())
 }
 #[cfg(test)]
 fn recycle_with(
@@ -939,17 +965,17 @@ pub(crate) async fn recycle_duplicate_files(
 ) -> Result<DuplicateRemovalResult, String> {
     let session = get(&scan_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let recycler = RecycleBinBatch::new()?;
             recycle_batches_with(&session, selections, 32, |paths, validate| {
                 recycler.move_batch(paths, validate)
             })
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (session, selections);
-            Err("Recycle bin cleanup is available on Windows only".into())
+            Err("Recycling files requires Windows or macOS".into())
         }
     })
     .await

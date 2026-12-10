@@ -1,0 +1,57 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "ToolKnit Desktop",
+        "width": 1100,
+        "height": 700,
+        "minWidth": 720,
+        "minHeight": 480,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false,
+        "decorations": true,
+        "transparent": false,
+        "shadow": true,
+        "devtools": false,
+        "dragDropEnabled": true
+      }
+    ]
+  },
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "icon": ["icons/32x32.png", "icons/icon.icns"],
+    "resources": [
+      "../LICENSE",
+      "../NOTICE",
+      "../LICENSES/Local-OCR-Dependencies.txt",
+      "../LICENSES/Screen-Recording-Dependencies.txt",
+      "../LICENSES/Material-Icon-Theme.txt",
+      "vendor/tauri-runtime-wry/LICENSE-MIT",
+      "vendor/tauri-runtime-wry/LICENSE-APACHE-2.0",
+      "vendor/winshun-search/LICENSE",
+      "vendor/winshun-search/pinyin-data-LICENSE.txt",
+      "vendor/winshun-search/README.md",
+      "../LICENSES/MIT.txt",
+      "../LICENSES/Apache-2.0.txt",
+      "../LICENSES/Download-FFmpeg-GPL-3.0.txt",
+      "../LICENSES/Download-FFmpeg-6.1.1-README.txt",
+      "../LICENSES/Download-FFmpeg-ToolKnit-README.txt",
+      "../LICENSES/Download-FFmpeg-Third-Party.txt",
+      "../LICENSES/Download-FFmpeg-Toolchain.txt",
+      "../LICENSES/Download-Mozilla-MPL-2.0.txt",
+      "../LICENSES/Download-Whisper-MIT.txt",
+      "../LICENSES/Download-Models-Notice.txt",
+      "../LICENSES/Image-PDF-Dependencies.txt",
+      "../LICENSES/SVG-Thumbnail-Dependencies.txt",
+      "../src/core/opencc/LICENSE.txt",
+      "../src/core/opencc/NOTICE.txt"
+    ],
+    "windows": null,
+    "macOS": {
+      "minimumSystemVersion": "15.0"
+    }
+  }
+}

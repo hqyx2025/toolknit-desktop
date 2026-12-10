@@ -175,6 +175,7 @@ fn is_wps_generated_xlsx(path: &std::path::Path) -> bool {
     false
 }
 
+#[cfg(not(target_os = "macos"))]
 fn libreoffice_python_path(runtime: &LibreOfficeRuntimeInfo) -> Result<std::path::PathBuf, String> {
     let command = runtime
         .command
@@ -194,6 +195,11 @@ fn libreoffice_python_path(runtime: &LibreOfficeRuntimeInfo) -> Result<std::path
         .map(|name| directory.join(name))
         .find(|path| std::fs::metadata(path).map(|meta| meta.is_file()).unwrap_or(false))
         .ok_or_else(|| "excel-render:python-missing".to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn libreoffice_python_path(runtime: &LibreOfficeRuntimeInfo) -> Result<std::path::PathBuf, String> {
+    macos_uno_python(runtime).ok_or_else(|| "excel-render:uno-macos-required".to_string())
 }
 
 fn unique_excel_render_output_dir(
@@ -326,37 +332,38 @@ async fn normalize_excel_input_with_libreoffice(
         command.creation_flags(0x08000000);
     }
     let child = command
+        .kill_on_drop(true)
         .spawn()
-        .map_err(|_| "excel-render:runtime-missing".to_string())?;
+        .map_err(|error| {
+            log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=excel-normalize-spawn reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
+            "excel-render:runtime-missing".to_string()
+        })?;
     let child_id = child.id().unwrap_or(0);
-    active_office_children()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(child_id);
-    CURRENT_CHILD_ID.store(child_id, Ordering::SeqCst);
+    let process = track_conversion_child(child.id());
     let command_output = tokio::time::timeout(
         std::time::Duration::from_secs(EXCEL_RENDER_TIMEOUT_SECS),
         child.wait_with_output(),
     )
     .await;
-    CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
-    active_office_children()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&child_id);
+    drop(process);
     if CANCEL_FLAG.load(Ordering::SeqCst) {
         terminate_conversion_process(child_id);
         return Err("excel-render:cancelled".to_string());
     }
     let output = match command_output {
         Ok(Ok(output)) => output,
-        Ok(Err(_)) => return Err("excel-render:render-failed".to_string()),
+        Ok(Err(error)) => {
+            log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=excel-normalize-wait reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
+            return Err("excel-render:render-failed".to_string());
+        }
         Err(_) => {
+            log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=excel-normalize reason=timeout timeout_ms={}", EXCEL_RENDER_TIMEOUT_SECS * 1000);
             terminate_conversion_process(child_id);
             return Err("excel-render:timeout".to_string());
         }
     };
     if !output.status.success() {
+        log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=excel-normalize reason=process-exit exit_code={:?}", output.status.code());
         return Err(format!(
             "excel-render:render-failed:{}",
             excel_render_error_detail(&output.stdout, &output.stderr)
@@ -434,13 +441,14 @@ async fn run_libreoffice_excel_to_pdf(
         office_command.creation_flags(0x08000000);
     }
     let mut office = office_command
+        .kill_on_drop(true)
         .spawn()
-        .map_err(|_| "excel-render:runtime-missing".to_string())?;
+        .map_err(|error| {
+            log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=excel-office-spawn reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
+            "excel-render:runtime-missing".to_string()
+        })?;
     let office_id = office.id().unwrap_or(0);
-    active_office_children()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(office_id);
+    let office_process = track_conversion_child(office.id());
 
     let options_json = serde_json::to_string(options)
         .map_err(|_| "excel-render:invalid-options".to_string())?;
@@ -460,35 +468,24 @@ async fn run_libreoffice_excel_to_pdf(
     {
         python_command.creation_flags(0x08000000);
     }
-    let python_child = match python_command.spawn() {
+    let python_child = match python_command.kill_on_drop(true).spawn() {
         Ok(child) => child,
-        Err(_) => {
+        Err(error) => {
+            log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-002 stage=excel-python-spawn reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
             terminate_conversion_process(office_id);
             let _ = office.wait().await;
-            active_office_children()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&office_id);
             return Err("excel-render:python-missing".to_string());
         }
     };
     let python_id = python_child.id().unwrap_or(0);
-    active_office_children()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(python_id);
-    CURRENT_CHILD_ID.store(python_id, Ordering::SeqCst);
+    let python_process = track_conversion_child(python_child.id());
     let python_output = tokio::time::timeout(
         std::time::Duration::from_secs(EXCEL_RENDER_TIMEOUT_SECS),
         python_child.wait_with_output(),
     )
     .await;
-    CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
-    active_office_children()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&python_id);
-    if CANCEL_FLAG.load(Ordering::SeqCst) || !matches!(&python_output, Ok(Ok(_))) {
+    drop(python_process);
+    if !matches!(&python_output, Ok(Ok(_))) {
         terminate_conversion_process(python_id);
     }
     if tokio::time::timeout(std::time::Duration::from_secs(2), office.wait())
@@ -498,24 +495,26 @@ async fn run_libreoffice_excel_to_pdf(
         terminate_conversion_process(office_id);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(3), office.wait()).await;
     }
-    active_office_children()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&office_id);
 
+    drop(office_process);
     if CANCEL_FLAG.load(Ordering::SeqCst) {
         terminate_conversion_process(python_id);
         return Err("excel-render:cancelled".to_string());
     }
     let output = match python_output {
         Ok(Ok(output)) => output,
-        Ok(Err(_)) => return Err("excel-render:render-failed".to_string()),
+        Ok(Err(error)) => {
+            log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=excel-render-wait reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
+            return Err("excel-render:render-failed".to_string());
+        }
         Err(_) => {
+            log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=excel-render reason=timeout timeout_ms={}", EXCEL_RENDER_TIMEOUT_SECS * 1000);
             terminate_conversion_process(python_id);
             return Err("excel-render:timeout".to_string());
         }
     };
     if !output.status.success() {
+        log::warn!(target: "toolknit::office", "error_id=TK-OFFICE-003 stage=excel-render reason=process-exit exit_code={:?}", output.status.code());
         return Err(format!(
             "excel-render:render-failed:{}",
             excel_render_error_detail(&output.stdout, &output.stderr)
@@ -573,6 +572,13 @@ where
     let runtime = resolve_libreoffice_runtime();
     if !runtime.available {
         return Err("excel-render:runtime-missing".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let runtime = runtime.clone();
+        if !matches!(tokio::task::spawn_blocking(move || word_uno_diagnosis(&runtime)).await, Ok("ok")) {
+            return Err("excel-render:uno-macos-required".to_string());
+        }
     }
     let output_parent = validate_image_output_dir(&output_dir)
         .map_err(|_| "excel-render:output-path".to_string())?;
@@ -767,9 +773,10 @@ pub(crate) async fn convert_excel_to_pdf(
     input_paths: Vec<String>,
     output_dir: String,
     options: ExcelToPdfOptions,
+    task_id: Option<String>,
 ) -> Result<ExcelToPdfBatchResult, String> {
     use tauri::Emitter;
-    let _conversion_guard = begin_conversion().map_err(|_| "excel-render:busy".to_string())?;
+    let _conversion_guard = begin_task_conversion(task_id.as_deref()).map_err(|_| "excel-render:busy".to_string())?;
     convert_excel_to_pdf_core(input_paths, output_dir, options, |event| {
         let _ = app_handle.emit("excel-to-pdf-progress", event);
     })
@@ -801,7 +808,7 @@ mod excel_to_pdf_tests {
 
     #[test]
     fn excel_input_rejects_fake_workbooks() {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = crate::test_temp_dir().join(format!(
             "toolknit-excel-validation-{}-{}",
             std::process::id(),
             EXCEL_RENDER_TEMP_ID.fetch_add(1, Ordering::SeqCst)
@@ -842,7 +849,7 @@ mod excel_to_pdf_tests {
 
     #[test]
     fn excel_detects_wps_metadata_for_fast_compatibility_import() {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = crate::test_temp_dir().join(format!(
             "toolknit-excel-wps-detection-{}-{}",
             std::process::id(),
             EXCEL_RENDER_TEMP_ID.fetch_add(1, Ordering::SeqCst)
@@ -864,7 +871,7 @@ mod excel_to_pdf_tests {
         let retained_output = std::env::var_os("TOOLKNIT_EXCEL_QA_OUTPUT_DIR")
             .map(std::path::PathBuf::from);
         let output = retained_output.clone().unwrap_or_else(|| {
-            std::env::temp_dir().join(format!(
+            crate::test_temp_dir().join(format!(
                 "toolknit-excel-runtime-qa-{}",
                 EXCEL_RENDER_TEMP_ID.fetch_add(1, Ordering::SeqCst)
             ))
@@ -936,7 +943,7 @@ mod image_crop_tests {
     use image::{GenericImageView, ImageEncoder};
 
     fn crop_test_directory(label: &str) -> std::path::PathBuf {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = crate::test_temp_dir().join(format!(
             "toolknit-crop-{}-{}-{}",
             label,
             std::process::id(),

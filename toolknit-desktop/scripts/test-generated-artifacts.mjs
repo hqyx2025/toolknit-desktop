@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { testTempDir } from './lib/test-workspace.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer, loadConfigFromFile } from 'vite';
@@ -9,8 +9,14 @@ import { createServer, loadConfigFromFile } from 'vite';
 const desktop = fileURLToPath(new URL('../', import.meta.url));
 const repository = path.dirname(desktop.replace(/[\\/]$/, ''));
 const generated = ['.github-outreach/local/submission.json',
-  'toolknit-desktop/cli/resources/office/word-to-pdf.py'];
+  'toolknit-desktop/cli/resources/office/word-to-pdf.py',
+  'toolknit-desktop/cli/resources/office/word_layout.py',
+  'toolknit-desktop/cli/resources/office/word_font_metrics.py',
+  'toolknit-desktop/cli/resources/office/word_fields.py'];
 const source = ['toolknit-desktop/src-tauri/resources/office/word-to-pdf.py',
+  'toolknit-desktop/src-tauri/resources/office/word_layout.py',
+  'toolknit-desktop/src-tauri/resources/office/word_font_metrics.py',
+  'toolknit-desktop/src-tauri/resources/office/word_fields.py',
   'toolknit-desktop/cli/lib/word-runtime.mjs'];
 for (const file of [...generated, ...source]) {
   let ignored = false;
@@ -25,9 +31,7 @@ for (const file of [...generated, ...source]) {
 const loaded = await loadConfigFromFile({ command: 'serve', mode: 'development' },
   path.join(desktop, 'vite.config.js'));
 assert.ok(loaded?.config.server.watch.ignored.length);
-// Windows runners may expose TMP through an 8.3 alias. Vite canonicalizes file
-// IDs, so its root and the fixture paths must use the same physical directory.
-const scratchParent = await realpath(tmpdir());
+const scratchParent = testTempDir();
 const scratch = await mkdtemp(path.join(scratchParent, 'toolknit-generated-watch-'));
 let server;
 try {

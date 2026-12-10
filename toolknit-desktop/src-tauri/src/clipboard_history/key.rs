@@ -3,10 +3,13 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use rusqlite::{Connection, OptionalExtension};
-use std::{io::Write, path::Path};
+#[cfg(not(target_os = "macos"))]
+use std::io::Write;
+use std::path::Path;
 use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, String>;
+#[cfg(not(target_os = "macos"))]
 const FILE: &str = "history-key.dpapi";
 
 fn table_exists(db: &Connection, name: &str) -> Result<bool> {
@@ -53,6 +56,7 @@ fn sample(db: &Connection) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
     Ok(None)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn unlock(mut blob: Vec<u8>, sample: &Option<(Vec<u8>, Vec<u8>)>) -> Result<Vec<u8>> {
     if blob.is_empty() || blob.len() > 16384 {
         return Err("clipboard:key-invalid".into());
@@ -61,6 +65,11 @@ fn unlock(mut blob: Vec<u8>, sample: &Option<(Vec<u8>, Vec<u8>)>) -> Result<Vec<
         crate::platform::protected_data::transform(&mut blob, false)
             .map_err(|_| "clipboard:key-unavailable")?,
     );
+    validate(&key, sample)?;
+    Ok(key.to_vec())
+}
+
+fn validate(key: &[u8], sample: &Option<(Vec<u8>, Vec<u8>)>) -> Result<()> {
     if key.len() != 32 {
         return Err("clipboard:key-invalid".into());
     }
@@ -68,7 +77,7 @@ fn unlock(mut blob: Vec<u8>, sample: &Option<(Vec<u8>, Vec<u8>)>) -> Result<Vec<
         if bytes.len() < 28 {
             return Err("clipboard:record-damaged".into());
         }
-        let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "clipboard:key-invalid")?;
+        let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| "clipboard:key-invalid")?;
         let _plain = Zeroizing::new(
             cipher
                 .decrypt(
@@ -81,9 +90,10 @@ fn unlock(mut blob: Vec<u8>, sample: &Option<(Vec<u8>, Vec<u8>)>) -> Result<Vec<
                 .map_err(|_| "clipboard:key-mismatch")?,
         );
     }
-    Ok(key.to_vec())
+    Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn publish(directory: &Path, blob: &[u8]) -> Result<()> {
     let pending = directory.join("history-key.pending");
     let mut file = std::fs::OpenOptions::new()
@@ -112,6 +122,7 @@ fn publish(directory: &Path, blob: &[u8]) -> Result<()> {
 }
 
 // The caller holds the directory initialization lock until the store is ready.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn load(db: &Connection, directory: &Path) -> Result<Vec<u8>> {
     let sample = sample(db)?;
     let path = directory.join(FILE);
@@ -167,4 +178,67 @@ pub(super) fn load(db: &Connection, directory: &Path) -> Result<Vec<u8>> {
         publish(directory, &blob)?;
     }
     Ok(key)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn load(db: &Connection, directory: &Path) -> Result<Vec<u8>> {
+    use security_framework::os::macos::keychain::SecKeychain;
+
+    const SERVICE: &str = "com.toolknit.desktop.clipboard-history.v1";
+    const ITEM_NOT_FOUND: i32 = -25300;
+
+    let sample = sample(db)?;
+    let keychain = SecKeychain::default().map_err(|_| "clipboard:key-unavailable")?;
+    let account: Option<String> = if table_exists(db, "keychain_account")? {
+        db.query_row(
+            "SELECT account FROM keychain_account WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "clipboard:storage-failed")?
+    } else {
+        None
+    };
+    let account = match account {
+        Some(account) if account.len() == 32 && account.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            account
+        }
+        Some(_) => return Err("clipboard:key-invalid".into()),
+        None => {
+            // A copied Windows store still has its own encrypted key and ciphertext.
+            if sample.is_some()
+                || table_exists(db, "key_backup")?
+                || directory.join("history-key.dpapi").exists()
+            {
+                return Err("clipboard:key-missing".into());
+            }
+            let mut identifier = [0; 16];
+            getrandom::getrandom(&mut identifier).map_err(|_| "clipboard:key-failed")?;
+            let account = hex::encode(identifier);
+            // A store-specific account isolates archives, app instances and test databases.
+            db.execute_batch("CREATE TABLE IF NOT EXISTS keychain_account (id INTEGER PRIMARY KEY CHECK(id=1), account TEXT NOT NULL)")
+                .map_err(|_| "clipboard:storage-failed")?;
+            db.execute("INSERT INTO keychain_account VALUES(1,?1)", [&account])
+                .map_err(|_| "clipboard:storage-failed")?;
+            account
+        }
+    };
+    match keychain.find_generic_password(SERVICE, &account) {
+        Ok((value, _)) => {
+            let key = Zeroizing::new(value.as_ref().to_vec());
+            validate(&key, &sample)?;
+            Ok(key.to_vec())
+        }
+        Err(error) if error.code() == ITEM_NOT_FOUND && sample.is_none() => {
+            let mut key = Zeroizing::new(vec![0; 32]);
+            getrandom::getrandom(&mut key).map_err(|_| "clipboard:key-failed")?;
+            keychain
+                .add_generic_password(SERVICE, &account, &key)
+                .map_err(|_| "clipboard:key-unavailable")?;
+            Ok(key.to_vec())
+        }
+        Err(error) if error.code() == ITEM_NOT_FOUND => Err("clipboard:key-missing".into()),
+        Err(_) => Err("clipboard:key-unavailable".into()),
+    }
 }

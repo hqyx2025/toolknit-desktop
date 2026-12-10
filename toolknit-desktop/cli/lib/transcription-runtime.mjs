@@ -14,8 +14,11 @@ import { simplifyChineseText, simplifyTranscriptionJson } from './core/core/chin
 
 const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT_ROOT = path.resolve(CLI_ROOT, '..');
-const CONFIG_ROOT = process.env.APPDATA || process.env.XDG_CONFIG_HOME
-  || (process.platform === 'win32' ? path.join(os.homedir(), 'AppData', 'Roaming') : path.join(process.cwd(), '.toolknit'));
+// Match dirs::data_dir() in the desktop runtime on macOS.
+const CONFIG_ROOT = process.platform === 'darwin'
+  ? path.join(os.homedir(), 'Library', 'Application Support')
+  : process.env.APPDATA || process.env.XDG_CONFIG_HOME
+    || (process.platform === 'win32' ? path.join(os.homedir(), 'AppData', 'Roaming') : path.join(process.cwd(), '.toolknit'));
 const MODEL_ROOT = path.join(CONFIG_ROOT, 'ToolKnit', 'models');
 const MODEL_CONFIG = path.join(CONFIG_ROOT, 'ToolKnit', 'transcription-model.json');
 const MAX_INPUT_BYTES = 10 * 1024 * 1024 * 1024;

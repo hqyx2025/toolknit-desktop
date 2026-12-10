@@ -1,13 +1,23 @@
 import { defineConfig } from "vite";
 import { fileURLToPath } from 'node:url';
 import { pdfjsAssets } from './scripts/lib/pdfjs-assets.mjs';
+import { createThemeEngine } from './src/app/theme-palette.js';
+import { createFrontendDiagnostics } from './src/platform/frontend-diagnostics.js';
 
 const desktopRoot = fileURLToPath(new URL('.', import.meta.url)).replaceAll('\\', '/');
 const generatedPaths = ['cli/lib/core', 'cli/lib/shared', 'tmp', 'output', '.cache', '.codex-build']
   .map(directory => desktopRoot + directory + '/**');
 
 export default defineConfig(async ({ mode }) => ({
-  plugins: [pdfjsAssets()],
+  plugins: [pdfjsAssets(), {
+    name: 'toolknit-frontend-diagnostics-bootstrap',
+    transformIndexHtml: { order: 'pre', handler: html => html.replace('<!-- toolknit-frontend-diagnostics-bootstrap -->',
+      `<script data-tk-frontend-diagnostics-bootstrap>(${createFrontendDiagnostics.toString()})({invoke:(command,args)=>window.__TAURI_INTERNALS__.invoke(command,args)});</script>`) }
+  }, {
+    name: 'toolknit-theme-bootstrap',
+    transformIndexHtml: { order: 'pre', handler: html => html.replace('<!-- toolknit-appearance-bootstrap -->',
+      `<script data-tk-appearance-bootstrap>(${createThemeEngine.toString()})().bootstrap(document, window);</script>`) }
+  }],
   clearScreen: false,
   server: {
     // Tauri's Windows WebView resolves the trusted development origin as
@@ -27,12 +37,14 @@ export default defineConfig(async ({ mode }) => ({
     },
   },
   build: {
+    manifest: true,
     sourcemap: false,
     rollupOptions: {
       input: {
         main: "index.html",
         screenshot: "screenshot.html",
         fileSearch: "file-search.html",
+        recordingToolbar: "recording-toolbar.html",
       },
     },
   },

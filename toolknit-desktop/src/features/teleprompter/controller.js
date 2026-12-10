@@ -1,4 +1,6 @@
-import { createIcons, icons } from 'lucide';
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
+import { matchesShortcut } from '../../app/shortcuts.js';
+import { createIcons, icons } from '../../shared/icons.js';
 import { getLang, onLangChange, t } from '../../i18n.js';
 import { enhanceToolSelects } from '../../tool-custom-select.js';
 import { createWaveformSlider } from '../../tool-waveform-slider.js';
@@ -749,7 +751,7 @@ export function initTeleprompterTool({
       scrollSentenceToFocus(0, 'auto');
       notify(copy('fileLoaded', { name: result.name || copy('document') }));
     } catch (error) {
-      console.error('[Teleprompter] document read failed:', error);
+      reportFeatureFailure('teleprompter', 'document-read', error);
       notify(copy('readFailed'));
     } finally {
       if (runId === fileRunId) overlay.classList.remove('is-loading-document');
@@ -769,7 +771,7 @@ export function initTeleprompterTool({
           await readSelectedDocument({ path: selected, name: selected.split(/[\\/]/).pop() || selected });
         }
       } catch (error) {
-        console.error('[Teleprompter] file picker failed:', error);
+        reportFeatureFailure('teleprompter', 'file-open', error);
       }
     } else {
       fileInput?.click();
@@ -803,7 +805,7 @@ export function initTeleprompterTool({
         }
       });
     } catch (error) {
-      console.error('[Teleprompter] native drag listener failed:', error);
+      reportFeatureFailure('teleprompter', 'drag-register', error);
     }
   }
 
@@ -958,13 +960,13 @@ export function initTeleprompterTool({
       return;
     }
     if (isEditableTarget(event.target)) return;
-    if (event.code === 'Space') { event.preventDefault(); togglePlayback(); }
-    else if (event.key === 'ArrowLeft') { event.preventDefault(); setCurrentIndex(currentIndex - 1, { scroll: true }); }
-    else if (event.key === 'ArrowRight') { event.preventDefault(); setCurrentIndex(currentIndex + 1, { scroll: true }); }
-    else if (event.key === '+' || event.key === '=') { event.preventDefault(); changeSpeed(.1); }
-    else if (event.key === '-' || event.key === '_') { event.preventDefault(); changeSpeed(-.1); }
-    else if (event.key.toLowerCase() === 'r') { event.preventDefault(); resetPlayback(); }
-    else if (event.key.toLowerCase() === 'f') { event.preventDefault(); toggleFocus(); }
+    if (matchesShortcut(event, 'togglePlayback')) { event.preventDefault(); togglePlayback(); }
+    else if (matchesShortcut(event, 'previousItem')) { event.preventDefault(); setCurrentIndex(currentIndex - 1, { scroll: true }); }
+    else if (matchesShortcut(event, 'nextItem')) { event.preventDefault(); setCurrentIndex(currentIndex + 1, { scroll: true }); }
+    else if (matchesShortcut(event, 'increaseSpeed')) { event.preventDefault(); changeSpeed(.1); }
+    else if (matchesShortcut(event, 'decreaseSpeed')) { event.preventDefault(); changeSpeed(-.1); }
+    else if (matchesShortcut(event, 'resetPlayback')) { event.preventDefault(); resetPlayback(); }
+    else if (matchesShortcut(event, 'togglePrompterFocus')) { event.preventDefault(); toggleFocus(); }
   }, { ...listenerOptions, capture: true });
 
   document.addEventListener('visibilitychange', () => {

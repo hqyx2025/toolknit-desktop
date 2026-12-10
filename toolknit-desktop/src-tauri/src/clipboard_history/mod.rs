@@ -1,11 +1,18 @@
 mod drag;
 mod key;
 mod library;
+#[cfg(target_os = "macos")]
+mod macos;
 mod ordering;
 mod store;
 mod types;
 #[cfg(target_os = "windows")]
 mod windows;
+
+#[cfg(target_os = "macos")]
+use macos as native;
+#[cfg(windows)]
+use windows as native;
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
@@ -32,40 +39,68 @@ struct Service {
     transition: Mutex<()>,
     dropped: Arc<AtomicU64>,
     app: tauri::AppHandle,
-    #[cfg(target_os = "windows")]
-    monitor: Mutex<Option<windows::Monitor>>,
-    #[cfg(target_os = "windows")]
-    sender: Mutex<Option<std::sync::mpsc::SyncSender<windows::Notice>>>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, target_os = "macos"))]
+    monitor: Mutex<Option<native::Monitor>>,
+    #[cfg(any(windows, target_os = "macos"))]
+    sender: Mutex<Option<std::sync::mpsc::SyncSender<native::Notice>>>,
+    #[cfg(any(windows, target_os = "macos"))]
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn copy_screenshot_image(png: Vec<u8>, width: u32, height: u32) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        windows::write_captured_content(&Content::Image { png, width, height })
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (png, width, height);
-        Err("screenshot:windows-only".into())
-    }
+pub(crate) fn copy_screenshot_image(
+    app: &tauri::AppHandle,
+    png: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    write_clipboard(
+        app,
+        Content::Image { png, width, height },
+        false,
+        false,
+        false,
+    )
 }
-pub(crate) fn copy_screenshot_text(text: String) -> Result<(), String> {
+pub(crate) fn copy_screenshot_text(app: &tauri::AppHandle, text: String) -> Result<(), String> {
     if text.len() > MAX_TEXT {
         return Err("screenshot:text-too-large".into());
     }
+    write_clipboard(
+        app,
+        Content::Text { text, rich: false },
+        false,
+        false,
+        false,
+    )
+}
+
+fn write_clipboard(
+    app: &tauri::AppHandle,
+    content: Content,
+    sensitive: bool,
+    paths_only: bool,
+    internal: bool,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows::write_captured_content(&Content::Text { text, rich: false })
+        let _ = app;
+        if internal {
+            native::write(&content, sensitive, paths_only)
+        } else {
+            native::write_captured_content(&content)
+        }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = text;
-        Err("screenshot:windows-only".into())
+        native::write(app, content, sensitive, paths_only, internal)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, content, sensitive, paths_only, internal);
+        Err("clipboard:desktop-only".into())
     }
 }
 
@@ -85,6 +120,9 @@ pub(crate) fn record_explicit_screenshot(
     if !settings.images {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    let source = app.config().identifier.clone();
+    #[cfg(not(target_os = "macos"))]
     let source = std::env::current_exe()
         .ok()
         .and_then(|path| {
@@ -92,16 +130,15 @@ pub(crate) fn record_explicit_screenshot(
                 .map(|name| name.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| "toolknit-desktop.exe".into());
-    if settings
-        .excluded_apps
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case(&source))
-    {
+    if settings.excluded_apps.iter().any(|name| {
+        name.eq_ignore_ascii_case(&source)
+            || (cfg!(target_os = "macos") && name.eq_ignore_ascii_case("ToolKnit"))
+    }) {
         return Ok(());
     }
-    #[cfg(windows)]
-    let offset = windows::offset_minutes();
-    #[cfg(not(windows))]
+    #[cfg(any(windows, target_os = "macos"))]
+    let offset = native::offset_minutes();
+    #[cfg(not(any(windows, target_os = "macos")))]
     let offset = 0;
     lock(&service.store).insert(
         &Content::Image { png, width, height },
@@ -151,14 +188,14 @@ impl ClipboardHistoryState {
             transition: Mutex::new(()),
             dropped: Arc::new(AtomicU64::new(0)),
             app: app.clone(),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(windows, target_os = "macos"))]
             monitor: Mutex::new(None),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(windows, target_os = "macos"))]
             sender: Mutex::new(None),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(windows, target_os = "macos"))]
             worker: Mutex::new(None),
         });
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "macos"))]
         service.create_worker()?;
         *slot = Some(service.clone());
         Ok(service)
@@ -180,8 +217,13 @@ impl ClipboardHistoryState {
     }
 }
 impl Service {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn create_worker(self: &Arc<Self>) -> Result<(), String> {
+        #[cfg(windows)]
+        use native::Notice as WorkerNotice;
+        #[cfg(target_os = "macos")]
+        use native::NoticeKind as WorkerNotice;
+
         let (sender, receiver) = std::sync::mpsc::sync_channel(2);
         let weak = Arc::downgrade(self);
         let worker = std::thread::Builder::new()
@@ -191,12 +233,18 @@ impl Service {
                     let Some(service) = weak.upgrade() else {
                         break;
                     };
+                    #[cfg(target_os = "macos")]
+                    let (epoch, notice) = notice;
+                    #[cfg(target_os = "macos")]
+                    if epoch != service.generation.load(Ordering::Acquire) {
+                        continue;
+                    }
                     match notice {
-                        windows::Notice::Capture(capture) => {
+                        WorkerNotice::Capture(capture) => {
                             if capture.generation != service.generation.load(Ordering::Acquire) {
                                 continue;
                             }
-                            let result = windows::normalize(capture.raw).and_then(|content| {
+                            let result = native::normalize(capture.raw).and_then(|content| {
                                 let store = lock(&service.store);
                                 if capture.generation != service.generation.load(Ordering::Acquire)
                                     || !lock(&service.status).enabled
@@ -230,11 +278,19 @@ impl Service {
                                 }
                             }
                         }
-                        windows::Notice::Skipped => lock(&service.status).skipped += 1,
-                        windows::Notice::Failed(error) => {
+                        WorkerNotice::Skipped => lock(&service.status).skipped += 1,
+                        WorkerNotice::Failed(error) => {
                             let mut status = lock(&service.status);
                             status.failed += 1;
                             status.last_error = Some(error.into());
+                            #[cfg(target_os = "macos")]
+                            if matches!(
+                                error,
+                                "clipboard:permission-denied" | "clipboard:listener-failed"
+                            ) {
+                                status.enabled = false;
+                                service.generation.fetch_add(1, Ordering::AcqRel);
+                            }
                         }
                     }
                     service.changed();
@@ -321,9 +377,9 @@ impl Service {
         if lock(&self.status).enabled {
             return self.persist_and_notify();
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         return Err("clipboard:desktop-only".into());
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             if let Some(mut previous) = lock(&self.monitor).take() {
                 previous.stop();
@@ -334,7 +390,9 @@ impl Service {
                 .as_ref()
                 .ok_or("clipboard:listener-failed")?
                 .clone();
-            let monitor = windows::Monitor::start(
+            let monitor = native::Monitor::start(
+                #[cfg(target_os = "macos")]
+                &self.app,
                 sender,
                 self.settings.clone(),
                 self.generation.clone(),
@@ -357,7 +415,7 @@ impl Service {
     fn stop_inner(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         lock(&self.status).enabled = false;
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(mut monitor) = lock(&self.monitor).take() {
             monitor.stop();
         }
@@ -382,9 +440,9 @@ impl Service {
                 self.changed();
             }
         }
-        #[cfg(target_os = "windows")]
-        let offset = windows::offset_minutes();
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(any(windows, target_os = "macos"))]
+        let offset = native::offset_minutes();
+        #[cfg(not(any(windows, target_os = "macos")))]
         let offset = 0;
         let local = now_ms() + i64::from(offset) * 60_000;
         let day_start = local.div_euclid(86_400_000) * 86_400_000 - i64::from(offset) * 60_000;
@@ -489,20 +547,16 @@ impl Service {
             }
             Request::PhraseCopy { id } => {
                 let phrase = lock(&self.store).phrase(id)?;
-                #[cfg(windows)]
-                windows::write(
-                    &Content::Text {
+                write_clipboard(
+                    &self.app,
+                    Content::Text {
                         text: phrase.text,
                         rich: false,
                     },
                     false,
                     false,
+                    true,
                 )?;
-                #[cfg(not(windows))]
-                {
-                    let _ = phrase;
-                    return Err("clipboard:desktop-only".into());
-                }
             }
             Request::Reorder {
                 collection,
@@ -547,13 +601,7 @@ impl Service {
             }
             Request::Copy { id, paths } => {
                 let content = lock(&self.store).content(id)?;
-                #[cfg(target_os = "windows")]
-                windows::write(&content, false, paths)?;
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let _ = (content, paths);
-                    return Err("clipboard:desktop-only".into());
-                }
+                write_clipboard(&self.app, content, false, paths, true)?;
                 lock(&self.store).used(id)?;
                 self.changed();
             }
@@ -753,16 +801,9 @@ pub(crate) async fn copy_sensitive_text(
     if window.label() != "main" || text.len() > MAX_TEXT {
         return Err("clipboard:window-denied".into());
     }
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "windows")]
-        {
-            windows::write(&Content::Text { text, rich: false }, true, false)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = text;
-            Err("clipboard:desktop-only".into())
-        }
+        write_clipboard(&app, Content::Text { text, rich: false }, true, false, true)
     })
     .await
     .map_err(|_| "clipboard:worker-failed".to_string())?
@@ -810,7 +851,7 @@ fn shutdown(app: &tauri::AppHandle) {
         let resume = lock(&service.settings).resume_on_launch && lock(&service.status).enabled;
         let resume_path = lock(&service.store).directory.join("resume.json");
         service.stop_inner();
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             lock(&service.sender).take();
             if let Some(worker) = lock(&service.worker).take() {

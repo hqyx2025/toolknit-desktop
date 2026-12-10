@@ -14,6 +14,9 @@ function managedFfmpegDirectory() {
   if (process.platform === 'win32') {
     return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'ToolKnit', 'ffmpeg');
   }
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', 'ToolKnit', 'ffmpeg');
+  }
   return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'ToolKnit', 'ffmpeg');
 }
 

@@ -1,8 +1,16 @@
 use super::*;
 #[path = "cleanup_guard.rs"]
-mod cleanup_guard;
+pub(super) mod cleanup_guard;
 #[path = "duplicate_files.rs"]
 pub(super) mod duplicate_files;
+#[cfg(target_os = "macos")]
+#[path = "system/macos_hardware.rs"]
+mod macos_hardware;
+#[cfg(target_os = "macos")]
+pub(super) use macos_hardware::{
+    collect_cpu_memory_info, collect_cpu_memory_live_stats, collect_gpu_display_info,
+    collect_hardware_overview, collect_mainboard_firmware_info,
+};
 
 #[cfg(target_os = "windows")]
 pub(super) const HARDWARE_PROVIDER_PREAMBLE: &str = r#"
@@ -383,9 +391,9 @@ $batteries = @(Get-CimInstance Win32_Battery)
     run_windows_powershell_json(SCRIPT, "Windows hardware inspection")
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(super) fn collect_hardware_overview() -> Result<serde_json::Value, String> {
-    Err("Hardware inspection is currently available on Windows only".to_string())
+    Err("Hardware inspection is available on Windows and macOS".to_string())
 }
 
 #[tauri::command]
@@ -481,14 +489,14 @@ $perfMemory = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory | Select-Obj
     run_windows_powershell_json(SCRIPT, "CPU and memory live stats")
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(super) fn collect_cpu_memory_info() -> Result<serde_json::Value, String> {
-    Err("CPU and memory inspection is currently available on Windows only".to_string())
+    Err("CPU and memory inspection is available on Windows and macOS".to_string())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(super) fn collect_cpu_memory_live_stats() -> Result<serde_json::Value, String> {
-    Err("CPU and memory inspection is currently available on Windows only".to_string())
+    Err("CPU and memory inspection is available on Windows and macOS".to_string())
 }
 
 #[derive(serde::Serialize)]
@@ -606,7 +614,7 @@ pub(super) fn enumerate_dxgi_adapters() -> Vec<DxgiAdapterInfo> {
     let factory: IDXGIFactory1 = match unsafe { CreateDXGIFactory1() } {
         Ok(factory) => factory,
         Err(error) => {
-            log::warn!("DXGI adapter enumeration is unavailable: {}", error);
+            log::warn!("error_id=TK-SYS-006 stage=display-adapter-enumeration reason=dxgi-unavailable hresult={:#010x}", error.code().0 as u32);
             return Vec::new();
         }
     };
@@ -684,9 +692,9 @@ pub(super) fn enumerate_active_displays() -> Vec<ActiveDisplayConfiguration> {
     displays
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(super) fn collect_gpu_display_info() -> Result<serde_json::Value, String> {
-    Err("GPU and display inspection is currently available on Windows only".to_string())
+    Err("GPU and display inspection is available on Windows and macOS".to_string())
 }
 
 #[tauri::command]
@@ -763,9 +771,9 @@ $pciDevices = @($rawPci | Group-Object { "$($_.PNPClass)`u001f$($_.Name)`u001f$(
     run_windows_powershell_json(SCRIPT, "Mainboard and firmware inspection")
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(super) fn collect_mainboard_firmware_info() -> Result<serde_json::Value, String> {
-    Err("Mainboard and firmware inspection is currently available on Windows only".to_string())
+    Err("Mainboard and firmware inspection is available on Windows and macOS".to_string())
 }
 
 #[tauri::command]
@@ -1331,6 +1339,10 @@ pub(super) fn canonical_scan_root(
     root_path: &str,
     allow_system_drive_root: bool,
 ) -> Result<std::path::PathBuf, String> {
+    #[cfg(target_os = "macos")]
+    if root_path == "/" && allow_system_drive_root {
+        return macos_cleanup_home_root();
+    }
     if root_path.contains('\0') {
         return Err("Invalid scan folder".to_string());
     }
@@ -1347,6 +1359,13 @@ pub(super) fn canonical_scan_root(
         return Err("System drive root is blocked. Please choose a user folder such as Downloads, Desktop, Videos, or a project export folder.".to_string());
     }
     Ok(root)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn macos_cleanup_home_root() -> Result<std::path::PathBuf, String> {
+    let home = dirs::home_dir().ok_or("Cannot locate the current user's home folder")?;
+    let home = home.to_str().ok_or("Invalid home folder path")?;
+    canonical_scan_root(home, false)
 }
 
 #[cfg(target_os = "windows")]
@@ -1728,7 +1747,7 @@ pub(super) fn move_files_to_recycle_bin_blocking(
     move_files_to_recycle_bin_checked(paths, scan_root, None)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(windows, target_os = "macos"))]
 fn move_files_to_recycle_bin_checked(
     paths: Vec<String>,
     scan_root: Option<String>,
@@ -1745,15 +1764,16 @@ fn move_files_to_recycle_bin_checked(
 
     for path in paths.into_iter().take(200) {
         let original_path = path.clone();
-        let validated =
+        let validate = || {
             validate_cleanup_delete_path(&path, scan_scope.as_deref()).and_then(|value| {
                 match session {
                     Some(session) => session.validate(&path),
                     None => Ok(value),
                 }
-            });
-        let canonical = match validated {
-            Ok((canonical, _)) => canonical,
+            })
+        };
+        let (canonical, size) = match validate() {
+            Ok(value) => value,
             Err(error) => {
                 failed += 1;
                 items.push(RecycleBinMoveItem {
@@ -1765,25 +1785,22 @@ fn move_files_to_recycle_bin_checked(
             }
         };
         let display_path = cleanup_display_path(&canonical);
-        let size = std::fs::metadata(&canonical)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
-        match move_single_file_to_recycle_bin(&canonical) {
-            Ok(()) if !canonical.exists() => {
+        let validate_current = |candidate: &std::path::Path| {
+            let (current, _) = validate()?;
+            if current == candidate {
+                Ok(())
+            } else {
+                Err("File changed or was not in this scan; scan again".into())
+            }
+        };
+        match recycle_file(&canonical, &validate_current) {
+            Ok(()) => {
                 moved += 1;
                 freed_bytes = freed_bytes.saturating_add(size);
                 items.push(RecycleBinMoveItem {
                     path: display_path,
                     ok: true,
                     error: None,
-                });
-            }
-            Ok(()) => {
-                failed += 1;
-                items.push(RecycleBinMoveItem {
-                    path: display_path,
-                    ok: false,
-                    error: Some("Windows reported success, but the file still exists. It may be in use or blocked by permissions.".to_string()),
                 });
             }
             Err(error) => {
@@ -1806,14 +1823,25 @@ fn move_files_to_recycle_bin_checked(
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(test, windows))]
 pub(super) fn move_single_file_to_recycle_bin(path: &std::path::Path) -> Result<(), String> {
+    recycle_file(path, &|_| Ok(()))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn recycle_file(
+    path: &std::path::Path,
+    validate: &dyn Fn(&std::path::Path) -> Result<(), String>,
+) -> Result<(), String> {
     RecycleBinBatch::new()?
-        .move_batch(&[path.to_path_buf()], &|_| Ok(()))
+        .move_batch(&[path.to_path_buf()], validate)
         .into_iter()
         .next()
         .unwrap_or_else(|| Err("No recycle result".into()))
 }
+
+#[cfg(target_os = "macos")]
+pub(super) use crate::platform::trash::RecycleBinBatch;
 
 // One apartment per cleanup worker; bounded batches avoid thousands of Shell initializations.
 #[cfg(target_os = "windows")]
@@ -1867,19 +1895,23 @@ impl RecycleBinBatch {
         use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
         use windows::Win32::UI::Shell::{
             FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
-            FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_NOERRORUI, FOF_SILENT,
+            FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_NOCONFIRMATION,
+            FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
         };
         let mut results = vec![Err("File was not queued".into()); paths.len()];
         let mut queued = Vec::new();
         let run = || -> windows::core::Result<()> {
             let operation: IFileOperation =
                 unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)? };
-            // Explicit recycling only; no permanent-delete fallback.
+            // ToolKnit has already confirmed recycling. Keep the Shell warning if
+            // Windows cannot recycle an item and proposes permanent deletion.
             unsafe {
                 operation.SetOperationFlags(
                     FOFX_RECYCLEONDELETE
                         | FOFX_EARLYFAILURE
                         | FOFX_ADDUNDORECORD
+                        | FOF_NOCONFIRMATION
+                        | FOF_WANTNUKEWARNING
                         | FOF_NOERRORUI
                         | FOF_SILENT,
                 )?;
@@ -1938,13 +1970,13 @@ impl Drop for RecycleBinBatch {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn move_files_to_recycle_bin_checked(
     _paths: Vec<String>,
     _scan_root: Option<String>,
     _session: Option<&cleanup_guard::ScanSession>,
 ) -> Result<RecycleBinMoveResult, String> {
-    Err("Recycle bin cleanup is currently available on Windows only".to_string())
+    Err("Recycling files requires Windows or macOS".to_string())
 }
 
 #[cfg(test)]

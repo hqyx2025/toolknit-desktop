@@ -1,5 +1,5 @@
 import DOMPurify from 'dompurify';
-import mermaid from 'mermaid';
+import { readLimitedBinaryFile } from '../../platform/binary-input.js';
 import { EditorState } from '@codemirror/state';
 import {
   EditorView,
@@ -14,6 +14,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { bracketMatching, syntaxHighlighting } from '@codemirror/language';
 import { markdownHighlightStyle } from './syntax-theme.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
+import { matchesShortcut } from '../../app/shortcuts.js';
 import { createModalSession, setModalInteractivity } from '../../app/modal-runtime.js';
 import { applyTranslations, onLangChange, t } from '../../i18n.js';
 import { loadTauriDialog, tauriCorePromise } from '../../platform/tauri-runtime.js';
@@ -24,6 +25,7 @@ import {
   applyMarkdownAction,
   buildStandaloneMarkdownHtml,
   createMarkdownRenderer,
+  markdownNeedsMath,
   extractMarkdownHeadings,
   extractMarkdownHeadingsFromTokens,
   rewriteMarkdownImages,
@@ -54,7 +56,7 @@ export {
 const encoder = new TextEncoder();
 
 function bytesToDataUrl(bytes, mime) {
-  const binary = Uint8Array.from(bytes || []);
+  const binary = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
   let raw = '';
   for (let index = 0; index < binary.length; index += 0x8000) {
     raw += String.fromCharCode(...binary.subarray(index, index + 0x8000));
@@ -128,13 +130,25 @@ export function createMarkdownEditorController({
   let disposed = false;
   const highlightTimers = new Set();
 
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: 'strict',
-    theme: 'neutral',
-    fontFamily: 'system-ui, sans-serif',
-    htmlLabels: false
-  });
+  let mathPromise = null;
+  let mermaidPromise = null;
+  function loadMath() {
+    if (!mathPromise) mathPromise = import('katex').then(module => module.default)
+      .catch(error => { mathPromise = null; throw error; });
+    return mathPromise;
+  }
+  function loadMermaid() {
+    if (!mermaidPromise) mermaidPromise = import('mermaid').then(module => {
+      const mermaid = module.default;
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral',
+        fontFamily: 'system-ui, sans-serif', htmlLabels: false });
+      return mermaid;
+    }).catch(error => { mermaidPromise = null; throw error; });
+    return mermaidPromise;
+  }
+  async function prepareMath(target, tokens) {
+    if (markdownNeedsMath(tokens)) target.setMathRenderer(await loadMath());
+  }
 
   const invoke = async (command, args) => {
     const api = await tauriCorePromise;
@@ -246,7 +260,7 @@ export function createMarkdownEditorController({
       if (!isOpenSession(owner) || revision !== hydrateRevision
         || totalBytes >= MAX_MARKDOWN_ASSET_TOTAL_BYTES) break;
       try {
-        const bytes = await invoke('read_file_bytes_limited', {
+        const bytes = await readLimitedBinaryFile(invoke, {
           path: asset.sourcePath,
           maxBytes: Math.min(
             MAX_MARKDOWN_ASSET_BYTES,
@@ -284,6 +298,17 @@ export function createMarkdownEditorController({
     const env = {};
     const tokens = renderer.parse(sourceForLivePreview(text), env);
     const headings = extractMarkdownHeadingsFromTokens(tokens);
+    try { await prepareMath(renderer, tokens); }
+    catch (error) {
+      if (!isOpenSession(owner) || revision !== renderRevision) return;
+      const warning = document.createElement('p');
+      warning.className = 'md-render-error';
+      warning.textContent = '公式资源加载失败；编辑后重试。';
+      preview.replaceChildren(warning);
+      renderOutline(headings);
+      return;
+    }
+    if (!isOpenSession(owner) || revision !== renderRevision) return;
     const html = renderer.renderer.render(tokens, renderer.options, env);
     const clean = DOMPurify.sanitize(html, {
       USE_PROFILES: { html: true, svg: true, svgFilters: true, mathMl: true },
@@ -303,6 +328,8 @@ export function createMarkdownEditorController({
       if (!isOpenSession(owner) || revision !== renderRevision) return;
       const code = diagrams[index];
       try {
+        const mermaid = await loadMermaid();
+        if (!isOpenSession(owner) || revision !== renderRevision || !code.parentElement) return;
         const { svg } = await mermaid.render(
           `tk-mermaid-${owner.token()}-${revision}-${index}`,
           code.textContent
@@ -358,7 +385,15 @@ export function createMarkdownEditorController({
           highlightActiveLine(),
           syntaxHighlighting(markdownHighlightStyle, { fallback: true }),
           markdown({ base: markdownLanguage }),
-          keymap.of([...defaultKeymap, ...historyKeymap]),
+          keymap.of([...defaultKeymap, ...historyKeymap.filter(binding => binding.run !== undo && binding.run !== redo)]),
+          EditorView.domEventHandlers({
+            keydown(event, view) {
+              const command = matchesShortcut(event, 'undo') ? undo : matchesShortcut(event, 'redo') ? redo : null;
+              if (!command) return false;
+              command(view);
+              return true;
+            }
+          }),
           EditorView.lineWrapping,
           EditorView.updateListener.of(update => {
             if (update.docChanged) scheduleRender();
@@ -419,7 +454,7 @@ export function createMarkdownEditorController({
         filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'] }]
       });
       if (!isOpenSession(owner) || !editor || typeof selected !== 'string') return;
-      const bytes = await invoke('read_file_bytes_limited', {
+      const bytes = await readLimitedBinaryFile(invoke, {
         path: selected,
         maxBytes: MAX_MARKDOWN_ASSET_BYTES
       });
@@ -451,7 +486,11 @@ export function createMarkdownEditorController({
   }
 
   async function renderedForExport(owner) {
-    let html = exportRenderer.render(sourceForRender(currentText()));
+    const env = {};
+    const tokens = exportRenderer.parse(sourceForRender(currentText()), env);
+    await prepareMath(exportRenderer, tokens);
+    if (!isOpenSession(owner)) return null;
+    let html = exportRenderer.renderer.render(tokens, exportRenderer.options, env);
     html = DOMPurify.sanitize(html, {
       USE_PROFILES: { html: true, svg: true, svgFilters: true, mathMl: true }
     });
@@ -462,6 +501,8 @@ export function createMarkdownEditorController({
       if (!isOpenSession(owner)) return null;
       const code = diagrams[index];
       try {
+        const mermaid = await loadMermaid();
+        if (!isOpenSession(owner) || !code.parentElement) return null;
         const { svg } = await mermaid.render(
           `tk-export-mermaid-${owner.token()}-${Date.now()}-${index}`,
           code.textContent
@@ -539,12 +580,12 @@ export function createMarkdownEditorController({
         }
         const exportAssets = [];
         for (const asset of activeAssets()) {
-          const bytes = await invoke('read_file_bytes_limited', {
+          const bytes = await readLimitedBinaryFile(invoke, {
             path: asset.sourcePath,
             maxBytes: MAX_MARKDOWN_ASSET_BYTES
           });
           if (!isOpenSession(owner)) return;
-          exportAssets.push({ fileName: asset.fileName, bytes });
+          exportAssets.push({ fileName: asset.fileName, bytes: Array.from(bytes) });
         }
         const markdownText = rewriteMarkdownImages(
           currentText(),

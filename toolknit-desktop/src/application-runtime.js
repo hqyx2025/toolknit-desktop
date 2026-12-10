@@ -1,12 +1,12 @@
-      import { createElement as createLucideElement, createIcons, icons } from 'lucide';
+      import { createElement as createLucideElement, createIcons, icons } from './shared/icons.js';
       import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.mjs?url';
-      import { initLightRays } from './lightrays.js';
       import { initPlasma } from './plasma.js';
       import { getLang, setLang, applyTranslations, onLangChange, t } from './i18n.js';
       import { initUpdateDialog } from './update-dialog.js';
-      import { compareVersions, createUpdateService, UPDATE_DOWNLOAD_PAGE } from './update-service.js';
+      import { compareVersions, createUpdateService } from './update-service.js';
       import { readResponseTextLimited } from './core/bounded-response.js';
       import { createLazyToolRegistry } from './app/lazy-tool-registry.js';
+      import { reportFeatureFailure } from './platform/feature-diagnostics.js';
       import { openWordDocumentSession } from './app/word-document-handoff.js';
       import { initUiSoundController } from './app/ui-sound-controller.js';
       import { createAiKeyStore } from './app/ai-key-store.js';
@@ -46,22 +46,25 @@
       import { LAZY_TOOL_SPECS } from './features/lazy-tools.js';
       import { normalizeDesktopBytes } from './features/ppt-workflows/shared.js';
       import { currentMonitor, getCurrentWindow, LogicalSize, tauriCorePromise, tauriEventPromise, loadTauriApp } from './platform/tauri-runtime.js';
-      import { readTextDocument } from './shared/text-document-reader.js';
       import { formatFileSize } from './shared/file-size.js';
       import { escapeHtml } from './shared/html.js';
-      import { getHelpContent } from './help-data.js';
-      import { createDonationController } from './app/donation-controller.js';
       import { getLegalContent } from './legal-data.js';
       import { createAiRequestRuntime } from './app/ai-request-runtime.js';
       import { extractJson } from './app/json-extractor.js';
       import { createToastManager } from './app/toast-manager.js';
+      import { bindCaptureRecovery } from './app/capture-recovery-runtime.js';
       import { createHelpCenterRuntime } from './app/help-center-runtime.js';
       import { createSettingsNavigationRuntime } from './app/settings-navigation-runtime.js';
+      import { createDeveloperSettingsRuntime } from './app/developer-settings-runtime.js';
       import { bindGlobalToolPageChrome, moveFocusOutOfHiddenRegion } from './shared/tool-page-shell.js';
       import { createHomeController } from './app/home-controller.js';
-      import { createScreenPickerSettingsRuntime } from './app/screen-picker-settings-runtime.js';
+      import { createShortcutSettingsRuntime } from './app/shortcut-settings-runtime.js';
+      import { matchesShortcut } from './app/shortcuts.js';
       import { createCustomBackgroundSettingsRuntime } from './app/custom-background-settings-runtime.js';
       import { TaskRunner } from '../shared/task-runtime.mjs';
+      import { createQuickLauncher } from './features/workbench/launcher.js';
+      import { safeStorage, getLocalStorage } from './platform/safe-storage.js';
+      import { createWorkbenchBackgroundRuntime } from './app/workbench-background-runtime.js';
       // Keep custom tool menus, but preserve native editing menus in text fields.
       document.addEventListener('contextmenu', (e) => {
         if (import.meta.env.DEV) return;
@@ -89,7 +92,8 @@
         customBackgroundSettingsRuntime?.syncPreviewPlayback?.();
       }
 
-      function readTextStatsDocument(file) {
+      async function readTextStatsDocument(file) {
+        const { readTextDocument } = await import('./shared/text-document-reader.js');
         return readTextDocument(file, {
           isTauri,
           fallbackName: t('home.textStats.document'),
@@ -99,6 +103,10 @@
       const isScreenPickerWindow = typeof window !== 'undefined'
         && new URLSearchParams(window.location.search).get('screen-picker') === '1';
       const appWindow = isTauri ? getCurrentWindow() : null;
+      const isMacOS = /\bMacintosh\b/.test(window.navigator.userAgent);
+      const isMacDesktop = isTauri && isMacOS;
+      const usesNativeWindowChrome = appWindow?.label === 'main'
+        && !isScreenPickerWindow && isMacDesktop;
       const pageTransition = createPageTransitionRuntime();
       const themeRuntime = createThemeRuntime({
         enabled: !isScreenPickerWindow,
@@ -120,7 +128,7 @@
         setTimeout(() => {
           import('./features/color-extractor/screen-picker.js')
             .then(({ bootstrapScreenPickerOverlay }) => bootstrapScreenPickerOverlay())
-            .catch(error => console.error('[screen-picker] bootstrap failed:', error));
+            .catch(error => reportFeatureFailure('color-extractor', 'screen-picker-bootstrap', error));
         }, 0);
       }
 
@@ -149,7 +157,10 @@
       });
 
       function readWindowResizeSetting() {
-        try { return localStorage.getItem(WINDOW_RESIZE_KEY) === '1'; } catch { return false; }
+        try {
+          const saved = localStorage.getItem(WINDOW_RESIZE_KEY);
+          return saved === null ? usesNativeWindowChrome : saved === '1';
+        } catch { return usesNativeWindowChrome; }
       }
 
       function saveWindowResizeSetting(enabled) {
@@ -161,6 +172,7 @@
         appWindow,
         isTauri,
         isScreenPickerWindow,
+        usesNativeWindowChrome,
         tauriCorePromise,
         getTheme: themeRuntime.get,
         onThemeChange: themeRuntime.subscribe,
@@ -256,7 +268,7 @@
             Math.max(WINDOW_ABSOLUTE_MIN_HEIGHT, Math.min(WINDOW_MIN_HEIGHT, usableHeight))
           );
         } catch (error) {
-          console.warn('Unable to inspect monitor work area for window sizing:', error);
+          console.info('operation=frontend stage=monitor-work-area outcome=fallback');
           return new LogicalSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT);
         }
       }
@@ -281,7 +293,7 @@
               } catch (error) {
                 // A transient maximize-state read must not prevent the user
                 // from changing the resizable setting itself.
-                console.warn('Unable to restore window before disabling resize:', error);
+                console.info('operation=frontend stage=window-restore outcome=fallback');
               }
             }
             await appWindow.setResizable(requested);
@@ -299,7 +311,7 @@
       if (!isScreenPickerWindow) {
         const initialResizePreference = readWindowResizeSetting();
         void applyWindowResizeSetting(initialResizePreference).catch(error => {
-          console.error('Failed to apply saved window resize setting:', error);
+          reportFeatureFailure('application', 'window-resize-preference', error);
         });
       }
 
@@ -316,7 +328,7 @@
       // strips retain the native attribute; interactive headers start dragging
       // only from genuinely empty space.
       function initNativeWindowDragRegions() {
-        if (!isTauri || !appWindow || isScreenPickerWindow) return;
+        if (!isTauri || !appWindow || isScreenPickerWindow || usesNativeWindowChrome) return;
         document.querySelectorAll('.main-header-drag-region').forEach(region => {
           region.setAttribute('data-tauri-drag-region', '');
         });
@@ -331,7 +343,7 @@
             if (!canStartNativeWindowDrag(event)) return;
             event.preventDefault();
             appWindow.startDragging().catch(error => {
-              console.warn('Native window drag failed:', error);
+              reportFeatureFailure('application', 'window-drag', error);
             });
           });
         });
@@ -401,14 +413,11 @@
         });
       }
       langOptionBtns.forEach(btn => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
+          if (transitionMask?.classList.contains('visible') || btn.dataset.lang === getLang()) return;
           if (transitionMask) transitionMask.classList.add('visible');
-          setTimeout(() => {
-            setLang(btn.dataset.lang);
-            setTimeout(() => {
-              if (transitionMask) transitionMask.classList.remove('visible');
-            }, 300);
-          }, 300);
+          try { await setLang(btn.dataset.lang); }
+          finally { transitionMask?.classList.remove('visible'); }
         });
       });
       onLangChange(syncLangButtons);
@@ -517,7 +526,7 @@
           saveWindowResizeSetting(applied);
           syncWindowResizeControl(applied);
         } catch (error) {
-          console.error('Failed to apply window resize setting:', error);
+          reportFeatureFailure('application', 'window-resize-setting', error);
           syncWindowResizeControl(previous);
           window.showToast?.(getLang() === 'zh' ? '窗口拉伸设置应用失败，请重试。' : 'Failed to apply window resize setting. Please try again.');
         } finally {
@@ -540,8 +549,8 @@
         try {
           const { invoke } = await tauriCorePromise;
           return await invoke('check_ffmpeg');
-        } catch (e) {
-          console.error('FFmpeg check failed:', e);
+        } catch (error) {
+          reportFeatureFailure('application', 'ffmpeg-check', error);
           return false;
         }
       }
@@ -580,7 +589,7 @@
           await refreshStoragePath();
           window.showToast?.(t('settings.storageFolderUpdated'));
         } catch (error) {
-          console.error('Choose output folder failed:', error);
+          reportFeatureFailure('application', 'output-folder-select', error);
           window.showToast?.(t('settings.storageFolderChooseFailed'));
         }
       });
@@ -592,8 +601,8 @@
             const customRoot = await invoke('get_output_root');
             const defaultRoot = await invoke('get_default_output_root');
             await invoke('open_path', { path: customRoot || defaultRoot });
-          } catch (e) {
-            console.error('Open folder failed:', e);
+          } catch (error) {
+            reportFeatureFailure('application', 'output-folder-open', error);
             window.showToast?.(t('settings.storageFolderOpenFailed'));
           }
         });
@@ -629,7 +638,7 @@
         try {
           showToast(message);
         } catch (error) {
-          console.error('Toast fallback failed:', error);
+          reportFeatureFailure('application', 'toast-render', error);
         }
       };
 
@@ -663,26 +672,33 @@
       const versionUpdateStatus = document.getElementById('versionUpdateStatus');
       const checkVersionUpdateBtn = document.getElementById('checkVersionUpdateBtn');
       const openReleasePageBtn = document.getElementById('openReleasePageBtn');
-      const APP_VERSION_FALLBACK = '3.3.0';
+      const APP_VERSION_FALLBACK = '3.5.0';
       let updateDialogController = null;
       const updateRuntime = createUpdateRuntime({
         isTauri,
         fallbackVersion: APP_VERSION_FALLBACK,
-        updateService: createUpdateService(),
+        updateService: createUpdateService({ platform: isMacOS ? 'macos' : undefined }),
         compareVersions,
         translate: t,
         statusElement: versionUpdateStatus,
         checkButton: checkVersionUpdateBtn,
         releaseButton: openReleasePageBtn,
         getDialogController: () => updateDialogController,
-        openExternalUrl: url => openExternalUrl(url || UPDATE_DOWNLOAD_PAGE),
+        openExternalUrl: url => openExternalUrl(url),
         loadAppVersion: async () => (await loadTauriApp()).getVersion()
       });
-      const updateService = updateRuntime.service;
       const getLocalAppVersion = updateRuntime.getLocalAppVersion;
       const renderVersionUpdateStatus = updateRuntime.render;
       const setVersionUpdateState = updateRuntime.setState;
       const runVersionUpdateCheck = updateRuntime.runCheck;
+      if (!updateRuntime.canCheck) {
+        const hint = document.querySelector('[data-i18n="settings.versionUpdateHint"]');
+        if (hint) {
+          hint.dataset.i18n = 'settings.versionMacUpdateHint';
+          hint.textContent = t(hint.dataset.i18n);
+        }
+        renderVersionUpdateStatus();
+      }
 
       checkVersionUpdateBtn?.addEventListener('click', () => void runVersionUpdateCheck());
       openReleasePageBtn?.addEventListener('click', () => void updateRuntime.openReleasePage());
@@ -693,17 +709,28 @@
 
       onLangChange(renderVersionUpdateStatus);
 
-      // Screen picker shortcut settings own their event and recording cleanup.
-      const screenPickerSettingsRuntime = createScreenPickerSettingsRuntime({
+      const shortcutSettings = createShortcutSettingsRuntime({
         root: document,
-        windowRef: window,
         isTauri,
         tauriCorePromise,
+        tauriEventPromise,
         translate: t,
-        getLanguage: getLang,
         showToast,
         onLanguageChange: onLangChange
       });
+      let shortcutReturnFocus = null;
+      if (isTauri) {
+        document.addEventListener('keydown', event => {
+          if (event.repeat || event.target?.closest?.('input,textarea,select,[contenteditable="true"]')) return;
+          const capture = matchesShortcut(event, 'captureFocused');
+          if (!capture && !matchesShortcut(event, 'pickColorFocused')) return;
+          event.preventDefault();
+          void tauriCorePromise.then(({ invoke }) => capture
+            ? invoke('quick_screenshot', { request: { action: 'start' } })
+            : invoke('open_screen_color_picker'))
+            .catch(() => showToast(t('settings.shortcuts.actionFailed')));
+        });
+      }
 
       // ===== Offline model manager and local transcription =====
       const MODEL_SOURCE_KEY = 'toolknit.transcription-model-source.v1';
@@ -725,7 +752,7 @@
       const dependencyGateInstall = document.getElementById('dependencyGateInstall');
       let transcriptionModels = [];
       let transcriptionModelProgress = new Map();
-      let transcriptionDownloadSource = localStorage.getItem(MODEL_SOURCE_KEY) || 'auto';
+      let transcriptionDownloadSource = safeStorage.getItem(MODEL_SOURCE_KEY) || 'auto';
       let dependencyGateState = null;
 
       const formatTranscriptionBytes = formatDependencyBytes;
@@ -830,7 +857,7 @@
           updateOfflineModelSummary();
           renderTranscriptionModels();
         } catch (error) {
-          console.error('Cannot read offline transcription models:', error);
+          reportFeatureFailure('application', 'transcription-model-list', error);
         }
       }
 
@@ -868,7 +895,7 @@
             renderTranscriptionModels();
             updateDependencyGateProgress('model', progress);
           });
-        })().catch(error => console.error('Cannot listen for model download progress:', error));
+        })().catch(error => reportFeatureFailure('application', 'transcription-progress-listener', error));
       }
 
       // FFmpeg is a separately managed runtime so the desktop installer remains compact.
@@ -881,7 +908,7 @@
       const ffmpegRuntimeSourceOptions = document.getElementById('ffmpegRuntimeSourceOptions');
       let ffmpegRuntimeStatus = null;
       let ffmpegRuntimeProgress = null;
-      let ffmpegRuntimeSource = localStorage.getItem(FFMPEG_SOURCE_KEY) || 'auto';
+      let ffmpegRuntimeSource = safeStorage.getItem(FFMPEG_SOURCE_KEY) || 'auto';
 
       const formatRuntimeBytes = formatDependencyBytes;
 
@@ -921,7 +948,9 @@
         } else if (ffmpegRuntimeStatus?.installed) {
           const detected = document.createElement('span'); detected.className = 'transcription-model-current'; detected.textContent = detectedRuntimeLabel(ffmpegRuntimeStatus);
           actions.append(detected);
-        } else {
+        }
+        if ((!libreOfficeRuntimeProgress || libreOfficeRuntimeProgress.phase === 'complete')
+          && libreOfficeRuntimeStatus?.source !== 'managed' && libreOfficeRuntimeStatus?.source !== 'bundled') {
           const install = document.createElement('button'); install.type = 'button'; install.className = 'settings-btn'; install.textContent = getLang() === 'en' ? 'Download' : '下载';
           install.addEventListener('click', async () => {
             try {
@@ -944,7 +973,7 @@
       async function refreshFfmpegRuntime() {
         if (!isTauri) return;
         try { const { invoke } = await tauriCorePromise; ffmpegRuntimeStatus = await invoke('get_ffmpeg_runtime_status'); updateFfmpegRuntimeSummary(); renderFfmpegRuntime(); }
-        catch (error) { console.error('Cannot read FFmpeg runtime:', error); }
+        catch (error) { reportFeatureFailure('application', 'ffmpeg-runtime-status', error); }
       }
       function openFfmpegRuntimeManager() { if (!ffmpegRuntimeOverlay) return; ffmpegRuntimeOverlay.classList.add('visible'); ffmpegRuntimeOverlay.setAttribute('aria-hidden', 'false'); void refreshFfmpegRuntime(); }
       function closeFfmpegRuntimeManager() { ffmpegRuntimeOverlay?.classList.remove('visible'); ffmpegRuntimeOverlay?.setAttribute('aria-hidden', 'true'); }
@@ -957,7 +986,7 @@
       });
       if (isTauri) {
         void refreshFfmpegRuntime();
-        (async () => { const { listen } = await tauriEventPromise; await listen('ffmpeg-runtime-download-progress', event => { ffmpegRuntimeProgress = event.payload; renderFfmpegRuntime(); updateDependencyGateProgress('ffmpeg', event.payload); }); })().catch(error => console.error('Cannot listen for FFmpeg runtime download:', error));
+        (async () => { const { listen } = await tauriEventPromise; await listen('ffmpeg-runtime-download-progress', event => { ffmpegRuntimeProgress = event.payload; renderFfmpegRuntime(); updateDependencyGateProgress('ffmpeg', event.payload); }); })().catch(error => reportFeatureFailure('application', 'ffmpeg-progress-listener', error));
       }
 
       // LibreOffice is an optional, separately managed PPT rendering runtime.
@@ -968,9 +997,16 @@
       const libreOfficeRuntimeClose = document.getElementById('libreOfficeRuntimeClose');
       const libreOfficeRuntimeList = document.getElementById('libreOfficeRuntimeList');
       const libreOfficeRuntimeSourceOptions = document.getElementById('libreOfficeRuntimeSourceOptions');
+      if (isMacDesktop) {
+        document.querySelectorAll('[data-i18n="settings.libreOfficeRuntimeHint"]').forEach(hint => {
+          hint.dataset.i18n = 'settings.libreOfficeMacHint';
+          hint.textContent = t('settings.libreOfficeMacHint');
+        });
+        libreOfficeRuntimeSourceOptions?.closest('.transcription-source-row')?.setAttribute('hidden', '');
+      }
       let libreOfficeRuntimeStatus = null;
       let libreOfficeRuntimeProgress = null;
-      let libreOfficeRuntimeSource = localStorage.getItem(LIBREOFFICE_SOURCE_KEY) || 'auto';
+      let libreOfficeRuntimeSource = safeStorage.getItem(LIBREOFFICE_SOURCE_KEY) || 'auto';
       // A full status lookup probes soffice and may walk hundreds of files to
       // calculate the managed runtime size. Keep that work out of the PPT
       // page-entry path and share in-flight checks between callers.
@@ -1013,7 +1049,7 @@
               renderLibreOfficeRuntime();
               return cacheLibreOfficeAvailability(Boolean(status?.installed));
             } catch (fallbackError) {
-              console.error('Cannot check PPT runtime availability:', fallbackError || error);
+              reportFeatureFailure('application', 'office-runtime-availability', fallbackError);
               return cacheLibreOfficeAvailability(false);
             }
           }
@@ -1037,7 +1073,7 @@
         const meta = document.createElement('div'); meta.className = 'transcription-model-meta';
         meta.textContent = libreOfficeRuntimeStatus?.installed
           ? runtimeMetadata(libreOfficeRuntimeStatus)
-          : (getLang() === 'en' ? 'Required for PPT to PDF and PPT to image' : 'PPT 转 PDF、PPT 转图像所需的本地运行时');
+          : (t('settings.libreOfficeRuntimeEmpty'));
         if (libreOfficeRuntimeProgress?.phase === 'installing') {
           meta.textContent = dependencyInstallingDetail('LibreOffice', libreOfficeRuntimeProgress);
         }
@@ -1065,8 +1101,21 @@
         } else if (libreOfficeRuntimeStatus?.installed) {
           const detected = document.createElement('span'); detected.className = 'transcription-model-current'; detected.textContent = detectedRuntimeLabel(libreOfficeRuntimeStatus);
           actions.append(detected);
+        } else if (isMacDesktop) {
+          const retry = document.createElement('button');
+          retry.type = 'button';
+          retry.className = 'settings-btn';
+          retry.textContent = t('settings.libreOfficeMacRetry');
+          retry.addEventListener('click', async () => {
+            retry.disabled = true;
+            try { await refreshLibreOfficeRuntime({ force: true }); }
+            finally { retry.disabled = false; }
+          });
+          actions.append(retry);
         } else {
-          const install = document.createElement('button'); install.type = 'button'; install.className = 'settings-btn'; install.textContent = getLang() === 'en' ? 'Download' : '下载';
+          const install = document.createElement('button'); install.type = 'button'; install.className = 'settings-btn';
+          install.textContent = t(libreOfficeRuntimeStatus?.installed
+            ? 'settings.downloadToolKnitOfficeRuntime' : 'settings.downloadOfficeRuntime');
           install.addEventListener('click', async () => {
             try {
               libreOfficeRuntimeProgress = { phase: 'downloading', downloaded_bytes: 0, total_bytes: 0 }; renderLibreOfficeRuntime();
@@ -1115,7 +1164,7 @@
             renderLibreOfficeRuntime();
             return status;
           } catch (error) {
-            console.error('Cannot read PPT runtime:', error);
+            reportFeatureFailure('application', 'office-runtime-status', error);
             return null;
           }
         })().finally(() => { libreOfficeRuntimeStatusPromise = null; });
@@ -1133,7 +1182,7 @@
       if (isTauri) {
         // The settings panel performs the detailed refresh on demand. Do not
         // start a recursive runtime-directory scan during app bootstrap.
-        (async () => { const { listen } = await tauriEventPromise; await listen('libreoffice-runtime-download-progress', event => { libreOfficeRuntimeProgress = event.payload; renderLibreOfficeRuntime(); updateDependencyGateProgress('libreoffice', event.payload); }); })().catch(error => console.error('Cannot listen for PPT runtime download:', error));
+        (async () => { const { listen } = await tauriEventPromise; await listen('libreoffice-runtime-download-progress', event => { libreOfficeRuntimeProgress = event.payload; renderLibreOfficeRuntime(); updateDependencyGateProgress('libreoffice', event.payload); }); })().catch(error => reportFeatureFailure('application', 'office-progress-listener', error));
       }
 
       function resolvedLibreOfficeDownloadSource() {
@@ -1185,7 +1234,7 @@
         };
         if (state.needsFfmpeg) appendItem('ffmpeg', 'FFmpeg', '29 MB', state.ffmpegProgress, state.ffmpegComplete);
         if (state.needsModel) appendItem('model', state.modelLabel || 'Whisper Small', state.modelSizeText || '465 MB', state.modelProgress, state.modelComplete);
-        if (state.needsLibreOffice) appendItem('libreoffice', 'LibreOffice', '356 MB', state.libreOfficeProgress, state.libreOfficeComplete);
+        if (state.needsLibreOffice) appendItem('libreoffice', 'LibreOffice', '207 MB', state.libreOfficeProgress, state.libreOfficeComplete);
 
         const overall = overallDependencyProgress(state);
         const currentProgress = state.current === 'model'
@@ -1222,6 +1271,10 @@
       }
 
       function showDependencyGate({ openFn, needsFfmpeg, needsModel, needsLibreOffice, modelKind, modelLabel, modelSizeText }) {
+        if (isMacDesktop && needsLibreOffice && !needsFfmpeg && !needsModel) {
+          openLibreOfficeRuntimeManager();
+          return;
+        }
         dependencyGateState = {
           openFn,
           needsFfmpeg: Boolean(needsFfmpeg),
@@ -1275,7 +1328,7 @@
               const { invoke } = await tauriCorePromise;
               await invoke('cancel_dependency_downloads');
             } catch (error) {
-              console.error('Cannot cancel dependency download:', error);
+              reportFeatureFailure('application', 'dependency-download-cancel', error);
             }
           }
         });
@@ -1415,6 +1468,8 @@
 
       function showSettingsOverlay() {
         if (!settingsOverlay) return;
+        shortcutSettings.close();
+        shortcutReturnFocus = null;
         resetSettingsChildOverlays();
         document.querySelectorAll('[id$="Overlay"].visible').forEach(region => {
           if (region !== settingsOverlay) moveFocusOutOfHiddenRegion(region);
@@ -1427,7 +1482,9 @@
         settingsOverlay.removeAttribute('inert');
         settingsOverlay.setAttribute('aria-hidden', 'false');
         window.requestAnimationFrame(() => {
-          if (settingsOverlay.classList.contains('visible')) settingsBack?.focus?.({ preventScroll: true });
+          if (settingsOverlay.classList.contains('visible') && !shortcutSettings.isOpen()) {
+            settingsBack?.focus({ preventScroll: true });
+          }
         });
         syncCustomBackgroundPreviewPlayback?.();
       }
@@ -1436,7 +1493,16 @@
         return pageTransition.run(showSettingsOverlay);
       }
 
+      function openShortcutSettings(feature, origin) {
+        return pageTransition.run(() => {
+          showSettingsOverlay();
+          shortcutReturnFocus = origin;
+          shortcutSettings.open(feature);
+        });
+      }
+
       function closeSettingsOverlay() {
+        helpCenterRuntime?.endSettingsSession();
         return pageTransition.run(() => {
           resetSettingsChildOverlays();
           moveFocusOutOfHiddenRegion(settingsOverlay);
@@ -1444,6 +1510,17 @@
           if (settingsOverlay) settingsOverlay.style.zIndex = '';
           syncCustomBackgroundPreviewPlayback?.();
         });
+      }
+
+      async function goBackFromSettings() {
+        if (shortcutSettings.isOpen() && !shortcutReturnFocus) {
+          shortcutSettings.close({ restoreFocus: true });
+          return;
+        }
+        const origin = shortcutReturnFocus;
+        shortcutReturnFocus = null;
+        await closeSettingsOverlay();
+        if (origin?.isConnected && !origin.closest('[inert]')) origin.focus({ preventScroll: true });
       }
 
       if (settingsBtns.length && settingsOverlay) {
@@ -1455,21 +1532,28 @@
       }
 
       if (settingsBack && settingsOverlay) {
-        settingsBack.addEventListener('click', () => { void closeSettingsOverlay(); });
+        settingsBack.addEventListener('click', () => { void goBackFromSettings(); });
       }
 
+      let helpContentModule;
+      function prepareDeferredPage(overlay) {
+        applyTranslations(overlay);
+        windowRuntime.setMaximizedState(document.documentElement.classList.contains('window-is-maximized'));
+        createIcons({ icons });
+      }
       helpCenterRuntime = createHelpCenterRuntime({
         root: document,
         windowRef: window,
         translate: t,
         getLanguage: getLang,
         onLangChange,
-        getHelpContent,
+        getHelpContent: () => helpContentModule?.getHelpContent() || {},
+        loadHelpContent: async () => { helpContentModule ||= await import('./help-data.js'); },
+        loadHelpStyles: () => import('./styles/pages/help.css'),
+        prepareHelpOverlay: prepareDeferredPage,
         getLegalContent,
+        openExternalUrl: url => openExternalUrl(url),
         escapeHtml,
-        initLightRays,
-        getTheme: themeRuntime.get,
-        onThemeChange: themeRuntime.subscribe,
         settingsOverlay,
         settingsContent,
         pageTransition,
@@ -1486,13 +1570,18 @@
 
       const aiSettingsRuntime = createAiSettingsRuntime({
         root: document,
-        storage: localStorage,
+        storage: getLocalStorage(),
         windowRef: window,
         aiKeyStore,
         aiApiKeyReady,
+        nativeModelRequest: isTauri ? async request => {
+          const { invoke } = await tauriCorePromise;
+          return invoke('list_ai_provider_models', request);
+        } : undefined,
         translate: t,
         onOpenSettings: showSettingsOverlay,
         onCloseSettings: () => {
+          helpCenterRuntime.endSettingsSession();
           moveFocusOutOfHiddenRegion(settingsOverlay);
           settingsOverlay?.classList.remove('visible');
         },
@@ -1508,7 +1597,7 @@
 
       const externalLinksRuntime = createExternalLinksRuntime({
         root: document,
-        storage: localStorage,
+        storage: getLocalStorage(),
         windowRef: window,
         isTauri,
         tauriCorePromise,
@@ -1517,15 +1606,41 @@
         onOpenHelp: openHelpOverlay
       });
       const openExternalUrl = externalLinksRuntime.openExternalUrl;
-      const donationController = createDonationController({ openExternalUrl, isTauri, notify: showToast });
       const currentNavigationPage = () => Array.from(document.querySelectorAll('[id$="Overlay"].visible, [id$="Workspace"].visible, [id$="Dialog"].visible'))
         .filter(page => !page.inert).sort((a, b) => (Number.parseInt(getComputedStyle(b).zIndex, 10) || 0) - (Number.parseInt(getComputedStyle(a).zIndex, 10) || 0))[0];
-      createSettingsNavigationRuntime({ root: document, settingsOverlay, getActivePage: currentNavigationPage, onClose: closeSettingsOverlay });
+      let donationPage;
+      let donationRequest = 0;
+      const donationController = {
+        async open({ background } = {}) {
+          const request = ++donationRequest;
+          const origin = currentNavigationPage();
+          try {
+            if (!donationPage) {
+              const { createDonationController } = await import('./app/donation-controller.js');
+              if (request !== donationRequest || currentNavigationPage() !== origin) return;
+              donationPage = createDonationController({ openExternalUrl, isTauri, notify: showToast, prepareOverlay: prepareDeferredPage });
+            }
+            donationPage.open({ background: background || origin });
+          } catch (error) {
+            if (request !== donationRequest || currentNavigationPage() !== origin) return;
+            reportFeatureFailure('support', 'load-page', error);
+            showToast(getLang() === 'zh' ? '支持作者页面加载失败。' : 'Could not load the Support page.');
+          }
+        },
+        close() {
+          donationRequest += 1;
+          donationPage?.close();
+        },
+        getBackground: () => donationPage?.getBackground()
+      };
+      window.addEventListener('pagehide', () => { donationRequest += 1; });
+      createSettingsNavigationRuntime({ root: document, settingsOverlay, getActivePage: currentNavigationPage, onClose: goBackFromSettings });
+      createDeveloperSettingsRuntime({ root: document, isTauri, tauriCorePromise, translate: t, onLanguageChange: onLangChange, notify: message => window.showToast?.(message) });
       const openNavigationPage = (page, overlay) => {
         overlay ||= currentNavigationPage();
         const background = overlay?.id === 'donationOverlay' ? donationController.getBackground() : overlay;
         if (overlay?.id === 'donationOverlay') donationController.close();
-        return page === 'help' ? openHelpOverlay('overview', background) : openFeedbackOverlay(background);
+        return page === 'help' ? openHelpOverlay(overlay?.dataset.toolHelpSection || 'overview', background) : openFeedbackOverlay(background);
       };
       const openNavigationSettings = (overlay = currentNavigationPage()) => {
         if (overlay?.id === 'donationOverlay') {
@@ -1556,7 +1671,7 @@
       createRecordingModeRuntime({ isTauri, translate: t, onLanguageChange: onLangChange, onOpenHelp: openHelpOverlay, notify: message => window.showToast?.(message) });
       createLocalTranslationSettings({ isTauri, translate: t, onLanguageChange: onLangChange, notify: message => window.showToast?.(message) });
       createLocalOcrSettings({ isTauri, translate: t, onLanguageChange: onLangChange, notify: message => window.showToast?.(message) });
-      createHomeCustomToolsRuntime({ isTauri, tauriCorePromise, translate: t, notify: message => window.showToast?.(message) });
+      createHomeCustomToolsRuntime({ isTauri, tauriCorePromise, translate: t, prepareOverlay: prepareDeferredPage, notify: message => window.showToast?.(message) });
       const openAuxiliaryTool = createAuxiliaryToolNavigation({ getActivePage: currentNavigationPage, openTool: toolId => lazyFeatureRegistry?.open(toolId), closePages: {
         donationOverlay: () => donationController.close(), settingsOverlay: closeSettingsOverlay,
         helpOverlay: helpCenterRuntime.closeHelpOverlay, feedbackOverlay: helpCenterRuntime.closeFeedbackOverlay,
@@ -1584,7 +1699,7 @@
 
       const homeExplorerRuntime = createHomeExplorerRuntime({
         root: document,
-        storage: localStorage,
+        storage: getLocalStorage(),
         translate: t,
         escapeHtml,
         createIcons: () => createIcons({ icons }),
@@ -1612,7 +1727,7 @@
               queueMattingManagerRender();
             }
           }))
-          .catch(error => console.error('Cannot listen for matting model progress:', error));
+          .catch(error => reportFeatureFailure('application', 'matting-progress-listener', error));
       }
 
       function queueMattingManagerRender() {
@@ -1744,7 +1859,7 @@
                 try {
                   await handler();
                 } catch (error) {
-                  console.error('[BgRemoval] matting model action failed:', error);
+                  reportFeatureFailure('application', 'matting-model-action', error);
                   window.showToast?.(String(error).includes('dependency-download:') ? dependencyErrorMessage(error) : t('settings.mattingActionFailed'));
                 } finally {
                   button.disabled = false;
@@ -1784,7 +1899,7 @@
           });
           await renderMattingModelStatus();
         } catch (error) {
-          console.error('[BgRemoval] matting manager render failed:', error);
+          reportFeatureFailure('application', 'matting-manager-render', error);
         }
       }
 
@@ -1796,7 +1911,7 @@
           const models = await invoke('list_matting_models');
           installed = Array.isArray(models) && models.some(model => model.installed);
         } catch (error) {
-          console.error('[BgRemoval] model check failed:', error);
+          reportFeatureFailure('application', 'matting-model-check', error);
         }
         if (installed) {
           return true;
@@ -1808,7 +1923,7 @@
               const models = await invoke('list_matting_models');
               if (Array.isArray(models) && models.some(model => model.installed)) await onReady?.();
             } catch (error) {
-              console.error('[BgRemoval] gate reopen failed:', error);
+              reportFeatureFailure('application', 'matting-gate-reopen', error);
             }
           },
           needsFfmpeg: false,
@@ -1947,7 +2062,7 @@
           checkLibreOfficeAvailable: checkLibreOfficeRuntimeAvailable,
           requestLibreOfficeRuntime: openFn => showDependencyGate({ openFn, needsFfmpeg: false, needsModel: false, needsLibreOffice: true }),
           openLazyTool: toolId => lazyFeatureRegistry.open(toolId),
-          openDocumentEditor: session => openWordDocumentSession(session, toolId => lazyFeatureRegistry.open(toolId)),
+          openDocumentEditor: session => openWordDocumentSession(session, (toolId, options) => lazyFeatureRegistry.open(toolId, options)),
           continueToDraft: async (outline, sourceLabel) => {
             const instance = await lazyFeatureRegistry.open('ppt-draft');
             const importOutline = instance?.raw?.importOutline || instance?.importOutline;
@@ -1955,6 +2070,7 @@
             return Boolean(importOutline(outline, sourceLabel));
           },
           openSettings: openSettingsOverlay,
+          openShortcutSettings,
           openMattingModelManager,
           openSupport: donationController.open,
           openExternalUrl,
@@ -1963,11 +2079,18 @@
           };
         },
         onError: (error, toolId) => {
-          console.error(`Cannot open ${toolId}:`, error);
           window.showToast?.(getLang() === 'zh' ? `工具加载失败：${String(error?.message || error)}` : `Failed to load tool: ${String(error?.message || error)}`);
         }
       });
       lazyFeatureRegistry.bind();
+      if (isTauri) bindCaptureRecovery({
+        openRecording: () => lazyFeatureRegistry.open('screen-recording'),
+        showToast
+      });
+      if (!isScreenPickerWindow && !document.documentElement.hasAttribute('data-tk-auxiliary')) {
+        createQuickLauncher({ isTauri, openTool: openAuxiliaryTool, getActivePage: currentNavigationPage, notify: message => window.showToast?.(message) });
+        createWorkbenchBackgroundRuntime({ isTauri });
+      }
       // Keep the global screen-picker shortcut available before the color
       // feature is opened for the first time. The heavy picker UI remains
       // lazy, while the sampled payload is replayed after the feature mounts.
@@ -1980,12 +2103,12 @@
           });
         })).then(unlisten => {
           window.addEventListener('pagehide', () => unlisten?.(), { once: true });
-        }).catch(error => console.warn('[screen-picker] bridge listener failed:', error));
+        }).catch(error => reportFeatureFailure('color-extractor', 'screen-picker-bridge-listener', error));
       }
       if (isAiDocEditorDemoEntry) void lazyFeatureRegistry.open('ai-doc');
       if (isAiTableDemoEntry) void lazyFeatureRegistry.open('ai-table');
 
-      updateDialogController = initUpdateDialog({
+      if (updateRuntime.canCheck) updateDialogController = initUpdateDialog({
         openExternalUrl,
         refreshBackgroundRendering: syncHomeV2Background,
         refreshIcons: () => createIcons({ icons })

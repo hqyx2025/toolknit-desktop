@@ -1,12 +1,48 @@
 use super::office;
 use super::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static NEXT_TRAY_QUIT: AtomicU32 = AtomicU32::new(1);
+static PENDING_TRAY_QUIT: AtomicU32 = AtomicU32::new(0);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
+    if let Some(code) = super::uninstall::dispatch() {
+        std::process::exit(code);
+    }
+    #[cfg(windows)]
+    if let Some(code) = screen_recording::dispatch_encoder_preflight() {
+        std::process::exit(code);
+    }
+    #[cfg(windows)]
     if let Some(code)=file_search::dispatch_accelerator(){std::process::exit(code);}
+    #[cfg(windows)]
+    if !super::webview2_startup::check() {
+        return;
+    }
     system_cleanup::await_previous_instance_for_elevated_relaunch();
     let mut context = tauri::generate_context!();
+    #[cfg(feature = "qa-devtools")]
+    if let Some(directory) = qa_app_data_dir_from_env().expect("invalid QA temporary data directory") {
+        // Set this before Builder creates any WebViews or plugins. Both
+        // app.path() and Tauri's default WebView profile follow this root.
+        context.config_mut().app.app_directories_override =
+            Some(tauri::utils::config::AppDirectoriesOverride::Root(directory));
+        let debug_port = std::env::var("TOOLKNIT_QA_DEBUG_PORT").ok().map(|value| {
+            value.parse::<u16>().ok().filter(|port| *port >= 1024)
+                .expect("QA debug port must be between 1024 and 65535")
+        });
+        for window in &mut context.config_mut().app.windows {
+            window.data_directory = None;
+            if window.label == "main" {
+                if let Some(port) = debug_port {
+                    let args = window.additional_browser_args.get_or_insert_with(String::new);
+                    args.push_str(&format!(" --remote-debugging-port={port} --remote-debugging-address=127.0.0.1 --enable-precise-memory-info"));
+                }
+            }
+        }
+    }
     if is_autostart_launch(std::env::args()) {
         for window in &mut context.config_mut().app.windows {
             if window.label == "main" {
@@ -16,31 +52,70 @@ pub fn run() {
     }
     tauri::Builder::default()
         .on_page_load(|_webview, _payload| {
-            #[cfg(feature = "qa-devtools")]
+            #[cfg(all(feature = "qa-devtools", not(windows)))]
             if _payload.event() == tauri::webview::PageLoadEvent::Finished {
                 crate::platform::qa_devtools::install(&_webview);
             }
         })
         .manage(WindowCornerRadiusState::default())
         .manage(AutostartState::default())
+        .manage(ScreenPickerShortcutState::default())
+        .manage(workbench::FolderState::default())
+        .manage(workbench::LauncherState::default())
         .manage(quick_screenshot::ScreenshotState::default())
+        .manage(screen_recording::RecordingState::default())
+        .manage(screen_recording::hotkeys::HotkeyState::default())
+        .manage(screen_recording::toolbar::ToolbarState::default())
         .manage(file_search::FileSearchState::default())
         .manage(platform::auxiliary_windows::Registry::default())
         .manage(local_translation::TranslationState::default())
         .manage(local_ocr::OcrState::default())
+        .manage(disk_space::DiskSpaceState::default())
         .manage(crate::clipboard_history::ClipboardHistoryState::default())
         .manage(onnx_segmenter::MattingState::default())
         .manage(TeleprompterRecognitionState::default())
+        .manage(MeetingRecognitionState::default())
         .invoke_handler(tauri::generate_handler![
+            uninstall_task_choice,
+            complete_uninstall_tasks,
+            uninstall_task_status,
+            complete_tray_quit,
+            record_tool_failure,
+            developer::get_f12_devtools,
+            developer::set_f12_devtools,
+            developer::run_desktop_diagnostics,
+            developer::desktop_incident_report,
+            capture_diagnostics::capture_operation_report,
+            developer::open_diagnostics_logs,
+            workbench::document_content_index,
+            workbench::folder_automation,
+            workbench::launcher_settings,
+            shortcuts::shortcut_registration_status,
+            shortcuts::set_global_shortcuts_enabled,
+            shortcuts::check_global_shortcut,
+            shortcuts::shortcut_scopes,
+            shortcuts::set_shortcut_scope,
+            shortcuts::trigger_local_shortcut,
+            batch_rename::batch_rename_files,
+            batch_rename::recover_batch_rename,
+            batch_rename::undo_batch_rename,
             quick_screenshot::quick_screenshot,
             quick_screenshot::quick_screenshot_image,
+            screen_recording::screen_recording,
+            screen_recording::hotkeys::screen_recording_hotkey,
+            screen_recording::toolbar::screen_recording_toolbar,
             file_search::file_search,
             local_translation::local_translation,
             local_ocr::runtime::local_ocr,
+            disk_space::disk_space,
+            system_settings::system_settings,
+            taskbar_appearance::advanced::advanced_taskbar,
+            system_settings::brightness::system_brightness,
             crate::clipboard_history::clipboard_history,
             crate::clipboard_history::copy_sensitive_text,
             open_url,
             ai_provider::request_private_ai_completion,
+            ai_provider::list_ai_provider_models,
             ai_provider::cancel_private_ai_completion,
             store_ai_api_key,
             load_ai_api_key,
@@ -79,14 +154,22 @@ pub fn run() {
             delete_transcription_model,
             download_transcription_model,
             transcribe_media,
+            transcribe_meeting_media,
+            cancel_meeting_transcription,
+            start_meeting_recognition,
+            transcribe_meeting_segment,
+            stop_meeting_recognition,
             convert_audio_batch,
+            prepare_conversion,
             cancel_convert,
+            release_conversion,
             cancel_video_preview,
             office::open_path,
             office::open_recycle_bin,
             office::reveal_in_folder,
             read_file_bytes,
             read_file_bytes_limited,
+            read_file_binary_limited,
             prepare_icon_source_image,
             write_file_bytes,
             write_unique_file_bytes,
@@ -125,10 +208,12 @@ pub fn run() {
             compress_pdf,
             begin_pdf_compress_write,
             append_pdf_compress_chunk,
+            append_pdf_compress_chunk_binary,
             finalize_pdf_compress_write,
             discard_pdf_compress_write,
             begin_pdf_to_word_write,
             append_pdf_to_word_chunk,
+            append_pdf_to_word_chunk_binary,
             finalize_pdf_to_word_write,
             discard_pdf_to_word_write,
             open_pdf_to_word_result,
@@ -149,6 +234,7 @@ pub fn run() {
             delete_libreoffice_runtime,
             cancel_dependency_downloads,
             convert_image_batch,
+            conversion_history::inspect_conversion_sources,
             compress_image_batch,
             crop_image,
             export_replaced_image,
@@ -176,6 +262,8 @@ pub fn run() {
             office::discard_ppt_to_image_preview,
             office::convert_excel_to_pdf,
             office::convert_word_to_pdf,
+            office::inspect_word_zip,
+            office::inspect_word_history,
             office::cancel_word_to_pdf,
             convert_video_batch,
             set_tray_lang,
@@ -223,7 +311,7 @@ pub fn run() {
                     "main" => {
                         api.prevent_close();
                         if platform::window_visibility::hide_on_main_thread(window).is_err() {
-                            log::warn!("Unable to hide main window after system close request");
+                            log::warn!("error_id=TK-CORE-003 stage=main-window-hide reason=window-operation-failed");
                         }
                     }
                     // The picker minimizes the main window while it is active.
@@ -246,13 +334,29 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            #[cfg(feature = "qa-devtools")]
+            if app.config().app.app_directories_override.is_some() {
+                let _ = QA_APP_DATA_DIR.set(app.path().app_data_dir()?);
+            }
             cleanup_image_stitch_pdf_sessions();
             cleanup_pdf_to_image_sessions();
             app.handle().plugin(
                 tauri_plugin_log::Builder::default()
                     .level(log::LevelFilter::Info)
+                    .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseUtc)
+                    .max_file_size(2 * 1024 * 1024)
+                    .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(4))
                     .build(),
             )?;
+            log::info!(target: "toolknit::session", "event=session-start stage=setup session={}-{} version={} platform={} architecture={} timezone=UTC",
+                std::process::id(), core_runtime::incidents::now_ms(), env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS, std::env::consts::ARCH);
+            let previous_panic_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |information| {
+                // Panic payloads may contain document text, URLs or credentials.
+                log::error!(target: "toolknit::runtime", "error_id=TK-CORE-001 stage=native-panic reason=panic-payload-redacted");
+                previous_panic_hook(information);
+            }));
 
             // 系统托盘
             let lang = read_initial_lang();
@@ -267,9 +371,10 @@ pub fn run() {
                         show_main_window(app);
                     }
                     "quit" => {
-                        app.exit(0);
+                        request_tray_quit(app);
                     }
                     "clipboard-toggle" => crate::clipboard_history::tray_toggle(app),
+                    "screen-recording-stop" => screen_recording::request_stop(app),
                     "autostart-toggle" => toggle_autostart_tray(app),
                     _ => {}
                 })
@@ -293,6 +398,10 @@ pub fn run() {
 
             // 同步置顶状态到托盘菜单（可选）
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                super::uninstall::install(&window);
+                #[cfg(windows)]
+                developer::install_f12_shortcut(&window);
                 #[cfg(debug_assertions)]
                 if app
                     .config()
@@ -303,8 +412,8 @@ pub fn run() {
                 {
                     window.open_devtools();
                 }
-                if let Err(error) = fit_main_window_to_work_area(&window) {
-                    log::warn!("Unable to fit main window to monitor work area: {error}");
+                if fit_main_window_to_work_area(&window).is_err() {
+                    log::warn!("error_id=TK-CORE-003 stage=main-window-fit reason=window-operation-failed");
                 }
                 let _ = window.set_always_on_top(false);
                 if is_autostart_launch(std::env::args()) {
@@ -312,30 +421,120 @@ pub fn run() {
                 }
             }
 
-            // 注册屏幕取色全局快捷键（如果用户已配置）。
-            let shortcut_config = load_screen_picker_shortcut_config();
-            if let Some(shortcut) = shortcut_config.shortcut.as_deref() {
-                if !shortcut.trim().is_empty() {
-                    let _ = register_screen_picker_shortcut(app.handle(), shortcut);
-                }
-            }
+            initialize_screen_picker_shortcut(app.handle());
 
             quick_screenshot::initialize(app.handle());
             file_search::initialize(app.handle());
+            workbench::bootstrap(app.handle());
+            screen_recording::initialize_interruptions(app.handle());
+            screen_recording::hotkeys::initialize(app.handle());
             Ok(())
         })
         .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { has_visible_windows: false, .. }) {
+                show_main_window(app);
+            }
             if matches!(event, tauri::RunEvent::Exit) {
+                system_settings::shutdown();
+                taskbar_appearance::advanced::shutdown();
                 file_search::shutdown(app);
+                workbench::shutdown(app);
                 local_translation::shutdown(app);
                 local_ocr::shutdown(app);
+                disk_space::shutdown(app);
             }
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if screen_recording::on_exit_requested(app, &api, code) {
+                    return;
+                }
                 crate::clipboard_history::on_exit_requested(app, &api, code);
             }
         });
+}
+
+#[tauri::command]
+fn uninstall_task_choice(window: tauri::WebviewWindow, labels: Vec<String>, quiet: bool,
+    can_stop: bool, reply: tauri::ipc::Channel<String>) {
+    #[cfg(windows)]
+    super::uninstall::task_choice(window, labels, quiet, can_stop, reply);
+    #[cfg(not(windows))]
+    let _ = (window, labels, quiet, can_stop, reply);
+}
+
+#[tauri::command]
+fn complete_uninstall_tasks(window: tauri::WebviewWindow, outcome: String) {
+    #[cfg(windows)]
+    super::uninstall::complete_tasks(window, outcome);
+    #[cfg(not(windows))]
+    let _ = (window, outcome);
+}
+
+#[tauri::command]
+fn uninstall_task_status(window: tauri::WebviewWindow) -> (bool, bool) {
+    #[cfg(windows)]
+    return super::uninstall::task_status(window);
+    #[cfg(not(windows))]
+    { let _ = window; (false, false) }
+}
+
+fn take_tray_quit(request_id: u32) -> bool {
+    request_id != 0 && PENDING_TRAY_QUIT.compare_exchange(request_id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+}
+
+pub(super) fn request_tray_quit(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        app.exit(0);
+        return;
+    };
+    let request_id = NEXT_TRAY_QUIT.fetch_add(1, Ordering::Relaxed).max(1);
+    if PENDING_TRAY_QUIT.compare_exchange(0, request_id, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    // IndexedDB belongs to the main webview. Wait for its transaction before exiting.
+    let script = format!(
+        r#"(() => {{
+            const detail = {{ ready: true }};
+            window.dispatchEvent(new CustomEvent('toolknit:tray-quit', {{ detail }}));
+            const complete = ready => window.__TAURI_INTERNALS__.invoke('complete_tray_quit', {{ requestId: {request_id}, ready }});
+            Promise.resolve(detail.ready).then(ready => complete(ready === true), () => complete(false)).catch(() => {{}});
+        }})()"#
+    );
+    if window.eval(script).is_err() {
+        if take_tray_quit(request_id) {
+            #[cfg(windows)]
+            super::uninstall::tray_quit_failed();
+            log::warn!("error_id=TK-CORE-003 stage=tray-quit reason=window-operation-failed");
+            show_main_window(app);
+        }
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        if take_tray_quit(request_id) {
+            #[cfg(windows)]
+            super::uninstall::tray_quit_failed();
+            log::warn!("error_id=TK-CORE-003 stage=tray-quit reason=timeout");
+            show_main_window(&app);
+        }
+    });
+}
+
+#[tauri::command]
+fn complete_tray_quit(window: tauri::WebviewWindow, request_id: u32, ready: bool) {
+    if window.label() != "main" || !take_tray_quit(request_id) {
+        return;
+    }
+    if ready {
+        window.app_handle().exit(0);
+    } else {
+        #[cfg(windows)]
+        super::uninstall::tray_quit_failed();
+        show_main_window(window.app_handle());
+    }
 }
 
 pub(super) fn show_main_window(app: &tauri::AppHandle) {

@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const source = path.join(root, 'src-tauri', 'resources', 'qpdf');
@@ -9,11 +10,13 @@ const whisperLegalSource = path.join(root, 'src-tauri', 'resources', 'whisper');
 const whisperDestination = path.join(root, 'cli', 'vendor', 'whisper');
 const whisperFiles = [
   'whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll',
+  'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll',
   'ggml-cpu-alderlake.dll', 'ggml-cpu-cannonlake.dll', 'ggml-cpu-cascadelake.dll',
   'ggml-cpu-haswell.dll', 'ggml-cpu-icelake.dll', 'ggml-cpu-sandybridge.dll',
   'ggml-cpu-skylakex.dll', 'ggml-cpu-sse42.dll', 'ggml-cpu-x64.dll'
 ];
-const whisperLegalFiles = ['LICENSE.txt', 'NOTICE.txt'];
+const macWhisperLibraries = ['libggml-base.dylib', 'libggml-cpu.dylib', 'libggml.dylib', 'libwhisper.dylib'];
+const whisperLegalFiles = ['LICENSE.txt', 'NOTICE.txt', 'RUNTIME-NOTICE.txt', 'msvc-runtime.json'];
 const coreSource = path.join(root, 'src');
 const coreDestination = path.join(root, 'cli', 'lib', 'core');
 const sharedSource = path.join(root, 'shared');
@@ -25,6 +28,8 @@ const guideFiles = [
   'CLI_CAPABILITIES.json',
   'agent-guide.zh-CN.md',
   'agent-guide.en.md',
+  'orcarouter.zh-CN.md',
+  'orcarouter.en.md',
   'ai-document-project-spec.md',
   'ai-document-project.schema.json'
 ];
@@ -45,6 +50,9 @@ const coreFiles = [
   'features/icon-generator/core.js',
   'core/image-resolution.js',
   'pdf-page-number-core.js',
+  'word-watermark-core.js',
+  'word-encryption-core.js',
+  'word-watermark-image.js',
   'features/pdf-crop/core.js',
   'features/pdf-text-extract/core.js',
   'features/pdf-text-extract/table-grid.js',
@@ -184,6 +192,80 @@ function releaseStageLockOnce() {
 }
 process.once('exit', releaseStageLockOnce);
 
+function requiredEnvironmentPath(name, description) {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is required to stage the macOS ${description}.`);
+  if (!fs.existsSync(value)) throw new Error(`${name} points to a missing ${description}: ${value}`);
+  return path.resolve(value);
+}
+
+function runMacTool(command, args) {
+  execFileSync(command, args, { stdio: 'inherit' });
+}
+
+function stageMacRuntimes() {
+  const target = process.env.TOOLKNIT_MACOS_TARGET;
+  const architecture = process.env.TOOLKNIT_MACOS_ARCH;
+  if (!target || !architecture || !['aarch64-apple-darwin', 'x86_64-apple-darwin'].includes(target)
+    || !['arm64', 'x86_64'].includes(architecture)) {
+    throw new Error('Set TOOLKNIT_MACOS_TARGET and TOOLKNIT_MACOS_ARCH to the matching macOS build target.');
+  }
+  const expectedTarget = architecture === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
+  if (target !== expectedTarget) throw new Error(`TOOLKNIT_MACOS_TARGET must be ${expectedTarget} for ${architecture}.`);
+  if (process.platform !== 'darwin') throw new Error('macOS CLI runtimes must be staged on a macOS runner.');
+
+  const qpdfSource = requiredEnvironmentPath('TOOLKNIT_MACOS_QPDF_PATH', 'qpdf executable');
+  const qpdfLibrarySource = requiredEnvironmentPath('TOOLKNIT_MACOS_QPDF_LIBRARY', 'qpdf library');
+  const whisperSource = requiredEnvironmentPath('TOOLKNIT_MACOS_WHISPER_PATH', 'whisper executable');
+  const whisperFrameworksSource = requiredEnvironmentPath('TOOLKNIT_MACOS_WHISPER_FRAMEWORKS', 'whisper frameworks directory');
+  const qpdfDirectory = path.join(root, 'cli', 'vendor', 'qpdf');
+  const qpdfFrameworks = path.join(qpdfDirectory, 'Frameworks');
+  const whisperDirectory = path.join(root, 'cli', 'vendor', 'whisper');
+  const whisperFrameworks = path.join(whisperDirectory, 'Frameworks');
+  fs.mkdirSync(qpdfFrameworks, { recursive: true });
+  fs.mkdirSync(whisperFrameworks, { recursive: true });
+  copyFileAtomic(qpdfSource, path.join(qpdfDirectory, 'qpdf'));
+  copyFileAtomic(qpdfLibrarySource, path.join(qpdfFrameworks, 'libqpdf.30.dylib'));
+  copyFileAtomic(whisperSource, path.join(whisperDirectory, 'whisper-cli'));
+  for (const name of macWhisperLibraries) {
+    const filePath = path.join(whisperFrameworksSource, name);
+    if (!fs.existsSync(filePath)) throw new Error(`macOS whisper framework is missing: ${filePath}`);
+    copyFileAtomic(filePath, path.join(whisperFrameworks, name));
+  }
+  fs.chmodSync(path.join(qpdfDirectory, 'qpdf'), 0o755);
+  fs.chmodSync(path.join(whisperDirectory, 'whisper-cli'), 0o755);
+
+  const macBinaries = [path.join(qpdfDirectory, 'qpdf'), path.join(qpdfFrameworks, 'libqpdf.30.dylib'),
+    path.join(whisperDirectory, 'whisper-cli'), ...macWhisperLibraries.map(name => path.join(whisperFrameworks, name))];
+  for (const filePath of macBinaries) runMacTool('lipo', ['-verify_arch', architecture, filePath]);
+
+  const qpdf = path.join(qpdfDirectory, 'qpdf');
+  const qpdfDependencies = execFileSync('otool', ['-L', qpdf], { encoding: 'utf8' }).split(/\r?\n/).slice(1);
+  for (const line of qpdfDependencies) {
+    const dependency = line.trim().split(' (', 1)[0];
+    if (dependency.includes('libqpdf')) runMacTool('install_name_tool', ['-change', dependency, '@loader_path/Frameworks/libqpdf.30.dylib', qpdf]);
+  }
+  runMacTool('install_name_tool', ['-id', '@rpath/libqpdf.30.dylib', path.join(qpdfFrameworks, 'libqpdf.30.dylib')]);
+  for (const filePath of [...macBinaries]) runMacTool('codesign', ['--force', '--sign', '-', filePath]);
+  runMacTool(qpdf, ['--version']);
+  runMacTool(path.join(whisperDirectory, 'whisper-cli'), ['--help']);
+
+  const runtimeRoot = path.dirname(qpdfSource);
+  copyFileAtomic(path.join(runtimeRoot, 'licenses', 'qpdf', 'LICENSE.txt'), path.join(qpdfDirectory, 'LICENSE.txt'));
+  copyFileAtomic(path.join(runtimeRoot, 'licenses', 'qpdf', 'NOTICE.md'), path.join(qpdfDirectory, 'NOTICE.md'));
+  const whisperRuntime = path.dirname(path.dirname(path.dirname(whisperSource)));
+  copyFileAtomic(path.join(whisperRuntime, 'licenses', 'whisper', 'LICENSE'), path.join(whisperDirectory, 'LICENSE.txt'));
+  const manifest = {
+    platform: 'darwin', architecture, target,
+    qpdf: { executable: 'qpdf', version: execFileSync(qpdf, ['--version'], { encoding: 'utf8' }).trim(), library: 'Frameworks/libqpdf.30.dylib' },
+    whisper: { executable: 'whisper-cli', frameworks: macWhisperLibraries.map(name => `Frameworks/${name}`) }
+  };
+  fs.writeFileSync(path.join(qpdfDirectory, 'macos-runtime-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+if (process.platform === 'darwin') {
+  stageMacRuntimes();
+} else {
 if (!fs.existsSync(source)) {
   throw new Error(`qpdf resources are missing: ${source}`);
 }
@@ -204,6 +286,7 @@ for (const fileName of whisperLegalFiles) {
   copyFileAtomic(filePath, path.join(whisperDestination, fileName));
 }
 copyFileAtomic(path.join(root, 'LICENSES', 'Download-Whisper-MIT.txt'), path.join(root, 'cli', 'LICENSES', 'Download-Whisper-MIT.txt'));
+}
 fs.mkdirSync(coreDestination, { recursive: true });
 for (const fileName of coreFiles) {
   const filePath = path.join(coreSource, fileName);
@@ -231,6 +314,9 @@ for (const fileName of fontFiles) {
 for (const fileName of ['LICENSE', 'NOTICE', 'LICENSES/Apache-2.0.txt', 'LICENSES/MIT.txt']) {
   copyFileAtomic(path.join(root, fileName), path.join(root, 'cli', fileName));
 }
-copyFileAtomic(path.join(root, 'src-tauri/resources/office/word-to-pdf.py'), path.join(root, 'cli/resources/office/word-to-pdf.py'));
+for (const name of ['word-to-pdf.py', 'word_layout.py', 'word_font_metrics.py', 'word_fields.py']) {
+  copyFileAtomic(path.join(root, 'src-tauri/resources/office', name), path.join(root, 'cli/resources/office', name));
+}
+copyFileAtomic(path.join(root, 'office-kernel/runtime.lock.json'), path.join(root, 'cli/resources/office/runtime.lock.json'));
 releaseStageLockOnce();
 console.log('Staged CLI runtime resources: qpdf, whisper binaries and legal notices, core modules, shared task contracts, guides, and fonts. FFmpeg is downloaded on demand by ToolKnit Desktop or resolved from PATH.');

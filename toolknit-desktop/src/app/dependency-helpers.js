@@ -6,7 +6,7 @@ export function formatDependencyBytes(bytes) {
 }
 
 export function isManagedRuntime(status) {
-  return status?.source === 'managed';
+  return status?.source === 'managed' || status?.source === 'managed-legacy';
 }
 
 export function normalizeLibreOfficeAvailability(value) {
@@ -49,6 +49,12 @@ export function overallDependencyProgress(state) {
 export function createDependencyHelpers({ translate = key => key, getLanguage = () => 'zh', displayPath = value => value } = {}) {
   const dependencyErrorMessage = error => {
     const message = String(error?.message || error || '');
+    if (message === 'libreoffice-runtime:macos-manual') return translate('settings.libreOfficeMacHint');
+    if (message.includes('dependency-download:ffmpeg-macos-manual')) {
+      return getLanguage() === 'en'
+        ? 'Install FFmpeg for macOS, then reopen this tool. ToolKnit checks Homebrew, MacPorts, and PATH.'
+        : '请先安装 macOS 版 FFmpeg，再重新打开此工具。ToolKnit 会检查 Homebrew、MacPorts 和 PATH。';
+    }
     const download = /dependency-download:(timeout|network|range|size|http|storage|verify|cancelled)\b/.exec(message);
     if (download) {
       const key = { timeout: 'downloadTimeout', network: 'downloadNetwork', http: 'downloadNetwork',
@@ -64,6 +70,7 @@ export function createDependencyHelpers({ translate = key => key, getLanguage = 
       'invalid-architecture': 'officeInvalidArchitecture',
       'timeout': 'officeTimeout',
       'runtime-files': 'officeRuntimeFiles',
+      'kernel-integrity': 'downloadIntegrity',
       'extract': 'officeExtract',
       'extract-stalled': 'officeExtractStalled',
       'extract-timeout': 'officeExtractTimeout',
@@ -75,6 +82,7 @@ export function createDependencyHelpers({ translate = key => key, getLanguage = 
   };
   const detectedRuntimeLabel = status => {
     if (!status?.installed) return '';
+    if (status.source === 'bundled') return getLanguage() === 'en' ? 'Included with the app' : '随应用内置';
     if (!isManagedRuntime(status)) return getLanguage() === 'en' ? 'Detected system dependency' : '已检测到系统依赖';
     const size = formatDependencyBytes(status.bytes);
     return size === '--'

@@ -10,10 +10,18 @@ import { ALL_EXTENSIONS } from './file-types.js';
 import { startScanAnimation } from './scan-animation.js';
 import { createCleanupView } from './cleanup-view.js';
 
-export function createDuplicateFileCleanupController({ overlay, isTauri = false, tauriCore = tauriCorePromise, loadDialog = loadTauriDialog, openOutputFolder, notify = () => {}, refreshIcons = () => {}, initStandardToolPlasma = () => null, disposeStandardToolPlasma = value => value?.() } = {}) {
+export function createDuplicateFileCleanupController({ overlay, isTauri = false, tauriCore = tauriCorePromise, loadDialog = loadTauriDialog, openOutputFolder, notify = () => {}, refreshIcons = () => {}, initStandardToolPlasma = () => null, disposeStandardToolPlasma = value => value?.(), isMac = isTauri && /Macintosh/.test(overlay.ownerDocument.defaultView?.navigator?.userAgent || '') } = {}) {
   const documentRef = overlay.ownerDocument;
   const q = id => documentRef.getElementById(`duplicate${id}`);
   const tr = (key, values) => t(`home.duplicateFileCleanup.${key}`, values);
+  const allDrivesKey = isMac ? 'allDrivesMac' : 'allDrives';
+  if (isMac) {
+    for (const key of ['allDrives', 'remove', 'movedCount', 'movedSize']) {
+      overlay.querySelectorAll(`[data-i18n="home.duplicateFileCleanup.${key}"]`).forEach(element => {
+        element.dataset.i18n += 'Mac';
+      });
+    }
+  }
   const lifecycle = createLifecycleScope();
   let session = null, scanId = '', folder = '', scanMode = 'folder', groups = [], keepers = new Map(), selected = new Set(), filePages = new Map(), page = 0;
   let busy = false, cleaning = false, progress = null, scanned = false, disposed = false, polling = false, background = null;
@@ -46,7 +54,8 @@ export function createDuplicateFileCleanupController({ overlay, isTauri = false,
   } });
   function renderStatus() {
     const totals = summary(groups, selected);
-    q('Folder').textContent = scanMode === 'all' ? tr('allDrives') : folder || tr('folderEmpty');
+    q('Folder').textContent = scanMode === 'all' ? tr(allDrivesKey) : folder || tr('folderEmpty');
+    q('ScopeNote').hidden = !isMac || scanMode !== 'all';
     q('Summary').textContent = tr('summary', { count: totals.groups, size: formatFileSize(totals.redundant) });
     q('Selected').textContent = tr('selected', { count: totals.selectedCount, size: formatFileSize(totals.selectedBytes) });
     const partial = !busy && progress?.stage === 'done' && progress.truncated;
@@ -304,7 +313,7 @@ export function createDuplicateFileCleanupController({ overlay, isTauri = false,
   lifecycle.event(q('Remove'), 'click', () => {
     try { if (!removalPlan(groups, keepers, selected).length) return; }
     catch { feedback('keepRequired', 'warning'); return; }
-    const totals = summary(groups, selected); showDialog('confirm', tr('confirmText', { count: totals.selectedCount, size: formatFileSize(totals.selectedBytes) }));
+    const totals = summary(groups, selected); showDialog('confirm', tr(isMac ? 'confirmTextMac' : 'confirmText', { count: totals.selectedCount, size: formatFileSize(totals.selectedBytes) }));
   });
   lifecycle.event(q('DialogConfirm'), 'click', remove);
   lifecycle.event(q('DialogCancel'), 'click', () => modal.close()); lifecycle.event(q('DialogOk'), 'click', () => modal.close());

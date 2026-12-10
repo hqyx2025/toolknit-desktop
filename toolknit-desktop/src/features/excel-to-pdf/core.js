@@ -37,6 +37,7 @@ export function formatExcelWorkbookBytes(bytes, unknownLabel = '') {
 
 export function getExcelToPdfErrorKey(error) {
   const message = String(error?.message || error || '');
+  if (/uno-macos-required/i.test(message)) return 'unoMacRequired';
   if (/runtime-missing|python-missing/i.test(message)) return 'runtimeMissing';
   if (/invalid-extension|invalid-workbook|invalid-input|input-not-found|read-failed/i.test(message)) {
     return 'invalidWorkbook';

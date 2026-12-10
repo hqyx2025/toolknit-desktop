@@ -1,15 +1,26 @@
+import { reportFeatureFailure } from '../platform/feature-diagnostics.js';
 import { createLifecycleScope } from './tool-lifecycle.js';
 
-/** Keep Settings Escape ahead of the suspended tool's document listeners. */
+/** Route Settings shortcuts and keep Escape ahead of suspended tool listeners. */
 export function createSettingsNavigationRuntime({
   root = globalThis.document,
   windowRef = root?.defaultView,
   settingsOverlay,
   getActivePage = () => null,
   onClose = () => {},
-  onError = error => console.error('Settings navigation failed:', error)
+  onError = error => reportFeatureFailure('settings-navigation', 'navigate', error)
 } = {}) {
   const scope = createLifecycleScope({ onError });
+  const shortcuts = settingsOverlay?.querySelector('.settings-v2-poster-list');
+  if (shortcuts?.addEventListener) scope.event(shortcuts, 'click', event => {
+    const button = event.target.closest?.('button[aria-controls]');
+    if (!button) return;
+    const heading = root.getElementById(button.getAttribute('aria-controls'));
+    if (!heading || !settingsOverlay.contains(heading)) return;
+    const reduceMotion = windowRef?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: 'start', inline: 'nearest', behavior: reduceMotion ? 'instant' : 'smooth' });
+  });
   if (root?.addEventListener) scope.event(root, 'keydown', event => {
     if (event.key !== 'Escape' || event.defaultPrevented || !settingsOverlay?.classList.contains('visible')
       || settingsOverlay.inert || getActivePage() !== settingsOverlay) return;

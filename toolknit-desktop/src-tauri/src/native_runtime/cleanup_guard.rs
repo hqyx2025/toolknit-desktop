@@ -7,9 +7,16 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(target_os = "macos")]
+pub(super) const POLICY_VERSION: &str = "macos-cleanup-v1";
+#[cfg(not(target_os = "macos"))]
 pub(super) const POLICY_VERSION: &str = "windows-cleanup-v2";
 
 pub(super) fn protected_path(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    if macos_protected_path(path) {
+        return true;
+    }
     // Component matching avoids treating WindowsBackup as Windows.
     if protected_cleanup_dir_names(path).iter().any(|part| {
         matches!(
@@ -61,6 +68,50 @@ pub(super) fn protected_path(path: &Path) -> bool {
         }
     }
     false
+}
+
+#[cfg(target_os = "macos")]
+fn macos_protected_path(path: &Path) -> bool {
+    let names = protected_cleanup_dir_names(path);
+    let parts: Vec<_> = names.iter().map(String::as_str).collect();
+    // The writable startup volume can also be addressed by its mount path.
+    let parts = parts
+        .as_slice()
+        .strip_prefix(&["system", "volumes", "data"])
+        .unwrap_or(&parts);
+    let parts = match parts {
+        ["volumes", _, _, ..] => &parts[2..],
+        _ => parts,
+    };
+    matches!(
+        parts,
+        [] | [
+            "system" | "applications" | "library" | "bin" | "sbin" | "usr" | "etc" | "dev",
+            ..
+        ] | ["private", "etc" | "var", ..]
+            | ["users", _, "library", ..]
+    ) || parts.iter().any(|name| {
+        matches!(
+            *name,
+            ".trash" | ".trashes" | ".fseventsd" | ".spotlight-v100" | ".temporaryitems"
+                | ".documentrevisions-v100" | "backups.backupdb"
+        )
+            || Path::new(name)
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext,
+                        "app"
+                            | "appex"
+                            | "bundle"
+                            | "framework"
+                            | "kext"
+                            | "plugin"
+                            | "systemextension"
+                    )
+                })
+    })
 }
 
 pub(super) fn system_drive_root(path: &Path) -> bool {
@@ -117,9 +168,15 @@ struct Fingerprint {
     size: u64,
     modified: Option<SystemTime>,
     created: Option<SystemTime>,
-    identity: Option<(u32, u64)>,
+    identity: Option<FileIdentity>,
 }
-fn fingerprint(metadata: &std::fs::Metadata, identity: Option<(u32, u64)>) -> Fingerprint {
+
+#[cfg(windows)]
+type FileIdentity = (u32, u64);
+#[cfg(not(windows))]
+type FileIdentity = (u64, u64);
+
+fn fingerprint(metadata: &std::fs::Metadata, identity: Option<FileIdentity>) -> Fingerprint {
     Fingerprint {
         size: metadata.len(),
         modified: metadata.modified().ok(),
@@ -128,7 +185,9 @@ fn fingerprint(metadata: &std::fs::Metadata, identity: Option<(u32, u64)>) -> Fi
     }
 }
 
-pub(super) fn file_identity(path: &Path) -> Result<Option<(u32, u64)>, String> {
+pub(in crate::native_runtime) fn file_identity(
+    path: &Path,
+) -> Result<Option<FileIdentity>, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
@@ -154,7 +213,20 @@ pub(super) fn file_identity(path: &Path) -> Result<Option<(u32, u64)>, String> {
             ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
         )))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata =
+            std::fs::symlink_metadata(path).map_err(|_| "Cannot inspect file identity")?;
+        if !metadata.is_file() {
+            return Err("Target is not a regular file".into());
+        }
+        if metadata.nlink() != 1 {
+            return Err("Protected hard-linked file".into());
+        }
+        Ok(Some((metadata.dev(), metadata.ino())))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
         Ok(None)
@@ -253,7 +325,7 @@ impl ScanSession {
         &self,
         path: &Path,
         metadata: &std::fs::Metadata,
-        identity: Option<(u32, u64)>,
+        identity: Option<FileIdentity>,
     ) {
         self.files
             .lock()
@@ -292,4 +364,32 @@ pub(super) fn get(id: &str) -> Result<Arc<ScanSession>, String> {
         .get(id)
         .cloned()
         .ok_or_else(|| "Cleanup scan session expired; scan again".into())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+
+    #[test]
+    fn macos_cleanup_protects_system_trash_and_app_contents() {
+        for path in [
+            "/System/Library/private.txt",
+            "/Library/Preferences/private.txt",
+            "/System/Volumes/Data/Library/Preferences/private.txt",
+            "/Users/test/Library/Application Support/private.txt",
+            "/Applications/Sample.app/Contents/private.txt",
+            "/Volumes/project/old.app/Contents/private.txt",
+            "/Volumes/project/.Trashes/501/private.txt",
+            "/Users/test/.Trash/private.txt",
+        ] {
+            assert!(protected_path(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/Users/test/Downloads/a file.pdf",
+            "/System/Volumes/Data/Users/test/Documents/project.txt",
+            "/Volumes/project/Applications-backup/a file.pdf",
+        ] {
+            assert!(!protected_path(Path::new(path)), "{path}");
+        }
+    }
 }

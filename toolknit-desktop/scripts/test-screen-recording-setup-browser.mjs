@@ -1,0 +1,584 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { createServer } from 'vite';
+
+const require = createRequire(process.env.TOOLKNIT_TEST_MODULES
+  ? path.join(process.env.TOOLKNIT_TEST_MODULES, 'package.json') : import.meta.url);
+const { chromium } = require('playwright');
+const output = path.resolve('tmp/test-runs', `recording-setup-${Date.now()}`);
+await mkdir(output, { recursive: true });
+const server = await createServer({ configFile: false, logLevel: 'error', cacheDir: path.join(output, 'vite-cache'),
+  optimizeDeps: { noDiscovery: true, include: [] },
+  server: { host: '127.0.0.1', port: 0, hmr: false, watch: null } });
+await server.listen();
+const browser = await chromium.launch({ headless: true,
+  ...(process.env.TOOLKNIT_TEST_BROWSER ? { executablePath: process.env.TOOLKNIT_TEST_BROWSER } : {}) });
+const results = [];
+const errors = [];
+const styles = [...(await readFile('index.html', 'utf8')).matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"[^>]*>/g)]
+  .map(([, href]) => `<link rel="stylesheet" href="${href.replace(/^\.\//, '/')}">`).join('');
+
+async function fixture(lang) {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 900 } });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/setup-fixture', route => route.fulfill({ contentType: 'text/html',
+    body: `<!doctype html><html data-tk-auxiliary><head><meta charset="utf-8">${styles}</head><body></body></html>` }));
+  await page.goto(server.resolvedUrls.local[0] + 'setup-fixture');
+  await page.evaluate(async lang => {
+    localStorage.setItem('toolknit-lang', lang);
+    const pending = new Map();
+    const holds = new Map();
+    const qa = window.qa = { calls: [], dialogs: [], gates: [], toasts: [], available: true,
+      status: { phase: 'idle', elapsedMs: 0 },
+      sources: [{ id: 'monitor:1', kind: 'monitor', title: 'Current display', width: 1920, height: 1080 }],
+      devices: [{ id: 'current-mic', name: 'Current microphone' }],
+      profiles: { items: [{ id: 'current', name: 'Current profile' }], selected: 'current' },
+      recoveries: [{ id: 'current', name: 'current-recovery.mp4' }], interruptions: [], checks: [],
+      history: [{ id: 1, path: 'C:/Videos/saved.mp4', savedAtMs: 1796400000000, durationMs: 5000 }] };
+    qa.hold = (action, key = action) => holds.set(action, [...(holds.get(action) || []), key]);
+    qa.pending = key => pending.has(key);
+    qa.release = (key, value, reject = false) => {
+      const operation = pending.get(key);
+      if (!operation) throw Error(`No pending operation: ${key}`);
+      pending.delete(key);
+      operation[reject ? 'reject' : 'resolve'](value);
+    };
+    const response = (action, value) => {
+      const key = holds.get(action)?.shift();
+      return key ? new Promise((resolve, reject) => pending.set(key, { resolve, reject })) : value;
+    };
+    window.showToast = (...args) => qa.toasts.push(args);
+    window.__TAURI_INTERNALS__ = {
+      convertFileSrc: () => '',
+      invoke: async (command, args = {}) => {
+        if (command.startsWith('plugin:dialog|')) {
+          qa.dialogs.push({ command, args });
+          if (command.endsWith('|open')) return 'C:/Videos';
+          return response(command.endsWith('|save') ? 'dialogSave' : 'dialogConfirm',
+            command.endsWith('|save') ? 'C:/Videos/chosen.mp4' : args.buttons.OkCancelCustom[0]);
+        }
+        if (command === 'capture_operation_report') return { operationId: args.operationId, appVersion: '3.4.0', platform: 'windows', architecture: 'x86_64', entries: qa.reports?.[args.operationId] ?? [
+          { stage: 'encoder-init', timestamp: '2026-12-05T12:34:56Z', outcome: 'failed', errorId: 'TK-REC-002', codes: ['hresult:0xC00D6D60'] }
+        ] };
+        if (command === 'write_unique_file_binary') {
+          qa.exported = JSON.parse(new TextDecoder().decode(new Uint8Array(args)));
+          return 'C:/Videos/report.json';
+        }
+        if (command === 'record_tool_failure') return;
+        if (command !== 'screen_recording') throw Error(command);
+        const { action, ...fields } = args.request;
+        qa.calls.push({ action, ...fields });
+        const data = {
+          sources: qa.sources, status: qa.status, audioDevices: qa.devices, audioLevels: [0.25, 0.5],
+          profiles: qa.profiles, selectProfile: qa.profiles, saveProfile: qa.profiles,
+          recoveries: qa.recoveries, interruptions: qa.interruptions, history: qa.history,
+          preflight: { operationId: fields.operationId, checks: qa.checks },
+          acknowledgeInterruption: null,
+          defaultVideoPath: 'C:/Videos/default.mp4', diskSpace: { low: false },
+          previewSource: { jpeg: '', width: 1920, height: 1080 },
+          start: { phase: 'recording', elapsedMs: 0 }, pickRegion: qa.status,
+          recover: fields.path ?? 'C:/Videos/recovered.mp4',
+          retrySave: { phase: 'saved', path: fields.path, elapsedMs: 1000 },
+          deleteHistory: { fileDeleted: true }, removeHistory: null
+        };
+        if (!(action in data)) throw Error(`Unexpected recording action: ${action}`);
+        return response(action, data[action]);
+      }
+    };
+    const [{ default: template }, { initScreenRecordingTool }, i18n, { prepareToolPageChrome }] = await Promise.all([
+      import('/src/features/screen-recording/template.js'), import('/src/features/screen-recording/tool.js'), import('/src/i18n.js'),
+      import('/src/shared/tool-page-chrome.js')
+    ]);
+    document.body.innerHTML = template;
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    const overlay = document.querySelector('#screenRecordingOverlay');
+    window.q = key => overlay.querySelector(`[data-rec-${key}]`);
+    qa.tool = initScreenRecordingTool({ overlay, isTauri: true, t: i18n.t, getLang: i18n.getLang,
+      onLangChange: i18n.onLangChange, refreshIcons: () => prepareToolPageChrome(overlay), displayFilesystemPath: value => value,
+      openOutputFolder() {}, ensureFfmpegAvailable: () => response('dependency', qa.available),
+      showDependencyGate: gate => qa.gates.push(gate) });
+    qa.tool.open();
+  }, lang);
+  await ready(page);
+  return page;
+}
+
+const ready = page => page.waitForFunction(() => !q('start').disabled && q('profile-list').value === 'current');
+const reopen = page => page.evaluate(() => { qa.tool.close(); qa.tool.open(); });
+const settled = page => page.waitForFunction(() => !q('choose').disabled);
+
+const cases = [
+  ['disabling a missing microphone retries with the other settings intact', async page => {
+    await page.locator('[data-rec-microphone]').check();
+    await page.locator('[data-rec-microphone-device]').selectOption('current-mic');
+    await page.evaluate(() => { qa.checks = [{ key: 'microphone', error: 'microphoneFailed', blocking: true }]; });
+    await page.locator('[data-rec-start]').click();
+    await page.locator('[data-rec-fix-microphone]').click();
+    await page.waitForFunction(() => document.activeElement === q('microphone-device'));
+    await page.evaluate(() => { qa.checks = []; });
+    await page.locator('[data-rec-disable-microphone]').click();
+    await page.waitForFunction(() => qa.calls.some(call => call.action === 'start'));
+    const [failed, start] = await page.evaluate(() => [qa.calls.find(call => call.action === 'preflight'), qa.calls.find(call => call.action === 'start')]);
+    assert.equal(start.audio.microphone, false);
+    assert.equal(start.path, failed.path);
+    assert.equal(start.source, failed.source);
+    assert.deepEqual(start.options, failed.options);
+  }],
+  ['a completed file and recoverable segments can be saved at a new destination', async page => {
+    await page.evaluate(() => {
+      qa.status = { phase: 'saved', path: 'C:/Videos/recording.partial.mp4', elapsedMs: 1000, error: 'savedTemporary' };
+    });
+    await page.locator('[data-rec-retry-save]').click();
+    await page.waitForFunction(() => qa.calls.some(call => call.action === 'retrySave'));
+    const recovery = page.locator('[data-recovery-save-as]');
+    await recovery.click();
+    await page.waitForFunction(() => qa.calls.some(call => call.action === 'recover'));
+    const [resave, recover] = await page.evaluate(() => qa.calls.filter(call => ['retrySave', 'recover'].includes(call.action)));
+    assert.equal(resave.path, 'C:/Videos/chosen.mp4');
+    assert.deepEqual(recover, { action: 'recover', id: 'current', path: 'C:/Videos/chosen.mp4' });
+    assert.equal(await page.evaluate(() => qa.calls.some(call => call.action === 'start')), false);
+  }],
+  ['failed preflight blocks recording and opens the scoped diagnostic report', async page => {
+    await page.evaluate(() => {
+      qa.checks = [{ key: 'encoder', error: 'nativeEncoderUnavailable', blocking: true }];
+    });
+    await page.locator('[data-rec-start]').click();
+    await page.locator('[data-rec-diagnosis]').waitFor();
+    assert.equal(await page.evaluate(() => qa.calls.some(call => call.action === 'start')), false);
+    await page.locator('[data-rec-diagnosis]').click();
+    const dialog = page.locator('.capture-report');
+    await dialog.getByText('hresult:0xC00D6D60').waitFor();
+    assert.equal(await dialog.locator('code').textContent(), await page.evaluate(() => qa.calls.find(call => call.action === 'preflight').operationId));
+    assert.match(await dialog.locator('ul').textContent(), /编码|encoder/i);
+    await dialog.getByRole('button', { name: /导出 JSON|Export JSON/ }).click();
+    await page.waitForFunction(() => qa.exported?.entries[0]?.errorId === 'TK-REC-002');
+    assert.equal(await page.evaluate(() => qa.exported.operationId), await dialog.locator('code').textContent());
+    await page.screenshot({ path: path.join(output, 'operation-diagnostics.png') });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('[data-rec-start]').isVisible(), true);
+  }],
+  ['a recovered microphone can still be diagnosed from the saved result and recording history', async page => {
+    const operationId = 'op-0123456789abcdef0123456789abcdef';
+    await page.evaluate(id => {
+      qa.reports = { [id]: [
+        { stage: 'microphone-live', outcome: 'warning', errorId: 'TK-REC-003', codes: ['microphoneDisconnected', 'hresult:0x88890004'] },
+        { stage: 'microphone-live', outcome: 'ok', codes: [] },
+        { stage: 'published', outcome: 'ok', codes: [] }
+      ] };
+      qa.status = { phase: 'recording', operationId: id, elapsedMs: 1000, audioDisconnected: 'microphoneDisconnected' };
+    }, operationId);
+    await page.locator('[data-rec-health]').waitFor();
+    const diagnosis = page.locator('[data-rec-diagnosis]');
+    await diagnosis.waitFor();
+    await page.evaluate(() => {
+      qa.status = { ...qa.status, audioDisconnected: null, elapsedMs: 3000 };
+    });
+    await page.locator('[data-rec-health]').waitFor({ state: 'hidden' });
+    assert.equal(await diagnosis.isVisible(), true);
+    await page.evaluate(id => {
+      const row = { id: 2, path: 'C:/Videos/mic-session.mp4', savedAtMs: 1796400000000, durationMs: 4000, operationId: id };
+      qa.history.unshift(row);
+      qa.status = { phase: 'saved', path: row.path, elapsedMs: row.durationMs, operationId: id };
+    }, operationId);
+    await page.locator('[data-rec-saved-path]').waitFor();
+    const dialog = page.locator('.capture-report');
+    await diagnosis.click();
+    await dialog.getByText(/hresult:0x88890004/).waitFor();
+    assert.equal(await dialog.locator('code').textContent(), operationId);
+    assert.match(await dialog.locator('ul').textContent(), /原设备|original device/i);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.evaluate(() => { qa.status = { phase: 'idle', elapsedMs: 0 }; });
+    await ready(page);
+    await reopen(page);
+    const historyDiagnosis = page.locator('[data-history-action=diagnosis]');
+    await historyDiagnosis.waitFor();
+    assert.equal(await historyDiagnosis.count(), 1);
+    await historyDiagnosis.focus();
+    await page.keyboard.press('Enter');
+    await dialog.getByText(/hresult:0x88890004/).waitFor();
+    assert.equal(await dialog.locator('code').textContent(), operationId);
+    await page.screenshot({ path: path.join(output, `history-operation-diagnostics-${await page.locator('html').getAttribute('lang')}.png`) });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.activeElement?.dataset.historyAction === 'diagnosis');
+  }],
+  ['successful preflight and start share a single operation ID', async page => {
+    await page.locator('[data-rec-start]').click();
+    await page.waitForFunction(() => qa.calls.some(call => call.action === 'start'));
+    const [first, second] = await page.evaluate(() => qa.calls.filter(call => ['preflight', 'start'].includes(call.action)));
+    assert.match(first.operationId, /^op-[a-f0-9]{32}$/);
+    assert.equal(first.operationId, second.operationId);
+  }],
+  ['legacy recovery and interrupted operation without segments are both shown', async page => {
+    const operationId = 'op-00000000000000000000000000000001';
+    await page.evaluate(id => { qa.interruptions = [id]; }, operationId);
+    await reopen(page);
+    await page.locator('[data-rec-interruption-list] li').waitFor();
+    await page.locator('[data-rec-recovery-list]').getByText('current-recovery.mp4').waitFor();
+    await page.locator('[data-rec-interruption-list]').getByRole('button', { name: /查看本次诊断|View operation diagnostics/ }).click();
+    assert.equal(await page.locator('.capture-report code').textContent(), operationId);
+  }],
+  ['a recovery-file read failure preserves cached files and new interruptions', async page => {
+    await page.locator('[data-rec-recovery-list]').getByText('current-recovery.mp4').waitFor();
+    await page.evaluate(() => {
+      qa.interruptions = ['op-00000000000000000000000000000001'];
+      qa.hold('recoveries');
+    });
+    await reopen(page);
+    const interruption = page.locator('[data-rec-interruption-list] li');
+    await interruption.getByText(/暂时无法确认|could not be checked/).waitFor();
+    await page.evaluate(() => qa.release('recoveries', 'unavailable', true));
+    await page.locator('[data-rec-recoveries-error]').waitFor();
+    await page.locator('[data-rec-recovery-list]').getByText('current-recovery.mp4').waitFor();
+    assert.equal(await page.locator('[data-rec-interruptions-error]').isVisible(), false);
+    await page.evaluate(() => {
+      qa.calls.length = 0;
+      qa.recoveries = [{ id: 'new', name: 'fresh-recovery.mp4' }];
+    });
+    await page.locator('[data-rec-retry-recovery-read]').click();
+    await page.locator('[data-rec-recovery-list]').getByText('fresh-recovery.mp4').waitFor();
+    await interruption.getByText(/未找到可用|No usable segments/).waitFor();
+    assert.equal(await page.locator('[data-rec-retry-recovery-read]').isVisible(), false);
+    assert.equal(await page.evaluate(() => qa.calls.some(call => call.action === 'interruptions')), false);
+  }],
+  ['an interruption read failure preserves known interruptions and fresh recovery files', async page => {
+    await page.evaluate(() => { qa.interruptions = ['op-00000000000000000000000000000001']; });
+    await reopen(page);
+    const interruption = page.locator('[data-rec-interruption-list] li');
+    await interruption.waitFor();
+    await page.evaluate(() => {
+      qa.recoveries = [{ id: 'new', name: 'fresh-recovery.mp4' }];
+      qa.hold('interruptions');
+    });
+    await reopen(page);
+    await page.locator('[data-rec-recovery-list]').getByText('fresh-recovery.mp4').waitFor();
+    await page.evaluate(() => qa.release('interruptions', 'unavailable', true));
+    await page.locator('[data-rec-interruptions-error]').waitFor();
+    assert.equal(await page.locator('[data-rec-recoveries-error]').isVisible(), false);
+    assert.equal(await interruption.count(), 1);
+    await page.evaluate(() => { qa.calls.length = 0; qa.interruptions = []; });
+    await page.locator('[data-rec-retry-recovery-read]').click();
+    await interruption.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('[data-rec-retry-recovery-read]').isVisible(), false);
+    assert.equal(await page.evaluate(() => qa.calls.some(call => call.action === 'recoveries')), false);
+  }],
+  ['offline recovery records stay visible until the original storage is available again', async page => {
+    const operationId = 'op-00000000000000000000000000000001';
+    await page.evaluate(async id => {
+      qa.recoveries = [
+        { id: 'offline', name: 'offline-recording.mp4', operationId: id, sourceUnavailable: true },
+        { id: 'ready', name: 'available-recording.mp4' }
+      ];
+      qa.interruptions = [id];
+      qa.tool.close();
+      const { bindCaptureRecovery } = await import('/src/app/capture-recovery-runtime.js');
+      bindCaptureRecovery({ openRecording: () => { qa.tool.open(); return { raw: qa.tool }; } });
+    }, operationId);
+    const notice = page.locator('.capture-startup-notice');
+    await notice.getByRole('status').filter({ hasText: /存储位置暂时无法访问|storage location.*temporarily unavailable/ }).waitFor();
+    await notice.getByRole('button', { name: /查看录屏恢复|Open recording recovery/ }).click();
+    const list = page.locator('[data-rec-recovery-list]');
+    const offline = list.locator('li').filter({ hasText: 'offline-recording.mp4' });
+    const ready = list.locator('li').filter({ hasText: 'available-recording.mp4' });
+    const retry = page.locator('[data-rec-retry-recovery-read]');
+    await offline.getByRole('status').waitFor();
+    assert.equal(await offline.locator('[data-recovery-id]:disabled').count(), 2, 'offline actions disabled');
+    assert.equal(await ready.locator('[data-recovery-id]:enabled').count(), 2, 'other recovery actions enabled');
+    assert.equal(await page.locator('[data-rec-interruption-list] li').count(), 0);
+    await offline.getByRole('button', { name: /查看本次诊断|View operation diagnostics/ }).click();
+    assert.equal(await page.locator('.capture-report code').textContent(), operationId);
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+      qa.recoveries = qa.recoveries.map(job => job.id === 'offline' ? { ...job, sourceUnavailable: false } : job);
+    });
+    await retry.click();
+    await retry.waitFor({ state: 'hidden' });
+    assert.equal(await offline.locator('[data-recovery-id]:enabled').count(), 2, 'reconnected actions enabled');
+    assert.equal(await page.locator('[data-rec-recovery-title]').evaluate(title => title === document.activeElement), true);
+    await page.evaluate(() => qa.hold('recover', 'storage-removed'));
+    await offline.locator('[data-recovery-id]').first().click();
+    await page.waitForFunction(() => qa.pending('storage-removed'));
+    await page.evaluate(() => qa.release('storage-removed', 'recoverySourceUnavailable', true));
+    await offline.getByRole('status').waitFor();
+    assert.equal(await retry.evaluate(button => button === document.activeElement), true);
+  }],
+  ['a pending save reopens from recovery and can be saved to a new path after a collision', async page => {
+    await page.evaluate(async () => {
+      qa.recoveries = [{ id: 'pending', kind: 'pending-save', name: 'recording.mp4', parts: 1,
+        operationId: 'op-00000000000000000000000000000001' }];
+      qa.hold('recover', 'retry-original');
+      qa.tool.close();
+      const { bindCaptureRecovery } = await import('/src/app/capture-recovery-runtime.js');
+      bindCaptureRecovery({ openRecording: () => { qa.tool.open(); return { raw: qa.tool }; } });
+    });
+    const notice = page.locator('.capture-startup-notice');
+    await notice.getByRole('status').filter({ hasText: /等待重新保存|waiting to be saved/ }).waitFor();
+    await notice.getByRole('button', { name: /查看录屏恢复|Open recording recovery/ }).click();
+    const recording = page.locator('[data-rec-recovery-list] li').filter({ hasText: 'recording.mp4' });
+    await recording.getByText(/等待保存|waiting to be saved/).waitFor();
+    await recording.getByRole('button', { name: /重新保存|Retry save/ }).click();
+    await page.waitForFunction(() => qa.pending('retry-original'));
+    await page.evaluate(() => qa.release('retry-original', 'fileExists', true));
+    await page.locator('[data-rec-recovery-action-error]').filter({ hasText: /文件已存在|file already exists/ }).waitFor();
+    await page.evaluate(() => qa.hold('recover', 'retry-elsewhere'));
+    await recording.locator('[data-recovery-save-as]').click();
+    await page.waitForFunction(() => qa.pending('retry-elsewhere'));
+    const recovery = await page.evaluate(() => qa.calls.filter(call => call.action === 'recover'));
+    assert.deepEqual(recovery, [
+      { action: 'recover', id: 'pending', operationId: 'op-00000000000000000000000000000001' },
+      { action: 'recover', id: 'pending', path: 'C:/Videos/chosen.mp4', operationId: 'op-00000000000000000000000000000001' }
+    ]);
+    await page.evaluate(() => {
+      qa.recoveries = [];
+      qa.history = [{ id: 2, path: 'C:/Videos/chosen.mp4', savedAtMs: 1796400000000, durationMs: 5000 }];
+      qa.release('retry-elsewhere', 'C:/Videos/chosen.mp4');
+    });
+    await recording.waitFor({ state: 'detached' });
+    await page.locator('[data-history-list]').getByText('chosen.mp4').waitFor();
+  }],
+  ['source refresh from a closed page cannot replace current sources', async page => {
+    await page.evaluate(() => { qa.tool.close(); qa.hold('sources'); qa.tool.open(); });
+    await page.waitForFunction(() => qa.pending('sources'));
+    await reopen(page);
+    await page.evaluate(() => qa.release('sources', [{ id: 'monitor:old', kind: 'monitor', title: 'Stale display' }]));
+    await page.waitForFunction(() => !q('refresh').disabled);
+    assert.equal(await page.locator('[data-rec-source]').inputValue(), 'monitor:1');
+  }],
+  ['old source failure cannot disable a reopened page', async page => {
+    await page.evaluate(() => { qa.tool.close(); qa.hold('sources'); qa.tool.open(); });
+    await page.waitForFunction(() => qa.pending('sources'));
+    await reopen(page);
+    await page.evaluate(() => qa.release('sources', 'unavailable', true));
+    await page.waitForFunction(() => !q('refresh').disabled);
+    assert.equal(await page.locator('[data-rec-source-error]').textContent(), '');
+    assert.equal(await page.locator('[data-rec-start]').isEnabled(), true);
+  }],
+  ...[
+    ['audioDevices', 'microphone-device', [{ id: 'old', name: 'Stale microphone' }], 'current-mic'],
+    ['profiles', 'profile-list', { items: [{ id: 'old', name: 'Stale profile' }], selected: 'old' }, 'current'],
+    ['recoveries', 'recovery-list', [{ id: 'old', name: 'stale-recovery.mp4' }], 'current-recovery.mp4']
+  ].map(([action, control, old, expected]) => [`late ${action} cannot overwrite the reopened page`, async page => {
+    await page.evaluate(action => { qa.tool.close(); qa.hold(action); qa.tool.open(); }, action);
+    await page.waitForFunction(action => qa.pending(action), action);
+    await reopen(page);
+    await page.waitForFunction(({ action, expected }) => action === 'recoveries'
+      ? q('recovery-list').textContent.includes(expected)
+      : Array.from(q(action === 'profiles' ? 'profile-list' : 'microphone-device').options).some(option => option.value === expected), { action, expected });
+    await page.evaluate(({ action, old }) => qa.release(action, old), { action, old });
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    const actual = await page.locator(`[data-rec-${control}]`).evaluate(node => node.tagName === 'SELECT'
+      ? Array.from(node.options).map(option => option.value).join(',') : node.textContent);
+    assert.ok(actual.includes(expected), actual);
+  }]),
+  ['old preview rejection cannot show an error in a reopened page', async page => {
+    await page.evaluate(() => qa.hold('previewSource'));
+    await page.locator('[data-rec-preview-source]').click();
+    await page.waitForFunction(() => qa.pending('previewSource'));
+    await reopen(page);
+    await page.evaluate(() => qa.release('previewSource', 'previewFailed', true));
+    await settled(page);
+    assert.equal(await page.locator('[data-rec-message]').textContent(), '');
+  }],
+  ['old save-dialog result cannot replace the reopened output path', async page => {
+    await page.evaluate(() => qa.hold('dialogSave'));
+    await page.locator('[data-rec-choose]').click();
+    await page.waitForFunction(() => qa.pending('dialogSave'));
+    await reopen(page);
+    await page.evaluate(() => qa.release('dialogSave', 'C:/Videos/old-choice.mp4'));
+    await settled(page);
+    assert.equal(await page.locator('[data-rec-output]').textContent(), 'C:/Videos/default.mp4');
+  }],
+  ['closing before the dialog module resolves prevents a late save dialog', async page => {
+    await page.evaluate(() => { q('choose').click(); qa.tool.close(); qa.tool.open(); });
+    await settled(page);
+    assert.equal(await page.evaluate(() => qa.dialogs.length), 0);
+  }],
+  ['closing before the confirmation module resolves prevents a late delete dialog', async page => {
+    await page.evaluate(() => {
+      document.querySelector('[data-history-action="deleteHistory"]').click();
+      qa.tool.close(); qa.tool.open();
+    });
+    // Resolve the same lazy module boundary before checking the native calls.
+    await page.evaluate(async () => { await import('/src/platform/tauri-runtime.js').then(module => module.loadTauriDialog()); });
+    assert.equal(await page.evaluate(() => qa.dialogs.length), 0);
+  }],
+  ['late default-path lookups cannot open a save dialog after reopening', async page => {
+    await page.evaluate(() => {
+      qa.hold('defaultVideoPath', 'automatic'); qa.hold('defaultVideoPath', 'chooser');
+      q('container').value = 'webm'; q('container').dispatchEvent(new Event('change'));
+      q('choose').click();
+    });
+    await page.waitForFunction(() => qa.pending('automatic') && qa.pending('chooser'));
+    await reopen(page);
+    await page.evaluate(() => {
+      qa.release('automatic', 'C:/Videos/stale.webm'); qa.release('chooser', 'C:/Videos/stale.webm');
+    });
+    await settled(page);
+    assert.equal(await page.evaluate(() => qa.dialogs.length), 0);
+  }],
+  ['old disk-space warnings cannot overwrite the reopened page', async page => {
+    await page.evaluate(() => qa.hold('diskSpace'));
+    await page.locator('[data-rec-choose]').click();
+    await page.waitForFunction(() => qa.pending('diskSpace'));
+    await reopen(page);
+    await page.evaluate(() => qa.release('diskSpace', { low: true }));
+    await settled(page);
+    assert.equal(await page.locator('[data-rec-disk]').isHidden(), true);
+  }],
+  ['old profile save cannot clear new input or replace current selection', async page => {
+    await page.locator('[data-rec-profile-name]').fill('Original profile');
+    await page.evaluate(() => qa.hold('saveProfile'));
+    await page.locator('[data-rec-profile-save]').click();
+    await page.waitForFunction(() => qa.pending('saveProfile'));
+    await reopen(page);
+    await page.evaluate(() => { q('profile-name').value = 'New draft'; qa.release('saveProfile', { items: [], selected: null }); });
+    await settled(page);
+    assert.equal(await page.locator('[data-rec-profile-name]').inputValue(), 'New draft');
+    assert.equal(await page.locator('[data-rec-profile-list]').inputValue(), 'current');
+  }],
+  ['dependency retry from a closed page cannot start a new recording', async page => {
+    await page.locator('[data-rec-recovery]').check();
+    await page.locator('[data-rec-countdown]').selectOption('0');
+    await page.evaluate(() => qa.available = false);
+    await page.locator('[data-rec-start]').click();
+    await page.waitForFunction(() => qa.gates.length === 1);
+    await reopen(page);
+    await ready(page);
+    await page.evaluate(async () => { qa.available = true; await qa.gates[0].openFn(); });
+    assert.equal(await page.evaluate(() => qa.calls.some(call => call.action === 'start')), false);
+  }],
+  ['audio meter response is discarded when its inputs change', async page => {
+    await page.evaluate(() => { qa.hold('audioLevels'); q('system-sound').click(); });
+    await page.waitForFunction(() => qa.pending('audioLevels'));
+    await page.evaluate(() => { q('system-sound').click(); q('microphone').click(); qa.release('audioLevels', [null, null]); });
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    assert.equal(await page.locator('[data-rec-audio-warning]').isHidden(), true);
+    assert.equal(await page.locator('[data-rec-microphone-level]').evaluate(node => node.value), 0);
+  }],
+  ['current audio-meter failures still announce and recover on the next reading', async page => {
+    await page.evaluate(() => { qa.hold('audioLevels'); q('microphone').click(); });
+    await page.waitForFunction(() => qa.pending('audioLevels'));
+    await page.evaluate(() => qa.release('audioLevels', 'audioFailed', true));
+    await page.waitForFunction(() => !q('audio-warning').hidden);
+    await page.waitForFunction(() => q('audio-warning').hidden && q('microphone-level').value === 0.5);
+  }],
+  ['confirmation from a closed page cannot delete a recording after reopen', async page => {
+    await page.evaluate(() => qa.hold('dialogConfirm'));
+    await page.locator('[data-history-action="deleteHistory"]').click();
+    await page.waitForFunction(() => qa.pending('dialogConfirm'));
+    await reopen(page);
+    await page.evaluate(() => qa.release('dialogConfirm', qa.dialogs[0].args.buttons.OkCancelCustom[0]));
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    assert.equal(await page.evaluate(() => qa.calls.some(call => call.action === 'deleteHistory')), false);
+  }],
+  ['late history failure cannot announce on a reopened page', async page => {
+    await page.evaluate(() => qa.hold('deleteHistory'));
+    await page.locator('[data-history-action="deleteHistory"]').click();
+    await page.waitForFunction(() => qa.pending('deleteHistory'));
+    await reopen(page);
+    await page.evaluate(() => qa.release('deleteHistory', 'historyDeleteFailed', true));
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    assert.deepEqual(await page.evaluate(() => qa.toasts), []);
+  }],
+  ['a deletion already submitted refreshes current history when it finishes', async page => {
+    await page.evaluate(() => qa.hold('deleteHistory'));
+    await page.locator('[data-history-action="deleteHistory"]').click();
+    await page.waitForFunction(() => qa.pending('deleteHistory'));
+    await reopen(page);
+    await page.evaluate(() => { qa.history = []; qa.release('deleteHistory', { fileDeleted: true }); });
+    await page.waitForFunction(() => !document.querySelector('[data-history-action="deleteHistory"]'));
+    assert.deepEqual(await page.evaluate(() => qa.toasts), []);
+  }],
+  ['native action result from the previous opening cannot replace fresh status', async page => {
+    await page.locator('[data-rec-source]').selectOption('region');
+    await page.evaluate(() => qa.hold('pickRegion'));
+    await page.locator('[data-rec-pick-region]').click();
+    await page.waitForFunction(() => qa.pending('pickRegion'));
+    await reopen(page);
+    await page.evaluate(() => qa.release('pickRegion', { phase: 'failed', elapsedMs: 0, error: 'captureFailed' }));
+    await settled(page);
+    assert.equal(await page.locator('[data-rec-message]').textContent(), '');
+  }],
+  ['recording continues across page close and fresh native status is restored', async page => {
+    await page.locator('[data-rec-countdown]').selectOption('0');
+    await page.evaluate(() => qa.hold('start'));
+    await page.locator('[data-rec-start]').click();
+    await page.waitForFunction(() => qa.pending('start'));
+    await reopen(page);
+    await page.evaluate(() => {
+      qa.status = { phase: 'recording', elapsedMs: 1200 };
+      qa.release('start', { phase: 'recording', elapsedMs: 0 });
+    });
+    await page.waitForFunction(() => !q('stop').disabled && q('clock').textContent === '00:00:01');
+    assert.equal(await page.evaluate(() => qa.calls.some(call => call.action === 'stop')), false);
+    assert.equal(await page.locator('[data-rec-start]').isHidden(), true);
+  }],
+  ['disposed tool cannot reopen or apply a pending preview', async page => {
+    await page.evaluate(() => qa.hold('previewSource'));
+    await page.locator('[data-rec-preview-source]').click();
+    await page.waitForFunction(() => qa.pending('previewSource'));
+    await page.evaluate(() => {
+      qa.tool.dispose(); qa.tool.open(); qa.release('previewSource', { jpeg: '', width: 1920, height: 1080 });
+    });
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    assert.equal(await page.locator('#screenRecordingOverlay').evaluate(node => node.inert), true);
+    assert.equal(await page.locator('[data-rec-source-image]').isHidden(), true);
+  }],
+  ['valid save, profile save, dependency retry and history deletion remain available', async page => {
+    await page.locator('[data-rec-choose]').click();
+    await settled(page);
+    assert.equal(await page.locator('[data-rec-output]').textContent(), 'C:/Videos/chosen.mp4');
+    await page.locator('[data-rec-profile-name]').fill('New profile');
+    await page.locator('[data-rec-profile-save]').click();
+    await settled(page);
+    assert.equal(await page.locator('[data-rec-profile-name]').inputValue(), '');
+    await page.locator('[data-history-action="deleteHistory"]').click();
+    await page.waitForFunction(() => qa.toasts.length === 1);
+    assert.equal(await page.evaluate(() => qa.calls.filter(call => call.action === 'deleteHistory').length), 1);
+    await page.locator('[data-rec-recovery]').check();
+    await page.locator('[data-rec-countdown]').selectOption('0');
+    await page.evaluate(() => qa.available = false);
+    await page.locator('[data-rec-start]').click();
+    await page.waitForFunction(() => qa.gates.length === 1);
+    await page.evaluate(async () => { qa.available = true; await qa.gates[0].openFn(); });
+    const start = await page.evaluate(() => qa.calls.find(call => call.action === 'start'));
+    assert.equal(start.path, 'C:/Videos/chosen.mp4');
+    assert.equal(start.options.recoverable, true);
+  }]
+];
+
+try {
+  for (const lang of ['zh', 'en']) {
+    for (const [name, run] of cases) {
+      const page = await fixture(lang);
+      try { await run(page); results.push({ lang, name, passed: true }); }
+      catch (error) { results.push({ lang, name, passed: false, error: error.message }); }
+      await page.close();
+    }
+  }
+  for (const [lang, theme, width] of [['zh', 'light', 1024], ['en', 'dark', 700]]) {
+    const page = await fixture(lang);
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(async theme => {
+      const { applyTheme } = await import('/src/app/theme-palette.js');
+      applyTheme(document.documentElement, { mode: theme, preset: 'neutral' });
+    }, theme);
+    assert.equal(await page.locator('.screen-recording-workbench').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+    await page.screenshot({ path: path.join(output, `${lang}-${theme}-${width}.png`), fullPage: true });
+    await page.close();
+  }
+  await writeFile(path.join(output, 'results.json'), JSON.stringify({ results, errors }, null, 2));
+  for (const result of results) console.log(`${result.passed ? 'PASS' : 'FAIL'} ${result.lang}: ${result.name}${result.error ? ': ' + result.error : ''}`);
+  console.log(`Evidence: ${output}`);
+  assert.deepEqual(errors, [], 'no browser exceptions');
+  assert.equal(results.filter(result => !result.passed).length, 0, 'recording setup regressions');
+} finally {
+  await browser.close();
+  await server.close();
+}

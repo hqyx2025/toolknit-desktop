@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, readdir, rm, copyFile, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { testTempDir } from './lib/test-workspace.mjs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ExcelJS from 'exceljs';
@@ -13,7 +13,7 @@ import { checkLibreOfficeAvailability } from '../cli/lib/ppt-to-pdf-runtime.mjs'
 const run = promisify(execFile);
 const renderer = await checkLibreOfficeAvailability();
 assert.ok(renderer.available, 'This opt-in integration test requires a real LibreOffice runtime.');
-const root = await mkdtemp(path.join(os.tmpdir(), 'toolknit-excel-content-'));
+const root = await mkdtemp(path.join(testTempDir(), 'toolknit-excel-content-'));
 const evidence = process.env.TOOLKNIT_EXCEL_TEST_EVIDENCE;
 const checks = [];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -91,7 +91,7 @@ try {
   }
   if (evidence) await writeFile(path.join(evidence, 'report.json'), JSON.stringify({ checks }, null, 2));
 } finally {
-  const relative = path.relative(os.tmpdir(), root);
+  const relative = path.relative(testTempDir(), root);
   assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
   await rm(root, { recursive: true, force: true });
 }

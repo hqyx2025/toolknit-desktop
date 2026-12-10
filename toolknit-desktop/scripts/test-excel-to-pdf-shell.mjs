@@ -65,7 +65,9 @@ assert.match(controller, /owner\.use\(unlisten\)/);
 assert.match(controller, /isOpenSession\(owner\)/);
 assert.ok(controller.indexOf('processing = true;') < controller.indexOf('await ensureLibreOfficeAvailable()'), 'lock before the first runtime check');
 assert.match(controller, /moveFocusOutOfHiddenRegion\(successOverlay/);
-assert.match(controller, /if \(nativeStarted\) void invoke\('cancel_convert'/);
+assert.match(controller, /const taskId = nativeTaskId = crypto\.randomUUID\(\)/);
+assert.match(controller, /invoke\('convert_excel_to_pdf', \{[\s\S]*?\btaskId,/);
+assert.match(controller, /invoke\('cancel_convert', \{ taskId \}\)/);
 assert.match(rust, /prop\("ReadOnly", read_only\)/);
 assert.match(rust, /load_workbook\(desktop, input_url, input_path, True\)/);
 assert.match(rust, /load_workbook\(desktop, input_url, input_path, False\)/);
@@ -94,6 +96,7 @@ assert.deepEqual(normalized, {
 assert.equal(excelWorkbookKey(normalized), 'c:\\work\\budget.xlsx::2048');
 assert.equal(getExcelToPdfErrorKey('excel-render:all-failed'), 'renderFailed');
 assert.equal(getExcelToPdfErrorKey('excel-render:busy'), 'busy');
+assert.equal(getExcelToPdfErrorKey('excel-render:uno-macos-required'), 'unoMacRequired');
 assert.equal(getExcelToPdfErrorKey('unexpected'), 'conversionFailed');
 assert.match(rust, /async fn convert_excel_to_pdf\(/);
 assert.match(rust, /convert_excel_to_pdf,[\s\S]*convert_video_batch/);
