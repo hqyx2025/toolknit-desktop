@@ -27,7 +27,7 @@
 
 最新已完成的 [macOS 构建](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48508173811) 中，Intel Runner 的前端构建、现有 WebKit 回归和原生 `cargo check` 通过，运行时暂存失败，DMG 阶段未执行。Apple Silicon job 以 cancelled 结束。该提交之后，安装版 QA 已扩展为 93 个工具入口的打开／返回 smoke 检查，并单独记录 6 项功能场景；两者都还没有在 macOS Runner 执行。增加运行时暂存日志制品后重跑，并从每个架构的安装版报告逐项记录结果。工具完整验收仍按本文件后续用例执行，不能以入口 smoke 代替功能验收。
 
-后续 [macOS 验证运行](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48513937345) 中，Intel 的前端构建、文本／计算器、窗口、图片和 PDF WebKit 检查通过。开发者工具 WebKit 步骤在 CI 失败，但在 Windows WebKit 26.5 连续四轮重跑时 JSON、XML、Base64、URL 编解码、UUID 和 JWT 六项全部通过。Intel `cargo check` 随后失败，运行时暂存和 DMG 未执行；Apple Silicon job 因 Runner 排队被取消。后续原生编译日志暴露录屏请求分派的 macOS 条件错误、遗漏 `tauri::Manager` 导入和 macOS 对 Windows 专属卸载模块的引用，均已修复。Windows 录屏 Rust 测试为 23 项通过、10 项按环境忽略，Rust 格式检查通过。验证工作流已改为串行，先运行 Intel 再运行 Apple Silicon，以避免 ARM 排队阻塞 Intel 编译。修复后的双架构原生编译和运行时暂存仍待 CI 确认。验收仍为 **0／93**，不可将上述 CI 视为安装包验证通过。
+后续 [macOS 验证运行](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48513937345) 中，Intel 的前端构建、文本／计算器、窗口、图片和 PDF WebKit 检查通过。开发者工具 WebKit 步骤在 CI 失败，但在 Windows WebKit 26.5 连续四轮重跑时 JSON、XML、Base64、URL 编解码、UUID 和 JWT 六项全部通过。Intel `cargo check` 随后失败，运行时暂存和 DMG 未执行；Apple Silicon job 因 Runner 排队被取消。后续原生编译日志暴露录屏请求分派的 macOS 条件错误、遗漏 `tauri::Manager` 导入、macOS 对 Windows 专属卸载模块的引用，以及两个 `State` 临时值生命周期错误，均已修复。Windows 录屏 Rust 测试为 23 项通过、10 项按环境忽略，Rust 格式检查通过。验证工作流已改为串行，先运行 Intel 再运行 Apple Silicon，以避免 ARM 排队阻塞 Intel 编译。修复后的双架构原生编译和运行时暂存仍待 CI 确认。验收仍为 **0／93**，不可将上述 CI 视为安装包验证通过。
 
 | 范围 | 已复现的结果 | 证据与待验收项 |
 | --- | --- | --- |
