@@ -92,18 +92,19 @@ async function launch(executable) {
 }
 
 async function waitForNativeReport() {
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + 15 * 60_000;
   do {
     if (report.appExit) throw new Error(`App exited before writing a report: ${JSON.stringify(report.appExit)}`);
     try {
-      return JSON.parse(await readFile(nativeReport, 'utf8'));
+      const received = JSON.parse(await readFile(nativeReport, 'utf8'));
+      if (received.complete === true) return received;
     } catch (error) {
       // The application's write command creates the file before writing all bytes.
       if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
     }
     await delay(200);
   } while (Date.now() < deadline);
-  throw new Error('App did not write a complete WKWebView acceptance report within 90 seconds');
+  throw new Error('App did not complete its WKWebView acceptance report within 15 minutes');
 }
 
 async function stopApp() {

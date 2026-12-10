@@ -5,7 +5,7 @@ async ({ runId, reportDirectory }) => {
   if (window[started]) return;
   window[started] = true;
 
-  const report = { runId, source, userAgent: navigator.userAgent, tools: {} };
+  const report = { runId, source, userAgent: navigator.userAgent, tools: {}, smokeTools: {}, complete: false };
   const overlaySelector = '#developerToolboxOverlay';
   const input = '[data-dev-input]';
   const output = '[data-dev-output]';
@@ -46,6 +46,17 @@ async ({ runId, reportDirectory }) => {
 
   function expect(condition, description) {
     if (!condition) throw new Error(description);
+  }
+
+  async function persistReport() {
+    try {
+      await window.__TAURI_INTERNALS__.invoke('write_file_bytes', {
+        path: `${reportDirectory}/native-report.json`,
+        bytes: Array.from(new TextEncoder().encode(JSON.stringify(report, null, 2)))
+      });
+    } catch (error) {
+      console.error('Could not update the installed macOS tools acceptance report.', error);
+    }
   }
 
   async function clickTool(selector) {
@@ -178,7 +189,7 @@ async ({ runId, reportDirectory }) => {
   const overlayOpen = () => query(overlaySelector)?.getAttribute('aria-hidden') === 'false';
   const visibleToolOverlays = () => [...document.querySelectorAll('[id$="Overlay"]')]
     .filter(element => element.getAttribute('aria-hidden') === 'false' && visible(element));
-  const smokeTools = {};
+  const smokeTools = report.smokeTools;
   const pageErrors = [];
   const captureError = event => pageErrors.push(String(event.message ?? event.reason));
   window.addEventListener('error', captureError);
@@ -190,6 +201,7 @@ async ({ runId, reportDirectory }) => {
       return app && !query('#appStartupMask') && visible(search) && search;
     }, 'the desktop home page', 25000);
     report.homeInteractive = !query('.app')?.inert;
+    await persistReport();
 
     const catalog = [...document.querySelectorAll('.audio-list-item[data-tool]')];
     const toolIds = [...new Set(catalog.map(card => card.dataset.tool).filter(Boolean))].sort();
@@ -232,6 +244,7 @@ async ({ runId, reportDirectory }) => {
         else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       } finally {
         result.durationMs = Math.round(performance.now() - start);
+        await persistReport();
       }
     }
 
@@ -258,6 +271,7 @@ async ({ runId, reportDirectory }) => {
         if (overlayOpen()) tool('[data-dev-close]')?.click();
       } finally {
         result.durationMs = Math.round(performance.now() - start);
+        await persistReport();
       }
     }
     {
@@ -271,6 +285,9 @@ async ({ runId, reportDirectory }) => {
         result.error = error.message;
         const overlay = query('#pdfPageNumberOverlay');
         overlay?.querySelector('#pdfPageNumberBack')?.click();
+      } finally {
+        result.durationMs = Math.round(performance.now() - start);
+        await persistReport();
       }
     }
     setValue(search, '');
@@ -283,12 +300,9 @@ async ({ runId, reportDirectory }) => {
 
   report.pageErrors = pageErrors;
   report.smokeTools = smokeTools;
+  report.complete = true;
   try {
-    await window.__TAURI_INTERNALS__.invoke('write_unique_file_bytes', {
-      directory: reportDirectory,
-      fileName: 'native-report.json',
-      bytes: Array.from(new TextEncoder().encode(JSON.stringify(report, null, 2)))
-    });
+    await persistReport();
   } catch (error) {
     console.error('Could not write the installed macOS tools acceptance report.', error);
   }

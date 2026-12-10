@@ -41,6 +41,8 @@
 
 运行 [48576499651](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48576499651) 的首页 DOM 快照显示文档已完成加载、搜索框可见、启动遮罩已移除且没有页面异常，但根 `.app` 仍带 `inert` 状态，导致原等待条件拒绝继续执行。现将“首页内容就绪”和根交互状态分开记录，继续在已加载的已安装 App 中执行真实工具入口及功能场景，结果报告保留 `homeInteractive` 字段。工具通过仍依赖实际逐项成功，不能由页面就绪状态推定。
 
+运行 [48600190974](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48600190974) 已通过 Intel DMG 构建、镜像校验、Whisper CLI 加载和 qpdf 加解密检查。安装版 App 未在 90 秒内完成原生验收报告写入，报告完成门槛和 smoke 明细写入时机不足以区分仍在执行与失败。现改为首页就绪后及每个工具场景结束后增量写入 `native-report.json`，并以 `complete: true` 标记 93 项 smoke 和 7 个功能场景都已结束；Node 验收端等待此标记，最长 15 分钟。该修复的静态检查及 PDF 页码核心、工具契约、QA 注入契约检查已通过。一个旧版 `test-qa-devtools.mjs` 检查因当前配置额外包含 `core:path:allow-resolve-directory` 而失败，待确认是否与 macOS 验收改动无关。新 DMG 上的复验尚未运行，安装版验收仍为 **0／93**。
+
 | 范围 | 已复现的结果 | 证据与待验收项 |
 | --- | --- | --- |
 | `json-tools`、`xml-tools`、`base64`、`url-codec`、`uuid`、`jwt` | Windows 上的 Playwright WebKit 26.5 四次逐项通过主流程和异常用例 | `toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-9EkQzN/report.json`。Mac 安装版及系统剪贴板待测 |
