@@ -21,7 +21,7 @@ const project = fileURLToPath(new URL('../', import.meta.url));
 const catalog = await readFile(path.join(project, 'index.html'), 'utf8');
 const toolIds = [...new Set([...catalog.matchAll(/\bdata-tool="([\w-]+)"/g)].map(match => match[1]))].sort();
 assert.equal(toolIds.length, 93, 'The installed-app smoke suite expects the 93-tool catalog');
-const runsPath = path.join(project, 'tmp', 'test-runs');
+const runsPath = process.env.TMPDIR || path.join(project, 'tmp', 'test-runs');
 await mkdir(runsPath, { recursive: true });
 const runs = await realpath(runsPath);
 const runId = randomBytes(16).toString('hex');
