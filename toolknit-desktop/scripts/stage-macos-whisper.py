@@ -78,7 +78,7 @@ def stage_binaries(install, output, architecture):
     cli = executables / f"whisper-cli-{TARGETS[architecture]}"
     shutil.copy2(install / "bin" / "whisper-cli", cli)
     for binary in (*staged, cli):
-        run("lipo", "-verify_arch", architecture, binary)
+        run("lipo", binary, "-verify_arch", architecture)
         dependencies = read_output("otool", "-L", binary).splitlines()[1:]
         command = ["install_name_tool"]
         if binary != cli:

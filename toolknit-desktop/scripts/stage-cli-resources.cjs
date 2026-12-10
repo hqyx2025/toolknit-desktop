@@ -237,7 +237,7 @@ function stageMacRuntimes() {
 
   const macBinaries = [path.join(qpdfDirectory, 'qpdf'), path.join(qpdfFrameworks, 'libqpdf.30.dylib'),
     path.join(whisperDirectory, 'whisper-cli'), ...macWhisperLibraries.map(name => path.join(whisperFrameworks, name))];
-  for (const filePath of macBinaries) runMacTool('lipo', ['-verify_arch', architecture, filePath]);
+  for (const filePath of macBinaries) runMacTool('lipo', [filePath, '-verify_arch', architecture]);
 
   const qpdf = path.join(qpdfDirectory, 'qpdf');
   const qpdfDependencies = execFileSync('otool', ['-L', qpdf], { encoding: 'utf8' }).split(/\r?\n/).slice(1);
