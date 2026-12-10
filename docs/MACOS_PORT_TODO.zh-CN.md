@@ -36,6 +36,7 @@
 | `bg-removal`、`ocr-editor`、`table-scan` | Microsoft ONNX Runtime 1.22.0 两个归档已校验 SHA-256、Mach-O 架构和许可清单。Mac 打包任务已接入动态库和许可文件 | `tmp/test-runs/macos-onnxruntime/`。Mac 上实际加载、识别和推理待测 |
 | 主窗口 | Windows 浏览器验证 Windows 布局和模拟的 macOS 分支 | `tmp/test-runs/window-controls-browser-u2TGso/browser.json`。原生窗口按钮、拖动、全屏及 Dock 恢复待测 |
 | Finder、Keychain | 独立后端使用仓库锁定依赖通过两个 Darwin 目标的类型检查，Windows 回归通过 | `tmp/test-runs/macos-adapter-typecheck/`。完整 App 编译、Finder 实际行为、Keychain 授权及签名升级待测 |
+| 桌面截图、截图编辑与录屏区域选择 | 已实现 macOS `screencapture` 多显示器采集和桌面图像合成，覆盖负坐标与尺寸异常的 3 个 Rust 单测。Windows cargo check 通过 | Mac 上的 `screencapture -D` 显示器编号、Retina 尺寸和屏幕录制权限待验证。macOS 原生构建日志将由 CI 归档 |
 | PDF、图像、开发工具、文本与计算器 | macOS runner 的 Playwright WebKit 回归共 23 项通过。Apple Silicon 和 Intel 结果已归档于 GitHub Actions run `48491816222` | `tmp/test-runs/macos-ci-48484444709/extracted/`。这些是 macOS WebKit 浏览器回归，不代表 DMG 内安装版验收 |
 | 窗口关闭与恢复 | Windows Playwright Chromium 上，浅色／深色主题的主页、设置页、PDF 工具各完成 3 次关闭与恢复循环，6 项通过 | `tmp/test-runs/window-controls-browser-*/browser.json`。Mac WKWebView 和原生窗口仍待验 |
 | macOS 原生构建 | run `48491816222` 的 arm64 与 x86_64 `cargo check` 均失败 | 下载 Job logs 需要仓库管理员权限。下一次运行会归档完整编译日志 |
@@ -84,7 +85,7 @@
 | [ ] | `bpm-detect` | 验证 WebKit 解码路径及已知 BPM 样例 |
 | [ ] | `audio-clip` | 核对裁剪起止、编码格式和批处理结果 |
 | [ ] | `audio-extract` | 核对多音轨输入、音轨选择和输出时长 |
-| [ ] | `screen-recording` | 当前 macOS 捕获、录制后端尚未实现。需通过 ScreenCaptureKit／AVFoundation 验证屏幕、区域、窗口、音频、摄像头、暂停及保存 |
+| [ ] | `screen-recording` | macOS 屏幕截图和区域选择基础已实现，录屏启动、暂停／恢复、音频采集和保存后端仍未实现。需通过 ScreenCaptureKit／AVFoundation 验证屏幕、区域、窗口、音频、摄像头、暂停及保存 |
 | [ ] | `video-convert` | 核对视频容器、编码、尺寸和取消后的临时文件 |
 | [ ] | `video-frame` | 核对指定时间点、帧数和输出 |
 | [ ] | `video-gif` | 核对帧率、循环、尺寸和颜色 |
