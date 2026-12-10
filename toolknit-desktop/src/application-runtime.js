@@ -103,6 +103,9 @@
       const isScreenPickerWindow = typeof window !== 'undefined'
         && new URLSearchParams(window.location.search).get('screen-picker') === '1';
       const appWindow = isTauri ? getCurrentWindow() : null;
+      const isMacOS = /\bMacintosh\b/.test(window.navigator.userAgent);
+      const usesNativeWindowChrome = appWindow?.label === 'main'
+        && !isScreenPickerWindow && isMacOS;
       const pageTransition = createPageTransitionRuntime();
       const themeRuntime = createThemeRuntime({
         enabled: !isScreenPickerWindow,
@@ -153,7 +156,10 @@
       });
 
       function readWindowResizeSetting() {
-        try { return localStorage.getItem(WINDOW_RESIZE_KEY) === '1'; } catch { return false; }
+        try {
+          const saved = localStorage.getItem(WINDOW_RESIZE_KEY);
+          return saved === null ? usesNativeWindowChrome : saved === '1';
+        } catch { return usesNativeWindowChrome; }
       }
 
       function saveWindowResizeSetting(enabled) {
@@ -165,6 +171,7 @@
         appWindow,
         isTauri,
         isScreenPickerWindow,
+        usesNativeWindowChrome,
         tauriCorePromise,
         getTheme: themeRuntime.get,
         onThemeChange: themeRuntime.subscribe,
@@ -320,7 +327,7 @@
       // strips retain the native attribute; interactive headers start dragging
       // only from genuinely empty space.
       function initNativeWindowDragRegions() {
-        if (!isTauri || !appWindow || isScreenPickerWindow) return;
+        if (!isTauri || !appWindow || isScreenPickerWindow || usesNativeWindowChrome) return;
         document.querySelectorAll('.main-header-drag-region').forEach(region => {
           region.setAttribute('data-tauri-drag-region', '');
         });
@@ -687,9 +694,23 @@
       const setVersionUpdateState = updateRuntime.setState;
       const runVersionUpdateCheck = updateRuntime.runCheck;
 
-      checkVersionUpdateBtn?.addEventListener('click', () => void runVersionUpdateCheck());
-      openAvailableUpdateBtn?.addEventListener('click', () => updateRuntime.openAvailableUpdate());
-      openReleasePageBtn?.addEventListener('click', () => void updateRuntime.openReleasePage());
+      if (isMacOS) {
+        for (const button of [checkVersionUpdateBtn, openAvailableUpdateBtn, openReleasePageBtn]) {
+          if (button) {
+            button.disabled = true;
+            button.hidden = true;
+          }
+        }
+        const hint = document.querySelector('[data-i18n="settings.versionUpdateHint"]');
+        if (hint) {
+          hint.dataset.i18n = 'settings.versionMacUpdateHint';
+          hint.textContent = t(hint.dataset.i18n);
+        }
+      } else {
+        checkVersionUpdateBtn?.addEventListener('click', () => void runVersionUpdateCheck());
+        openAvailableUpdateBtn?.addEventListener('click', () => updateRuntime.openAvailableUpdate());
+        openReleasePageBtn?.addEventListener('click', () => void updateRuntime.openReleasePage());
+      }
 
       void getLocalAppVersion().then(version => {
         setVersionUpdateState('neutral', version);
@@ -2074,7 +2095,7 @@
       if (isAiDocEditorDemoEntry) void lazyFeatureRegistry.open('ai-doc');
       if (isAiTableDemoEntry) void lazyFeatureRegistry.open('ai-table');
 
-      updateDialogController = initUpdateDialog({
+      if (!isMacOS) updateDialogController = initUpdateDialog({
         nativeUpdater: createNativeUpdateClient({ isTauri: isTauri && !isScreenPickerWindow, tauriCorePromise }),
         openExternalUrl,
         refreshBackgroundRendering: syncHomeV2Background,
@@ -2096,7 +2117,7 @@
         await releaseAnnouncement.acknowledged;
         if (releaseAnnouncement.disposed) return;
         scheduleAutomaticUpdateCheck({
-          enabled: isTauri && !isScreenPickerWindow,
+          enabled: isTauri && !isMacOS && !isScreenPickerWindow,
           runtime: updateRuntime,
           getDialogController: () => updateDialogController
         });

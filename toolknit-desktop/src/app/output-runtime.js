@@ -4,12 +4,12 @@ export const OUTPUT_ROOT_KEY = 'toolknit.output-root.v1';
 
 function joinOutputSubFolder(root, child) {
   const base = String(root || '').trim();
-  const separator = base.includes('\\') ? '\\' : '/';
+  const separator = /^[a-z]:\\|^\\\\/i.test(base) ? '\\' : '/';
   const normalizedChild = String(child || '')
     .replace(/[\\/]+/g, separator)
     .replace(separator === '\\' ? /^\\+|\\+$/g : /^\/+|\/+$/g, '');
-  const normalizedRoot = base.replace(/[\/]+$/, '');
-  return normalizedChild ? normalizedRoot + separator + normalizedChild : normalizedRoot;
+  const normalizedRoot = base.replace(separator === '\\' ? /[\\/]+$/ : /\/+$/, '');
+  return normalizedChild ? normalizedRoot + separator + normalizedChild : base;
 }
 
 export function displayFilesystemPath(path) {
@@ -27,6 +27,10 @@ export function displayFilesystemPath(path) {
 function outputParentFolder(outputPath) {
   const value = String(outputPath || '').trim();
   if (!value) return '';
+  if (/^\/[^/]|^\/$/.test(value)) {
+    const normalized = value.replace(/\/+$/, '') || '/';
+    return normalized.slice(0, normalized.lastIndexOf('/')) || '/';
+  }
   const normalized = value.replace(/[\\/]+$/, '');
   const parent = normalized.replace(/[/\\][^/\\]+$/, '');
   return parent && parent !== normalized ? parent : normalized;
@@ -72,13 +76,17 @@ export function createOutputRuntime({
       } catch (error) { reportFeatureFailure('output-settings', 'read-root', error); }
     }
     if (root) return joinOutputSubFolder(root, subFolder);
-    if (!isTauri) return `~/Downloads/ToolKnit/${subFolder}`;
+    if (!isTauri) return joinOutputSubFolder('~/Downloads/ToolKnit', subFolder);
     try {
       const { invoke } = await tauriCorePromise;
-      return joinOutputSubFolder(await invoke('get_default_output_root'), subFolder);
+      const defaultRoot = await invoke('get_default_output_root');
+      if (typeof defaultRoot !== 'string' || !defaultRoot.trim()) {
+        throw new Error('Cannot find a default output folder');
+      }
+      return joinOutputSubFolder(defaultRoot, subFolder);
     } catch (error) {
       reportFeatureFailure('output-settings', 'default-root', error);
-      return `C:\\Users\\Downloads\\ToolKnit\\${subFolder}`;
+      throw error;
     }
   };
 

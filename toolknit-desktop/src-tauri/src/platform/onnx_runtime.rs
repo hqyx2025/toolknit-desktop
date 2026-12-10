@@ -4,6 +4,22 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+#[cfg(target_os = "macos")]
+fn runtime_path() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe().map_err(|_| "onnxruntime-dll-missing")?;
+    let contents = executable
+        .parent()
+        .filter(|path| path.file_name().is_some_and(|name| name == "MacOS"))
+        .and_then(Path::parent)
+        .ok_or("onnxruntime-dll-missing")?;
+    let dylib = contents.join("Frameworks").join("libonnxruntime.1.22.0.dylib");
+    if dylib.is_file() {
+        return Ok(dylib);
+    }
+    Err("onnxruntime-dll-missing".into())
+}
+
+#[cfg(not(target_os = "macos"))]
 fn runtime_path() -> Result<PathBuf, String> {
     let executable = std::env::current_exe().map_err(|_| "onnxruntime-dll-missing")?;
     let bundled = executable

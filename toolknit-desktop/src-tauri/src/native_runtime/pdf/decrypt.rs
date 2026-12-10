@@ -20,6 +20,15 @@ pub(crate) fn get_qpdf_path() -> Result<std::path::PathBuf, String> {
         "pdf-decrypt:qpdf-unavailable".to_string()
     })?;
     let exe_dir = exe.parent().ok_or("pdf-decrypt:qpdf-unavailable")?;
+    #[cfg(target_os = "macos")]
+    if exe_dir.file_name().is_some_and(|name| name == "MacOS")
+        && exe_dir.parent().and_then(std::path::Path::file_name).is_some_and(|name| name == "Contents")
+    {
+        let qpdf = exe_dir.join(exe_name);
+        if qpdf.is_file() {
+            return Ok(qpdf);
+        }
+    }
     let bundled = exe_dir.join("resources").join("qpdf").join(exe_name);
     if bundled.exists() {
         return Ok(bundled);

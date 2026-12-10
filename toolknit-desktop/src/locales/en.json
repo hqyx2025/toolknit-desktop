@@ -6754,6 +6754,7 @@
     "versionUpdateTitle": "Check for updates",
     "checkUpdate": "Check for updates",
     "versionUpdateHint": "Checks stable releases. Install supported updates in the app, or download them from the website.",
+    "versionMacUpdateHint": "Update checking will be available once signed macOS installers are published.",
     "openReleasePage": "Download from official website",
     "versionCurrent": "Current version {version}",
     "versionChecking": "Checking for updates...",
