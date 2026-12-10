@@ -1,5 +1,39 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { installUninstallTaskHandler } from '../src/platform/uninstall-tasks.js';
+
+{
+  const window = new EventTarget();
+  window.document = { body: { inert: false } };
+  const commands = [];
+  const { promise: completed, resolve: complete } = Promise.withResolvers();
+  let polls = 0;
+  installUninstallTaskHandler({
+    window,
+    Channel: class {},
+    center: { list: () => [], flush: () => commands.push('flush') },
+    async invoke(command, args) {
+      commands.push(command);
+      if (command === 'uninstall_task_choice') {
+        assert.match(args.labels.join(), /Recording export or recovery/);
+        assert.equal(args.canStop, false);
+        args.reply.onmessage('wait');
+      }
+      if (command === 'uninstall_task_status') {
+        assert.equal(window.document.body.inert, false);
+        return [false, false, ++polls === 1];
+      }
+      if (command === 'complete_uninstall_tasks') complete(args.outcome);
+    }
+  });
+  window.dispatchEvent(new CustomEvent('toolknit:prepare-uninstall', {
+    detail: { quiet: false, recording: false, converting: false, recordingFileWork: true }
+  }));
+  assert.equal(await completed, 'ready');
+  assert.deepEqual(commands, [
+    'uninstall_task_choice', 'uninstall_task_status', 'uninstall_task_status', 'flush', 'complete_uninstall_tasks'
+  ]);
+}
 
 const source = await readFile(new URL('../src-tauri/windows/installer.nsi', import.meta.url), 'utf8');
 const config = JSON.parse(await readFile(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));

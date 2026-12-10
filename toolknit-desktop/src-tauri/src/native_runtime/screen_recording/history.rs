@@ -8,9 +8,16 @@ use std::{
 };
 
 const HISTORY_LIMIT: u32 = 50;
+pub(super) type Fingerprint = [u8; 48];
 
 #[cfg(windows)]
 mod file_identity;
+
+#[cfg(windows)]
+pub(super) fn fingerprint(path: &Path) -> Option<Fingerprint> {
+    let file = file_identity::open(path.to_str()?, false).ok()?;
+    file_identity::fingerprint(&file).ok()
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +104,23 @@ impl History {
         chapters: &[Chapter],
         operation_id: Option<&str>,
     ) -> rusqlite::Result<()> {
+        #[cfg(windows)]
+        let fingerprint = fingerprint(Path::new(path));
+        #[cfg(not(windows))]
+        let fingerprint = None;
+        self.record_with_fingerprint(path, saved_at_ms, duration_ms, markers, chapters, operation_id, fingerprint)
+    }
+
+    fn record_with_fingerprint(
+        &mut self,
+        path: &str,
+        saved_at_ms: i64,
+        duration_ms: u64,
+        markers: &[u64],
+        chapters: &[Chapter],
+        operation_id: Option<&str>,
+        fingerprint: Option<Fingerprint>,
+    ) -> rusqlite::Result<()> {
         let transaction = self.0.transaction()?;
         transaction.execute(
             "INSERT OR REPLACE INTO recordings (path, saved_at_ms, duration_ms)
@@ -104,14 +128,11 @@ impl History {
             params![path, saved_at_ms, duration_ms],
         )?;
         let id = transaction.last_insert_rowid();
-        #[cfg(windows)]
-        if let Ok(file) = file_identity::open(path, false) {
-            if let Ok(fingerprint) = file_identity::fingerprint(&file) {
-                transaction.execute(
-                    "INSERT INTO recording_file_identities (recording_id, fingerprint) VALUES (?1, ?2)",
-                    params![id, &fingerprint[..]],
-                )?;
-            }
+        if let Some(fingerprint) = fingerprint {
+            transaction.execute(
+                "INSERT INTO recording_file_identities (recording_id, fingerprint) VALUES (?1, ?2)",
+                params![id, &fingerprint[..]],
+            )?;
         }
         if let Some(operation_id) = operation_id.filter(|id| super::trace::valid(id)) {
             transaction.execute(
@@ -190,6 +211,46 @@ impl History {
             .optional()
     }
 
+    #[cfg(windows)]
+    fn verified_file(&self, id: i64) -> Result<VerifiedFile, &'static str> {
+        let (path, stored): (String, Option<Vec<u8>>) = self.0
+            .query_row(
+                "SELECT r.path, f.fingerprint FROM recordings r
+                 LEFT JOIN recording_file_identities f ON f.recording_id = r.id WHERE r.id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(report)?
+            .ok_or("historyFileUnavailable")?;
+        let resolved = file(&path)?;
+        let guard = if let Some(stored) = stored {
+            let guard = file_identity::open_for_read(&resolved).map_err(|_| "historyFileUnavailable")?;
+            let actual = file_identity::fingerprint(&guard).map_err(|_| "historyIdentityMismatch")?;
+            if actual.as_slice() != stored.as_slice() {
+                return Err("historyIdentityMismatch");
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        Ok(VerifiedFile { path: resolved, _guard: guard })
+    }
+
+    #[cfg(windows)]
+    fn detail(&self, id: i64) -> Result<(VerifiedFile, Vec<u64>), &'static str> {
+        let input = self.verified_file(id)?;
+        let mut statement = self.0.prepare(
+            "SELECT position_ms FROM recording_markers WHERE recording_id = ?1 ORDER BY position_ms",
+        ).map_err(report)?;
+        let markers = statement
+            .query_map([id], |row| row.get(0))
+            .map_err(report)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(report)?;
+        Ok((input, markers))
+    }
+
     fn remove(&self, id: i64) -> rusqlite::Result<()> {
         self.0
             .execute("DELETE FROM recordings WHERE id = ?1", [id])?;
@@ -251,13 +312,19 @@ fn current_history() -> Result<History, &'static str> {
 }
 
 #[cfg(windows)]
-pub(super) fn record_capture(
+pub(super) fn record_published(
     path: &str,
     duration_ms: u64,
     markers: &[u64],
+    fingerprint: Option<Fingerprint>,
 ) -> Result<(), &'static str> {
+    let saved_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as i64);
     let operation_id = super::trace::current();
-    store(path, duration_ms, markers, &[], operation_id.as_deref())
+    current_history()?
+        .record_with_fingerprint(path, saved_at_ms, duration_ms, markers, &[], operation_id.as_deref(), fingerprint)
+        .map_err(report)
 }
 
 pub(super) fn record_chapters(
@@ -365,24 +432,38 @@ fn checked_file(path: &str) -> io::Result<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(super) fn detail(id: i64) -> Result<(PathBuf, Vec<u64>), &'static str> {
-    let history = current_history()?;
-    let path = history
-        .path(id)
-        .map_err(report)?
-        .ok_or("historyFileUnavailable")?;
-    let mut statement = history.0.prepare(
-        "SELECT position_ms FROM recording_markers WHERE recording_id = ?1 ORDER BY position_ms",
-    ).map_err(report)?;
-    let markers = statement
-        .query_map([id], |row| row.get(0))
-        .map_err(report)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(report)?;
-    Ok((file(&path)?, markers))
+#[derive(Debug)]
+pub(super) struct VerifiedFile {
+    pub(super) path: PathBuf,
+    _guard: Option<fs::File>,
+}
+
+#[cfg(windows)]
+impl VerifiedFile {
+    pub(super) fn external(path: &str) -> Result<Self, &'static str> {
+        Ok(Self { path: file(path)?, _guard: None })
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn detail(id: i64) -> Result<(VerifiedFile, Vec<u64>), &'static str> {
+    current_history()?.detail(id)
+}
+
+#[cfg(windows)]
+pub(super) fn verify_path(path: &str, id: Option<i64>) -> Result<VerifiedFile, &'static str> {
+    match id {
+        Some(id) => current_history()?.verified_file(id),
+        None => VerifiedFile::external(path),
+    }
 }
 
 pub(super) fn open(id: i64, reveal: bool) -> Result<(), &'static str> {
+    #[cfg(windows)]
+    if !reveal {
+        let input = current_history()?.verified_file(id)?;
+        return opener::open(&input.path).map_err(|_| "playFailed");
+    }
     let stored = current_history()?
         .path(id)
         .map_err(report)?
@@ -495,6 +576,60 @@ mod tests {
         std::fs::remove_file(original).unwrap();
         std::fs::remove_file(root.join("screen-recording-history.sqlite3")).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn published_volume_keeps_original_identity_across_restart_and_replacement() {
+        use super::super::windows_capture::TemporaryMp4;
+        use std::process::Command;
+
+        const CHILD_ROOT: &str = "TOOLKNIT_TEST_VOLUME_HISTORY_ROOT";
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = std::path::PathBuf::from(root);
+            crate::native_runtime::core_runtime::TEST_TOOLKNIT_APP_DATA_DIR.set(root.clone()).unwrap();
+            let temporary = TemporaryMp4::create(&root).unwrap();
+            std::fs::write(&temporary.path, b"first volume").unwrap();
+            let (published, warning) = temporary.publish_identified(root.join("volume-001.mp4"));
+            assert_eq!(warning, None);
+            assert!(published.fingerprint.is_some());
+            super::record_published(published.path.to_str().unwrap(), 2000, &[500], published.fingerprint).unwrap();
+            // Exit without Rust destructors or the recording-stop callback.
+            std::process::exit(73);
+        }
+        let root = crate::test_temp_dir().join(format!("recording-history-volume-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native_runtime::screen_recording::history::tests::published_volume_keeps_original_identity_across_restart_and_replacement"])
+            .env(CHILD_ROOT, &root)
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(73), "{}", String::from_utf8_lossy(&child.stdout));
+        let target = root.join("volume-001.mp4");
+        let moved = root.join("original.mp4");
+        let path = target.to_str().unwrap();
+        let fingerprint = super::fingerprint(&target);
+        let mut history = History::open(&root).unwrap();
+        let id = history.list().unwrap()[0].id;
+        let (input, markers) = history.detail(id).unwrap();
+        assert_eq!(markers, [500]);
+        assert_eq!(std::fs::read(&input.path).unwrap(), b"first volume");
+        assert!(std::fs::rename(&target, &moved).is_err(), "native edits pin the verified file while open");
+        drop(input);
+        std::fs::rename(&target, &moved).unwrap();
+        std::fs::write(&target, b"replacement").unwrap();
+        assert_eq!(history.detail(id).unwrap_err(), "historyIdentityMismatch");
+        assert_eq!(history.delete(id), Err("historyIdentityMismatch"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"replacement");
+
+        // A replacement between publication and database insertion also stays untrusted.
+        history.record_with_fingerprint(path, 2, 2000, &[500], &[], None, fingerprint).unwrap();
+        let delayed = history.list().unwrap()[0].id;
+        assert_eq!(history.detail(delayed).unwrap_err(), "historyIdentityMismatch");
+        assert_eq!(history.delete(delayed), Err("historyIdentityMismatch"));
+        assert_eq!(std::fs::read(&moved).unwrap(), b"first volume");
+        drop(history);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

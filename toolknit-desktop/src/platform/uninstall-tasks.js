@@ -18,13 +18,14 @@ export function installUninstallTaskHandler({ window, invoke, Channel, center })
     const delay = () => new Promise(resolve => setTimeout(resolve, 250));
     try {
       const initial = tasks();
-      let { quiet, recording, converting } = detail;
+      let { quiet, recording, converting, recordingFileWork } = detail;
       const localWork = () => activeLocalWork(window);
       const work = localWork();
       const labels = initial.map(row => row.label);
       if (recording) labels.unshift('屏幕录制 / Screen recording');
+      if (recordingFileWork) labels.unshift('录屏导出或恢复 / Recording export or recovery');
       labels.unshift(...work.map(item => item.label));
-      if (converting && !labels.length) labels.push('文件转换或转写 / Conversion or transcription');
+      if (converting && !initial.length) labels.push('文件转换或转写 / Conversion or transcription');
       const reply = new Channel();
       const decision = new Promise(resolve => { reply.onmessage = resolve; });
       await invoke('uninstall_task_choice', { labels, quiet, canStop: recording || converting || work.some(item => item.stop) || initial.some(row => row.canCancel), reply });
@@ -49,8 +50,8 @@ export function installUninstallTaskHandler({ window, invoke, Channel, center })
         if (converting && !initial.some(row => row.canCancel && row.state !== 'queued')) await complete('stop-conversion');
       }
       for (;;) {
-        [recording, converting] = await invoke('uninstall_task_status');
-        if (!recording && !converting && localWork().length === 0 && tasks().length === 0) break;
+        [recording, converting, recordingFileWork] = await invoke('uninstall_task_status');
+        if (!recording && !converting && !recordingFileWork && localWork().length === 0 && tasks().length === 0) break;
         await delay();
       }
       center.flush();

@@ -119,6 +119,12 @@ jobs:
           TOOLKNIT_FFMPEG_PATH: ${{ github.workspace }}/toolknit-desktop/src-tauri/resources/ffmpeg/ffmpeg.exe
         run: cargo test --locked exports_a_complete_copy_within_target_size -- --ignored --nocapture
 
+      - name: Verify recording recovery with locked FFmpeg
+        working-directory: toolknit-desktop/src-tauri
+        env:
+          TOOLKNIT_FFMPEG_PATH: ${{ github.workspace }}/toolknit-desktop/src-tauri/resources/ffmpeg/ffmpeg.exe
+        run: cargo test --locked recording_recovery_rejects_corrupt_parts_and_keeps_complete_recordings -- --ignored --nocapture
+
       - name: Enforce real WebView binary memory budgets
         run: npm run qa:binary-input-budget
 

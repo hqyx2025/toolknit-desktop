@@ -165,7 +165,7 @@ impl PendingSave {
         })
     }
 
-    pub(super) fn save(&self, destination: Option<&str>) -> Result<PathBuf, &'static str> {
+    pub(super) fn save(&self, destination: Option<&str>) -> Result<windows_capture::PublishedRecording, &'static str> {
         if !self.source_exists()? {
             return Err("recoveryUnavailable");
         }
@@ -176,13 +176,14 @@ impl PendingSave {
     }
 }
 
-pub(super) fn save_copy(source: &Path, destination: &str) -> Result<PathBuf, &'static str> {
+pub(super) fn save_copy(source: &Path, destination: &str) -> Result<windows_capture::PublishedRecording, &'static str> {
     let target = windows_capture::destination(destination)?;
     if !same_extension(source, &target) {
         return Err("invalidVideoOutput");
     }
-    windows_capture::copy_recording(source, &target)?;
-    Ok(PathBuf::from(destination))
+    let mut output = windows_capture::copy_recording(source, &target)?;
+    output.path = PathBuf::from(destination);
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -257,7 +258,7 @@ mod tests {
         let job = load(&entry.id).unwrap();
         assert_eq!(job.duration_ms, 2700);
         assert_eq!(job.markers, [600, 1800]);
-        assert_eq!(job.save(None), Err("fileExists"));
+        assert_eq!(job.save(None).unwrap_err(), "fileExists");
         assert_eq!(fs::read(&job.target).unwrap(), b"existing file");
         assert_eq!(media::recoveries().unwrap().len(), 1);
 
@@ -269,17 +270,17 @@ mod tests {
         assert_eq!(unavailable[0].id, entry.id);
         assert_eq!(unavailable[0].operation_id.as_deref(), Some(OPERATION));
         assert!(unavailable[0].source_unavailable);
-        assert_eq!(job.save(None), Err("recoverySourceUnavailable"));
+        assert_eq!(job.save(None).unwrap_err(), "recoverySourceUnavailable");
         fs::rename(&disconnected, &original).unwrap();
         assert!(!media::recoveries().unwrap()[0].source_unavailable);
 
         let alternate = root.join("alternate").join("recording.mp4");
-        assert_eq!(job.save(alternate.to_str()).unwrap(), alternate);
+        assert_eq!(job.save(alternate.to_str()).unwrap().path, alternate);
         assert_eq!(fs::read(alternate).unwrap(), VIDEO);
         assert_eq!(fs::read(&job.source).unwrap(), VIDEO);
         fs::remove_file(&job.source).unwrap();
         assert!(media::recoveries().unwrap().is_empty());
-        assert_eq!(job.save(None), Err("recoveryUnavailable"));
+        assert_eq!(job.save(None).unwrap_err(), "recoveryUnavailable");
         clear(&entry.id).unwrap();
         assert_eq!(load(&entry.id).err(), Some("recoveryUnavailable"));
     }

@@ -47,7 +47,15 @@ pub(super) fn open(path: &str, delete: bool) -> io::Result<File> {
     options.open(path)
 }
 
-pub(super) fn fingerprint(file: &File) -> io::Result<[u8; 48]> {
+pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+}
+
+pub(super) fn fingerprint(file: &File) -> io::Result<super::Fingerprint> {
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(io::Error::new(

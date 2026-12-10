@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
     time::{Duration, Instant},
 };
-use tauri::{Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 use windows::{
     core::{w, PWSTR},
@@ -220,9 +220,17 @@ pub(super) fn install(window: &WebviewWindow) {
     }
 }
 
-pub(super) fn task_status(window: WebviewWindow) -> (bool, bool) {
+fn native_tasks(app: &AppHandle) -> (bool, bool, bool) {
+    (
+        screen_recording::has_active_recording(app),
+        IS_CONVERTING.load(Ordering::SeqCst),
+        screen_recording::has_active_file_tasks(),
+    )
+}
+
+pub(super) fn task_status(window: WebviewWindow) -> (bool, bool, bool) {
     if window.label() != "main" || !REQUESTED.load(Ordering::Acquire) {
-        return (false, false);
+        return (false, false, false);
     }
     // Advance the heartbeat as long as the WebView continues polling.
     let status = RESULT.load(Ordering::Acquire);
@@ -232,10 +240,7 @@ pub(super) fn task_status(window: WebviewWindow) -> (bool, bool) {
         _ => status,
     };
     let _ = RESULT.compare_exchange(status, next, Ordering::AcqRel, Ordering::Acquire);
-    (
-        screen_recording::has_active_recording(window.app_handle()),
-        IS_CONVERTING.load(Ordering::SeqCst),
-    )
+    native_tasks(window.app_handle())
 }
 
 pub(super) fn blocks_new_work() -> bool {
@@ -281,12 +286,11 @@ unsafe extern "system" fn receive(
 }
 
 fn request(window: &WebviewWindow, quiet: bool) {
-    let app = window.app_handle();
-    let recording = screen_recording::has_active_recording(app);
-    let converting = IS_CONVERTING.load(Ordering::Acquire);
+    let (recording, converting, recording_file_work) = native_tasks(window.app_handle());
     let script = format!(
         r#"window.dispatchEvent(new CustomEvent('toolknit:prepare-uninstall', {{
-        detail: {{ quiet: {quiet}, recording: {recording}, converting: {converting} }}
+        detail: {{ quiet: {quiet}, recording: {recording}, converting: {converting},
+                  recordingFileWork: {recording_file_work} }}
     }}));"#
     );
     if window.eval(script).is_err() {
@@ -375,7 +379,7 @@ pub(super) fn complete_tasks(window: WebviewWindow, outcome: String) {
     match outcome.as_str() {
         "ready" => {
             RESULT.store(EXITING, Ordering::SeqCst);
-            if task_status(window.clone()) != (false, false) {
+            if task_status(window.clone()) != (false, false, false) {
                 finish(BLOCKED);
                 return;
             }

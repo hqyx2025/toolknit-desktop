@@ -342,6 +342,12 @@ pub(super) struct TemporaryMp4 {
     keep: bool,
 }
 
+#[derive(Debug)]
+pub(super) struct PublishedRecording {
+    pub(super) path: PathBuf,
+    pub(super) fingerprint: Option<super::history::Fingerprint>,
+}
+
 impl TemporaryMp4 {
     pub(super) fn create(directory: &Path) -> Result<Self, &'static str> {
         Self::create_for(directory, "mp4")
@@ -370,6 +376,13 @@ impl TemporaryMp4 {
             Err(error) => (self.path.clone(), Some(report("savedTemporary", error))),
         }
     }
+
+    pub(super) fn publish_identified(self, destination: PathBuf) -> (PublishedRecording, Option<&'static str>) {
+        // Read the encoder's closed output before exposing its public name.
+        let fingerprint = super::history::fingerprint(&self.path);
+        let (path, warning) = self.publish(destination);
+        (PublishedRecording { path, fingerprint }, warning)
+    }
 }
 
 pub(super) fn move_without_replace(source: &Path, target: &Path) -> windows::core::Result<()> {
@@ -382,7 +395,7 @@ pub(super) fn move_without_replace(source: &Path, target: &Path) -> windows::cor
     }
 }
 
-pub(super) fn copy_recording(source: &Path, target: &Path) -> Result<(), &'static str> {
+pub(super) fn copy_recording(source: &Path, target: &Path) -> Result<PublishedRecording, &'static str> {
     let parent = target.parent().ok_or("invalidPath")?;
     let extension = target.extension().and_then(|value| value.to_str()).ok_or("invalidPath")?;
     let temp = TemporaryMp4::create_for(parent, extension)?;
@@ -390,7 +403,9 @@ pub(super) fn copy_recording(source: &Path, target: &Path) -> Result<(), &'stati
     OpenOptions::new().write(true).open(&temp.path)
         .and_then(|file| file.sync_all())
         .map_err(|error| report("saveFailed", error))?;
-    move_without_replace(&temp.path, target).map_err(|error| report("saveFailed", error))
+    let fingerprint = super::history::fingerprint(&temp.path);
+    move_without_replace(&temp.path, target).map_err(|error| report("saveFailed", error))?;
+    Ok(PublishedRecording { path: target.to_owned(), fingerprint })
 }
 
 impl Drop for TemporaryMp4 {
@@ -1283,7 +1298,7 @@ pub(super) fn record(
         region,
         free_space,
         Arc::new(Mutex::new(LiveControls::default())),
-        |_, _, _| {},
+        |_, _, _, _| {},
         on_started,
         on_saving,
     )
@@ -1299,7 +1314,7 @@ pub(super) fn record_with_controls(
     region: Option<&Region>,
     free_space: &AtomicU64,
     controls: Arc<Mutex<LiveControls>>,
-    mut on_volume: impl FnMut(PathBuf, Duration, Duration),
+    on_volume: impl Fn(&PublishedRecording, Duration, Duration, bool) + Send + Sync + 'static,
     on_started: impl Fn(),
     on_saving: impl FnOnce(),
 ) -> Result<Option<(PathBuf, Option<&'static str>)>, &'static str> {
@@ -1432,11 +1447,15 @@ pub(super) fn record_with_controls(
     type PublishJob = (Arc<media::Session>, PathBuf, Duration, Duration);
     let (publish_tx, publish_rx) = std::sync::mpsc::channel::<PublishJob>();
     let (result_tx, result_rx) = std::sync::mpsc::channel();
+    let on_volume = Arc::new(on_volume);
     let publisher = (split_bytes > 0).then(|| {
         let operation_id = super::trace::current();
+        let on_volume = on_volume.clone();
         thread::spawn(move || super::trace::worker(operation_id, || {
             for (session, path, from, to) in publish_rx {
-                let result = session.publish(path).map(|path| (path, from, to));
+                let result = session
+                    .publish_with(path, |output| on_volume(output, from, to, false))
+                    .map(drop);
                 if let Err(code) = &result { super::trace::failure("TK-REC-004", "publish-volume", code); }
                 else { super::trace::stage("recording", "publish-volume", "ok"); }
                 if result_tx.send(result).is_err() {
@@ -1505,7 +1524,7 @@ pub(super) fn record_with_controls(
         }
         for result in result_rx.try_iter() {
             match result {
-                Ok((path, from, to)) => on_volume(path, from, to),
+                Ok(_) => {},
                 Err(error) => write_error = Some(error),
             }
         }
@@ -1909,7 +1928,7 @@ pub(super) fn record_with_controls(
     if let Some(publisher) = publisher {
         for result in result_rx {
             match result {
-                Ok((path, from, to)) => on_volume(path, from, to),
+                Ok(_) => {},
                 Err(error) => write_error = Some(error),
             }
         }
@@ -1938,11 +1957,10 @@ pub(super) fn record_with_controls(
     }
     if let Some(session) = &session {
         session.finish_part(part)?;
-        let output = session.publish(target)?;
         let elapsed = timeline.lock().elapsed(Instant::now());
-        on_volume(output.clone(), volume_start, elapsed);
+        let output = session.publish_with(target, |output| on_volume(output, volume_start, elapsed, true))?;
         return Ok(Some((
-            output,
+            output.path,
             write_error.or_else(|| capture_result.err().map(|_| "savedInterrupted")),
         )));
     }
@@ -1956,15 +1974,17 @@ pub(super) fn record_with_controls(
     let warning = capture_result
         .err()
         .map(|error| report("savedInterrupted", error));
-    let (final_path, publish_warning) = temp.publish(destination);
-    let output = if publish_warning.is_some() {
-        requested.with_file_name(final_path.file_name().ok_or("saveFailed")?)
+    let (mut output, publish_warning) = temp.publish_identified(destination);
+    output.path = if publish_warning.is_some() {
+        requested.with_file_name(output.path.file_name().ok_or("saveFailed")?)
     } else {
         requested
     };
     let stage = if publish_warning.is_some() { "retained-temporary" } else { "published" };
     super::trace::stage("recording", stage, "ok");
-    Ok(Some((output, publish_warning.or(warning).or(write_error))))
+    let elapsed = timeline.lock().elapsed(Instant::now());
+    on_volume(&output, Duration::ZERO, elapsed, true);
+    Ok(Some((output.path, publish_warning.or(warning).or(write_error))))
 }
 
 #[cfg(test)]
@@ -2047,7 +2067,7 @@ mod split_tests {
                             None,
                             &AtomicU64::new(u64::MAX),
                             Arc::new(Mutex::new(controls)),
-                            |_, _, _| {},
+                            |_, _, _, _| {},
                             || {},
                             || {},
                         )
@@ -2190,7 +2210,7 @@ mod split_tests {
             assert_eq!(unavailable[0].id, job.id);
             assert_eq!(unavailable[0].operation_id.as_deref(), Some(HEALTH_OPERATION));
             assert!(unavailable[0].source_unavailable);
-            assert_eq!(media::recover(&job.id, None), Err("recoverySourceUnavailable"));
+            assert_eq!(media::recover(&job.id, None).unwrap_err(), "recoverySourceUnavailable");
             fs::rename(&disconnected, &original).unwrap();
             assert!(!media::recoveries().unwrap()[0].source_unavailable);
             let missing = work.join("missing").join("recovered.mp4");
@@ -2199,7 +2219,7 @@ mod split_tests {
             let output = work.join("alternate");
             fs::create_dir_all(&output).unwrap();
             let output = output.join("recovered.mp4");
-            let path = media::recover(&job.id, output.to_str()).unwrap();
+            let path = media::recover(&job.id, output.to_str()).unwrap().path;
             let duration = media::duration(&path).expect("recovered video is readable");
             assert!(duration >= 19_000, "checkpoint video was only {duration} ms");
             assert!(media::recoveries().unwrap().is_empty());
@@ -2312,7 +2332,7 @@ mod split_tests {
                         &stop, &timeline, &source, destination.to_str().unwrap(),
                         AudioOptions { system_sound: false, microphone: true },
                         &options, None, &AtomicU64::new(u64::MAX), controls.clone(),
-                        |_, _, _| {},
+                        |_, _, _, _| {},
                         || {
                             audio::TEST_MICROPHONE_OFFLINE_UNTIL.with(|until| {
                                 until.set(Some(Instant::now() + Duration::from_secs(2)));
@@ -2416,9 +2436,11 @@ mod split_tests {
             .set(directory.clone())
             .unwrap();
         let destination = directory.join("volume.mp4");
+        let moved = directory.join("first-volume-original.mp4");
+        const REPLACEMENT: &[u8] = b"replacement at previous volume path";
         let finished = AtomicBool::new(false);
         let timeline = Arc::new(RecordingTimeline::default());
-        let mut outputs = Vec::new();
+        let outputs = Arc::new(Mutex::new(Vec::new()));
         let capture_result = thread::scope(|scope| {
             let (send, receive) = std::sync::mpsc::channel();
             let finished = &finished;
@@ -2505,6 +2527,11 @@ mod split_tests {
                 quality: Quality::High,
                 ..Default::default()
             };
+            let published_outputs = outputs.clone();
+            let first_volume = destination.clone();
+            let moved_output = moved.clone();
+            let stopping = Arc::new(AtomicBool::new(false));
+            let saving = stopping.clone();
             let result = record_with_controls(
                 &finished,
                 &timeline,
@@ -2515,13 +2542,29 @@ mod split_tests {
                 None,
                 &AtomicU64::new(u64::MAX),
                 Arc::new(Mutex::new(LiveControls::default())),
-                |path, from, to| outputs.push((path, from, to)),
+                move |output, from, to, _| {
+                    let path = output.path.to_str().unwrap();
+                    super::super::history::record_published(
+                        path, (to - from).as_millis() as u64, &[500], output.fingerprint,
+                    ).unwrap();
+                    if output.path.file_name() == first_volume.file_name() {
+                        assert!(!stopping.load(Ordering::Acquire));
+                        fs::rename(&output.path, &moved_output).unwrap();
+                        fs::write(&output.path, REPLACEMENT).unwrap();
+                        let id = super::super::history::id_for_path(path).unwrap().unwrap();
+                        assert_eq!(super::super::history::detail(id).unwrap_err(), "historyIdentityMismatch");
+                        assert_eq!(super::super::history::delete(id), Err("historyIdentityMismatch"));
+                        assert_eq!(fs::read(&output.path).unwrap(), REPLACEMENT);
+                    }
+                    published_outputs.lock().unwrap().push((output.path.clone(), from, to));
+                },
                 || {},
-                || {},
+                move || saving.store(true, Ordering::Release),
             );
             finished.store(true, Ordering::Release);
             result
         });
+        let outputs = std::mem::take(&mut *outputs.lock().unwrap());
         assert!(
             matches!(capture_result, Ok(Some((_, None)))),
             "{capture_result:?}"
@@ -2534,6 +2577,7 @@ mod split_tests {
         assert_eq!(outputs[0].1, Duration::ZERO);
         let mut previous = Duration::ZERO;
         for (path, from, to) in outputs {
+            let path = if path.file_name() == destination.file_name() { moved.clone() } else { path };
             assert_eq!(from, previous);
             assert!(to > from);
             let decoded_duration = media::duration(&path).unwrap();
@@ -2548,6 +2592,9 @@ mod split_tests {
             previous = to;
         }
         assert!(previous.abs_diff(Duration::from_secs(10)) < Duration::from_millis(300));
+        assert_eq!(fs::read(&destination).unwrap(), REPLACEMENT);
+        fs::remove_file(destination).unwrap();
+        fs::remove_file(directory.join("screen-recording-history.sqlite3")).unwrap();
         fs::remove_dir(directory.join("screen-recording-recovery")).unwrap();
         fs::remove_dir(directory).unwrap();
     }

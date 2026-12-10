@@ -489,11 +489,11 @@ fn complete_uninstall_tasks(window: tauri::WebviewWindow, outcome: String) {
 }
 
 #[tauri::command]
-fn uninstall_task_status(window: tauri::WebviewWindow) -> (bool, bool) {
+fn uninstall_task_status(window: tauri::WebviewWindow) -> (bool, bool, bool) {
     #[cfg(windows)]
     return super::uninstall::task_status(window);
     #[cfg(not(windows))]
-    { let _ = window; (false, false) }
+    { let _ = window; (false, false, false) }
 }
 
 fn take_quit_save_request(request_id: u32) -> Option<QuitSaveRequest> {

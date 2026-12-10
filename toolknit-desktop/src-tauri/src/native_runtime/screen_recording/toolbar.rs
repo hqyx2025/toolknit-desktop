@@ -1112,7 +1112,7 @@ mod tests {
                 (!full_screen).then_some(region),
                 &std::sync::atomic::AtomicU64::new(u64::MAX),
                 controls,
-                |_, _, _| {},
+                |_, _, _, _| {},
                 || {
                     let result_sender = action_result.clone();
                     let exercise = &exercise;
