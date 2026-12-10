@@ -299,11 +299,7 @@ pub(super) fn begin(
     let timeline = Arc::new(RecordingTimeline::default());
     {
         let mut recording = app.state::<RecordingState>().lock();
-        if super::super::uninstall::blocks_new_work()
-            || recording.stop.is_some()
-            || recording.picking_region
-            || recording.exiting
-        {
+        if recording.stop.is_some() || recording.picking_region || recording.exiting {
             return Err("busy");
         }
         recording.phase = Phase::Starting;
