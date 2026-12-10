@@ -34,7 +34,10 @@ pub(super) fn sources(window: &WebviewWindow) -> Result<Vec<Source>, &'static st
             Source {
                 id: display_id(&bounds),
                 kind: "monitor",
-                title: monitor.name().unwrap_or_else(|| "Display".to_owned()),
+                title: monitor
+                    .name()
+                    .cloned()
+                    .unwrap_or_else(|| "Display".to_owned()),
                 width: Some(bounds.width),
                 height: Some(bounds.height),
             }

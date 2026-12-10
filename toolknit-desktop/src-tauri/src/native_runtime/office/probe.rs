@@ -11,12 +11,13 @@ pub(crate) fn macos_uno_python(runtime: &LibreOfficeRuntimeInfo) -> Option<std::
     }
     let soffice = Path::new(runtime.command.as_deref()?);
     let resolved = soffice.canonicalize().ok();
-    [Some(soffice), resolved.as_deref()]
+    let python = [Some(soffice), resolved.as_deref()]
         .into_iter()
         .flatten()
         .filter_map(Path::parent)
         .flat_map(|directory| [directory.join("python"), directory.join("python3")])
-        .find(|candidate| is_executable(candidate))
+        .find(|candidate| is_executable(candidate));
+    python
 }
 
 pub(crate) fn libreoffice_io_error(stage: &str, error: &std::io::Error) -> String {
