@@ -1,25 +1,28 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { preview } from 'vite';
 
 const require = createRequire(process.env.TOOLKNIT_TEST_MODULES
   ? path.join(process.env.TOOLKNIT_TEST_MODULES, 'package.json') : import.meta.url);
 const { chromium } = require('playwright');
+const appVersion = createRequire(import.meta.url)('../package.json').version;
 const server = await preview({ configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0, open: false } });
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const browser = await chromium.launch({ headless: true });
 const url = `http://127.0.0.1:${server.httpServer.address().port}/`;
 const report = { checks: [], errors: [], scope: 'Real app DOM with simulated native replies; actual HWND visibility is covered by Rust tests.' };
-await mkdir('tmp/window-close-fix', { recursive: true });
+await mkdir(path.join('tmp', 'test-runs'), { recursive: true });
+const runDirectory = await mkdtemp(path.join('tmp', 'test-runs', 'window-controls-browser-'));
 try {
   for (const theme of ['light', 'dark']) {
     const context = await browser.newContext({ viewport: { width: 1400, height: 920 } });
     await context.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin
       ? route.continue() : route.fulfill({ body: '[]', contentType: 'application/json' }));
-    await context.addInitScript(theme => {
+    await context.addInitScript(({ theme, version }) => {
       localStorage.setItem('toolknit.theme.v3', theme);
       localStorage.setItem('toolknit-lang', 'zh');
+      localStorage.setItem('toolknit_release_notice_acknowledged_version', version);
       let id = 0, resizable = false;
       const callbacks = new Map(), listeners = new Map();
       window.__windowTest = { calls: [], visible: true, fail: false };
@@ -43,16 +46,24 @@ try {
           if (command === 'plugin:app|version') return '3.2.0';
           if (command === 'get_install_lang') return 'zh';
           if (/get_(?:output_root|default_output_root|documents_dir|download_dir)/.test(command)) return 'C:/TestOutput';
-          if (command === 'get_autostart') return { supported: true, enabled: false };
-          if (command === 'clipboard_history') return { enabled: false, total: 0, items: [] };
-          if (command === 'local_translation') return { ready: false, installing: false, progress: {}, targetLanguage: 'zh-Hans' };
-          if (command === 'quick_screenshot') return { history: false, shortcut: 'Alt+Q' };
+          if (/autostart/.test(command)) return { supported: true, enabled: false };
+          if (/clipboard_history/.test(command)) return { enabled: false, total: 0, items: [] };
+          if (/local_translation/.test(command)) return { ready: false, installing: false, progress: {}, targetLanguage: 'zh-Hans' };
+          if (/local_ocr/.test(command)) return { ready: false, installing: false, progress: {} };
+          if (/quick_screenshot/.test(command)) return { history: false, shortcut: 'Alt+Q' };
+          if (/screen_recording_hotkey/.test(command)) return { supported: true, shortcut: null };
+          if (/get_screen_picker_shortcut/.test(command)) return { supported: false, shortcut: null };
+          if (/get_ffmpeg_runtime_status/.test(command)) return { supported: false, available: false };
+          if (/get_f12_devtools/.test(command)) return { supported: false, enabled: false };
+          if (/shortcut_scopes/.test(command)) return {};
+          if (/launcher_settings/.test(command)) return { shortcut: '', error: null, pending: false };
+          if (/screen_recording/.test(command)) return [];
           if (command.startsWith('list_')) return [];
           if (command.startsWith('is_') || command.startsWith('check_')) return false;
-          return null;
+          return { supported: false, enabled: false, ready: false, installing: false, progress: {}, shortcut: null, value: null };
         }
       };
-    }, theme);
+    }, { theme, version: appVersion });
     const page = await context.newPage(); page.setDefaultTimeout(15000);
     page.on('pageerror', error => report.errors.push(error.message));
     const settle = () => page.waitForFunction(() => {
@@ -85,7 +96,7 @@ try {
     await context.close();
   }
   assert.deepEqual(report.errors, []);
-  await writeFile('tmp/window-close-fix/browser.json', JSON.stringify(report, null, 2));
+  await writeFile(path.join(runDirectory, 'browser.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
 } finally {
   await browser.close(); await new Promise(resolve => server.httpServer.close(resolve));

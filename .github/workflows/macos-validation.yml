@@ -112,7 +112,18 @@ jobs:
       - name: Check native compilation
         if: always() && !cancelled() && steps.frontend.outcome == 'success'
         id: native
-        run: cargo check --manifest-path src-tauri/Cargo.toml --locked --target "$TOOLKNIT_MACOS_TARGET"
+        run: |
+          set -o pipefail
+          cargo check --manifest-path src-tauri/Cargo.toml --locked --target "$TOOLKNIT_MACOS_TARGET" 2>&1 \
+            | tee "$TOOLKNIT_MACOS_OUTPUT/cargo-check.log"
+      - name: Upload native compilation log
+        if: always() && !cancelled() && steps.frontend.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: macos-native-log-${{ matrix.arch }}
+          path: toolknit-desktop/tmp/test-runs/macos-ci-${{ matrix.arch }}/cargo-check.log
+          retention-days: 7
+          if-no-files-found: error
       - name: Stage the matching ONNX Runtime, qpdf and whisper.cpp
         if: always() && !cancelled() && steps.native.outcome == 'success'
         id: runtimes
