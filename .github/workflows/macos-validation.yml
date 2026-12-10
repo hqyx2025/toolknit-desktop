@@ -103,10 +103,10 @@ jobs:
             toolknit-desktop/tmp/test-runs/image-tools-webkit-*/*.png
             toolknit-desktop/tmp/test-runs/pdf-tools-webkit-*/report.json
             toolknit-desktop/tmp/test-runs/pdf-tools-webkit-*/*.png
-          toolknit-desktop/tmp/test-runs/macos-installed-tools-*/report.json
-          toolknit-desktop/tmp/test-runs/macos-installed-tools-*/native-report.json
-          toolknit-desktop/tmp/test-runs/macos-installed-tools-*/app-stdout.log
-          toolknit-desktop/tmp/test-runs/macos-installed-tools-*/app-stderr.log
+            toolknit-desktop/tmp/test-runs/macos-installed-tools-*/report.json
+            toolknit-desktop/tmp/test-runs/macos-installed-tools-*/native-report.json
+            toolknit-desktop/tmp/test-runs/macos-installed-tools-*/app-stdout.log
+            toolknit-desktop/tmp/test-runs/macos-installed-tools-*/app-stderr.log
           retention-days: 7
           if-no-files-found: warn
       - name: Check native compilation
