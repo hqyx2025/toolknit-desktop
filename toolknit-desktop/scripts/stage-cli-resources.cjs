@@ -246,9 +246,18 @@ function stageMacRuntimes() {
     if (dependency.includes('libqpdf')) runMacTool('install_name_tool', ['-change', dependency, '@loader_path/Frameworks/libqpdf.30.dylib', qpdf]);
   }
   runMacTool('install_name_tool', ['-id', '@rpath/libqpdf.30.dylib', path.join(qpdfFrameworks, 'libqpdf.30.dylib')]);
+  const whisperCli = path.join(whisperDirectory, 'whisper-cli');
+  const whisperDependencies = execFileSync('otool', ['-L', whisperCli], { encoding: 'utf8' }).split(/\r?\n/).slice(1);
+  for (const line of whisperDependencies) {
+    const dependency = line.trim().split(' (', 1)[0];
+    const frameworkName = macWhisperLibraries.find(name => dependency.endsWith(`/${name}`));
+    if (frameworkName && dependency.startsWith('@loader_path/../Frameworks/')) {
+      runMacTool('install_name_tool', ['-change', dependency, `@loader_path/Frameworks/${frameworkName}`, whisperCli]);
+    }
+  }
   for (const filePath of [...macBinaries]) runMacTool('codesign', ['--force', '--sign', '-', filePath]);
   runMacTool(qpdf, ['--version']);
-  runMacTool(path.join(whisperDirectory, 'whisper-cli'), ['--help']);
+  runMacTool(whisperCli, ['--help']);
 
   const runtimeRoot = path.dirname(qpdfSource);
   copyFileAtomic(path.join(runtimeRoot, 'licenses', 'qpdf', 'LICENSE.txt'), path.join(qpdfDirectory, 'LICENSE.txt'));
