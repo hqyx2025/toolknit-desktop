@@ -72,6 +72,17 @@ if (process.platform === 'darwin') {
   assert.ok(packedFiles.has('vendor/whisper/whisper-cli'));
   assert.ok(packedFiles.has('vendor/whisper/LICENSE.txt'));
   for (const name of manifest.whisper.frameworks) assert.ok(packedFiles.has(`vendor/whisper/${name}`), `Whisper dependency ${name} is packaged`);
+  const whisperDependencies = execFileSync('otool', ['-L', path.join(cliRoot, 'vendor', 'whisper', 'whisper-cli')], { encoding: 'utf8' })
+    .split(/\r?\n/).slice(1).map(line => line.trim().split(' (', 1)[0]);
+  const packagedWhisperDependencies = whisperDependencies.filter(dependency =>
+    manifest.whisper.frameworks.some(name => dependency.endsWith(`/${path.basename(name)}`)));
+  assert.ok(packagedWhisperDependencies.some(dependency => dependency === '@loader_path/Frameworks/libwhisper.dylib'),
+    'Whisper CLI resolves libwhisper from its packaged location');
+  for (const dependency of packagedWhisperDependencies) {
+    assert.ok(dependency.startsWith('@loader_path/Frameworks/'), `Whisper dependency resolves from its packaged location: ${dependency}`);
+  }
+  assert.ok(!whisperDependencies.some(dependency => dependency.startsWith('@loader_path/../Frameworks/')),
+    'Whisper CLI must not retain the build-tree Frameworks path after packaging');
 }
 assert.ok(packedFiles.has('resources/office/word-to-pdf.py'), 'Word UNO driver is included in npm packages');
 for (const name of ['word_layout.py', 'word_font_metrics.py', 'word_fields.py']) {
