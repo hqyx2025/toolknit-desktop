@@ -298,7 +298,8 @@ pub(super) fn begin(
     let stop = Arc::new(AtomicBool::new(false));
     let timeline = Arc::new(RecordingTimeline::default());
     {
-        let mut recording = app.state::<RecordingState>().lock();
+        let recording_state = app.state::<RecordingState>();
+        let mut recording = recording_state.lock();
         if recording.stop.is_some() || recording.picking_region || recording.exiting {
             return Err("busy");
         }
@@ -347,7 +348,8 @@ pub(super) fn begin(
                 .take()
                 .map(|mut stream| std::thread::spawn(move || read_stderr_tail(&mut stream)));
             {
-                let mut recording = app.state::<RecordingState>().lock();
+                let recording_state = app.state::<RecordingState>();
+                let mut recording = recording_state.lock();
                 if recording.phase == Phase::Starting {
                     recording.phase = Phase::Recording;
                     trace::stage("recording", "capture", "ok");
