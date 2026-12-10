@@ -35,6 +35,8 @@
 
 运行 [48555463735](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48555463735) 已通过 Intel 前端、WebKit、原生编译、Whisper／qpdf／ONNX 运行时暂存和 DMG 构建。安装版脚本因工作流尚未卸载外层 DMG，就再次挂载同一镜像而遇到 `hdiutil: attach failed - Resource busy`。已将安装版 QA 移至外层卸载之后，并添加 DMG 步骤日志制品以供后续故障定位。该修复及 macOS 安装版功能报告尚待新 CI 执行，验收仍为 **0／93**。
 
+运行 [48562468783](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48562468783) 的 Intel DMG 已成功构建、校验并完成 Whisper 和 qpdf 运行检查；安装版 App 启动后未能在 25 秒内显示首页。复核发现 Node 验收脚本在 `tmp/test-runs/` 下建目录，而 App 按 `TMPDIR` 在 `tmp/test-runs/macos-ci-<arch>/temp/` 下查找同一目录，导致原生注入无法定位验收 run。现已统一从 `TMPDIR` 创建目录，并添加无论 QA 成败都会上传的报告和 App 日志制品。详细功能验收仍为 **0／93**，需新 CI 确认首页启动、93 项 smoke 和各项功能结果。
+
 | 范围 | 已复现的结果 | 证据与待验收项 |
 | --- | --- | --- |
 | `json-tools`、`xml-tools`、`base64`、`url-codec`、`uuid`、`jwt` | Windows 上的 Playwright WebKit 26.5 四次逐项通过主流程和异常用例 | `toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-9EkQzN/report.json`。Mac 安装版及系统剪贴板待测 |
