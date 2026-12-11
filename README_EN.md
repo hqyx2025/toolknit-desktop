@@ -8,7 +8,7 @@
 
 **One toolbox for the little tasks scattered across your desktop.**
 
-93 desktop tools · 12 categories · 78 CLI / MCP capabilities · Local first
+94 desktop tools · 12 categories · 78 CLI / MCP capabilities · Local first
 
 [MIT source license and attribution](#source-license)
 
@@ -36,7 +36,7 @@ Most need no account. Supported file tasks run locally in your browser. Network 
 
 ### Then bring it to your desktop
 
-The 3.5.0 release candidate includes **93 desktop tools across 12 categories**. The stable 3.4.0 release has **92 desktop tools across 12 categories**. The 75 tools in V3.3 are listed in the historical catalog below.
+The 3.5.0 release candidate includes **94 desktop tools across 12 categories**. The stable 3.4.0 release has **92 desktop tools across 12 categories**. The 75 tools in V3.3 are listed in the historical catalog below.
 
 V3.4 adds **PDF to PPT** for exporting selected pages as image-based PPTX at 144, 200 or 300 DPI. Each slide contains a movable, replaceable full-page picture. The tool supports cancellation and local saving.
 
@@ -203,7 +203,7 @@ A Windows-account-protected backup can restore a missing key file. Without a usa
 
 | Workflow | Common tasks |
 | --- | --- |
-| PDF | Merge, split, crop, page numbers, rotate, export images / Word, compress, encrypt, decrypt, edit and extract text / Markdown |
+| PDF | Merge, split, crop, page numbers, rotate, export images / Word / Excel, compress, encrypt, decrypt, edit and extract text / Markdown |
 | PPT | Export PDF / images, extract pictures and text, compress, generate AI outlines or editable PPTX drafts |
 | File search (new in V3.3) | Local filename / pinyin search, filters, sorting, image thumbnails, incremental results, Explorer reveal and a desktop capsule |
 | Word (new in V3.3) | Local DOC / DOCX to PDF; batches, cancellation, retry and handoff to PDF Editor |
@@ -226,6 +226,10 @@ The conversion page handles processing. Returning from page selection clears the
 Mixed fonts, sizes and source positions are preserved. Some common formulas with complete source evidence become editable; complex or uncertain regions remain images. **Not every element will be editable or render identically in every reader.**
 Limit: **64 MiB / 100 pages per file**. CLI/MCP retain existing A4/AI options; scanned OCR is currently desktop-only. See the [implementation and verification notes](toolknit-desktop/docs/PDF_TO_WORD.zh-CN.md).
 **The author-owned PDF-to-Word Engine has used MIT since V3.3 and can be reused under its terms.** [Read the source license](#source-license).
+
+### PDF to Excel: extract tables page by page
+
+The desktop app extracts tables from text PDFs and can use local OCR for scanned pages. Review each page and export a workbook with one worksheet per extracted page. Each PDF can be up to 50 MiB and 40 pages.
 
 ### Images to PDF: turn pictures into a document
 
@@ -376,7 +380,7 @@ File-size, page, pixel and batch limits vary by tool; support is not unlimited f
 
 ## Complete tool catalog
 
-The archived catalog below lists the V3.3 desktop tools. The 3.5.0 release candidate includes 93 tools, available by category and search on the desktop home page. [Release history](docs/desktop-update.en.md)
+The archived catalog below lists the V3.3 desktop tools. The 3.5.0 release candidate includes 94 tools, available by category and search on the desktop home page. [Release history](docs/desktop-update.en.md)
 
 <details>
 <summary><strong>Expand the V3.3 release catalog of 75 desktop tools / 12 categories</strong></summary>
