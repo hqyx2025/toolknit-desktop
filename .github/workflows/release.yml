@@ -162,6 +162,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install locked Playwright Chromium
+        run: npx --no-install playwright install chromium
+
       - name: Build frontend
         run: npm run build
 
