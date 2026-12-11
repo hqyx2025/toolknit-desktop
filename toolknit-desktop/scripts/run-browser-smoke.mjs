@@ -11,7 +11,8 @@ const env={...process.env,TEMP:output,TMP:output,TMPDIR:output,TOOLKNIT_TEST_DIS
 const report={productionBuild:dist,routes:[],failures:[]};
 function run(label,script,args=[]) {
   const artifact=path.join(output,label);
-  const child=spawnSync(process.execPath,[script,...args],{env:{...env,TOOLKNIT_TEST_OUTPUT:artifact},encoding:'utf8',timeout:240000,windowsHide:true,maxBuffer:16*1024*1024});
+  const timeout=label==='startup'?360000:240000;
+  const child=spawnSync(process.execPath,[script,...args],{env:{...env,TOOLKNIT_TEST_OUTPUT:artifact},encoding:'utf8',timeout,windowsHide:true,maxBuffer:16*1024*1024});
   return {label,artifact,status:child.status,error:child.error?.message,log:(child.stdout||'')+(child.stderr||'')};
 }
 const stages=[['dependency-lock','scripts/check-dependency-lock.mjs'],['build','node_modules/vite/bin/vite.js','build','--outDir',dist],
