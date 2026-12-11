@@ -55,11 +55,19 @@ jobs:
       - name: Install Rust security auditor
         run: cargo install cargo-audit --locked --version 0.22.2
 
+      - name: Check out RustSec advisory database
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: RustSec/advisory-db
+          ref: main
+          path: toolknit-desktop/tmp/rustsec-advisory-db
+          fetch-depth: 1
+
       - name: Audit Rust dependencies
         working-directory: toolknit-desktop/src-tauri
         # RUSTSEC-2024-0429 affects glib, which is only present in Tauri's
         # Linux dependency graph. ToolKnit's supported release target is Windows.
-        run: cargo audit --target-os windows --target-arch x86_64 -D unsound -D yanked --ignore RUSTSEC-2024-0429
+        run: cargo audit --db ../tmp/rustsec-advisory-db --no-fetch --target-os windows --target-arch x86_64 -D unsound -D yanked --ignore RUSTSEC-2024-0429
 
       - name: Install JavaScript dependencies
         run: npm ci
