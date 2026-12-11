@@ -91,7 +91,7 @@
 
 ## 桌面覆盖
 
-93 个桌面工具：61 项支持、6 项按明确范围部分支持、26 项保留桌面。MCP 另有 PDF 检查、模型管理和工程编辑等辅助接口，因此数量与桌面卡片数不同。
+94 个桌面工具：61 项支持、6 项按明确范围部分支持、27 项保留桌面。MCP 另有 PDF 检查、模型管理和工程编辑等辅助接口，因此数量与桌面卡片数不同。
 
 | 桌面工具 ID | 覆盖 | MCP 接口 / 说明 |
 | --- | --- | --- |
@@ -104,6 +104,7 @@
 | `meeting-notes` | 保留桌面 |  Microphone recording, transcript review and minutes currently use the desktop workflow. |
 | `ocr-editor` | 保留桌面 |  Visual OCR boxes, pixel replacement and export require the desktop editor. |
 | `pdf-redact` | 保留桌面 |  PDF page selection, visual redaction and verification require the desktop editor. |
+| `pdf-to-excel` | 保留桌面 |  PDF OCR, table review and spreadsheet export require the desktop workbench; no CLI/MCP entry exists. |
 | `table-scan` | 保留桌面 |  Local OCR and interactive table review require the desktop workbench. |
 | `pdf-object-remove` | 保留桌面 |  Per-object review and mandatory before/after preview have no CLI/MCP entry. |
 | `pdf-to-ppt` | 保留桌面 |  The new page-selection and image-slide workflow currently has no CLI/MCP entry. |

@@ -4127,6 +4127,12 @@
       "note": "PDF page selection, visual redaction and verification require the desktop editor."
     },
     {
+      "desktop": "pdf-to-excel",
+      "scope": "desktop-only",
+      "tools": [],
+      "note": "PDF OCR, table review and spreadsheet export require the desktop workbench; no CLI/MCP entry exists."
+    },
+    {
       "desktop": "table-scan",
       "scope": "desktop-only",
       "tools": [],

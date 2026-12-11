@@ -9,6 +9,7 @@ export const DESKTOP_COVERAGE = Object.freeze([
   entry('meeting-notes', [], 'desktop-only', 'Microphone recording, transcript review and minutes currently use the desktop workflow.'),
   entry('ocr-editor', [], 'desktop-only', 'Visual OCR boxes, pixel replacement and export require the desktop editor.'),
   entry('pdf-redact', [], 'desktop-only', 'PDF page selection, visual redaction and verification require the desktop editor.'),
+  entry('pdf-to-excel', [], 'desktop-only', 'PDF OCR, table review and spreadsheet export require the desktop workbench; no CLI/MCP entry exists.'),
   entry('table-scan', [], 'desktop-only', 'Local OCR and interactive table review require the desktop workbench.'),
   entry('pdf-object-remove', [], 'desktop-only', 'Per-object review and mandatory before/after preview have no CLI/MCP entry.'),
   entry('pdf-to-ppt', [], 'desktop-only', 'The new page-selection and image-slide workflow currently has no CLI/MCP entry.'),
