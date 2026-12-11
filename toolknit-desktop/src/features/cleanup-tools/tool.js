@@ -1,10 +1,10 @@
-import { createIcons, icons } from 'lucide';
+import { createIcons, icons } from '../../shared/icons.js';
 import { applyTranslations } from '../../i18n.js';
 import { createCDriveCleanupController } from './c-drive-controller.js';
 import { createLargeFileCleanupController } from './large-file-controller.js';
 import './large-file.css';
 import './c-drive.css';
-import './cleanup-tools-light.css';
+import './cleanup-tools.css';
 
 function initialize(context, createController) {
   const { overlay } = context || {};

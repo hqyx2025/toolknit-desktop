@@ -12,7 +12,7 @@ export function createCpuMemoryDefinition({ t, getLang }) {
   }
 
   function percent(input) {
-    const amount = Number(input);
+    const amount = Number(input ?? NaN);
     if (!Number.isFinite(amount) || amount < 0) return text('unavailable');
     return `${Math.max(0, Math.min(100, Math.round(amount)))}%`;
   }
@@ -53,13 +53,76 @@ export function createCpuMemoryDefinition({ t, getLang }) {
     return slot || bank || text('unavailable');
   }
 
+  function cacheSize(input) {
+    const kilobytes = Number(input);
+    if (!Number.isFinite(kilobytes) || kilobytes <= 0) return text('unavailable');
+    return `${new Intl.NumberFormat(getLang() === 'zh' ? 'zh-CN' : 'en-US').format(kilobytes)} KB`;
+  }
+
+  function coresThreads(cpu) {
+    return Number(cpu.cores) > 0 && Number(cpu.threads) > 0
+      ? t('home.cpuMemoryPage.coresThreadsValue', { cores: cpu.cores, threads: cpu.threads })
+      : text('unavailable');
+  }
+
+  function memoryModuleTable(rows, speedKey) {
+    const columns = ['slot', 'brandModel', 'capacity', 'type', speedKey]
+      .map(key => `<th>${escapeHtml(text(key))}</th>`).join('');
+    return `<section class="hardware-overview-section"><div class="hardware-overview-section-heading"><h2 class="hardware-overview-section-title">${escapeHtml(text('memoryModules'))}</h2></div><div class="cpu-memory-module-table-wrap"><table class="cpu-memory-module-table"><thead><tr>${columns}</tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  }
+
+  function renderMac(content, cpu, memory, current) {
+    const bytes = input => input === 0 ? '0 GB' : hardwareOverviewBytes(input);
+    const total = Number(memory.total_bytes);
+    const used = Number(current.memory_used_bytes ?? NaN);
+    const usedText = Number.isFinite(used) && total > 0
+      ? `${bytes(used)} · ${t('home.cpuMemoryPage.percentUsed', { percent: Math.round(used / total * 100) })}`
+      : bytes(used);
+    const hypervisor = cpu.hypervisor_available;
+    const sections = [
+      hardwareOverviewSection(text('processor'), [
+        field(text('model'), cpu.name),
+        field(text('manufacturer'), cpu.manufacturer),
+        field(text('architecture'), cpu.architecture),
+        field(text('coresThreads'), coresThreads(cpu)),
+        field(text('maxFrequency'), mhz(cpu.max_clock_mhz)),
+        field(text('l2Cache'), cacheSize(cpu.l2_cache_kb)),
+        field(text('l3Cache'), cacheSize(cpu.l3_cache_kb))
+      ], text('localReadOnly')),
+      hardwareOverviewSection(text('currentStatus'), [
+        field(text('cpuUsage'), percent(current.cpu_usage_percent)),
+        field(text(memory.unified ? 'unifiedMemory' : 'memoryTotal'), bytes(memory.total_bytes)),
+        field(text('estimatedMemoryUsed'), usedText),
+        field(text('estimatedMemoryAvailable'), bytes(current.memory_available_bytes)),
+        field(text('compressedMemory'), bytes(current.memory_compressed_bytes)),
+        field(text('usedSwap'), bytes(current.swap_used_bytes))
+      ]),
+      hardwareOverviewSection(text('capabilities'), [
+        field(text('hypervisor'), hypervisor === true ? text('supported') : hypervisor === false ? text('hypervisorUnsupported') : null)
+      ], text('statusReadOnly'))
+    ];
+    if (Array.isArray(memory.modules) && memory.modules.length) {
+      const rows = memory.modules.map(module => {
+        const brand = value(module.manufacturer, text('brandUnavailable'));
+        const model = value(module.part_number, '');
+        return `<tr><td>${escapeHtml(moduleSlot(module))}</td><td><span class="cpu-memory-module-brand">${escapeHtml(brand)}</span>${model ? `<span class="cpu-memory-module-part">${escapeHtml(model)}</span>` : ''}</td><td>${escapeHtml(value(module.capacity))}</td><td>${escapeHtml(value(module.memory_type))}</td><td>${escapeHtml(value(module.reported_speed))}</td></tr>`;
+      }).join('');
+      sections.push(memoryModuleTable(rows, 'reportedSpeed'));
+    }
+    content.innerHTML = sections.join('');
+  }
+
   function render(content, data) {
     const cpu = data?.cpu || {};
     const memory = data?.memory || {};
     const current = data?.current || {};
+    if (data?.platform === 'macos') {
+      renderMac(content, cpu, memory, current);
+      return;
+    }
     const modules = Array.isArray(memory.modules) ? memory.modules : [];
     const totalMemory = Number(memory.total_bytes);
-    const availableMemory = Number(current.memory_available_bytes ?? memory.available_bytes);
+    const availableMemory = Number(current.memory_available_bytes ?? memory.available_bytes ?? NaN);
     const usedMemory = Number.isFinite(totalMemory) && totalMemory > 0 && Number.isFinite(availableMemory)
       ? Math.max(0, totalMemory - availableMemory)
       : NaN;
@@ -72,9 +135,6 @@ export function createCpuMemoryDefinition({ t, getLang }) {
       ? `${hardwareOverviewBytes(commitTotal)} / ${hardwareOverviewBytes(commitLimit)}`
       : text('unavailable');
     const architecture = cpu.address_width ? `${cpu.address_width}-bit` : text('unavailable');
-    const coresThreads = Number(cpu.cores) > 0 && Number(cpu.threads) > 0
-      ? t('home.cpuMemoryPage.coresThreadsValue', { cores: cpu.cores, threads: cpu.threads })
-      : text('unavailable');
     const memoryTypes = Array.from(new Set(modules.map(module => memoryType(module?.smbios_memory_type)).filter(item => item !== text('unavailable'))));
     const slotsText = Number(memory.slots_reported) > 0
       ? t('home.cpuMemoryPage.slotCount', { count: memory.slots_reported })
@@ -89,11 +149,11 @@ export function createCpuMemoryDefinition({ t, getLang }) {
         field(text('manufacturer'), cpu.manufacturer),
         field(text('socket'), cpu.socket),
         field(text('architecture'), architecture),
-        field(text('coresThreads'), coresThreads),
+        field(text('coresThreads'), coresThreads(cpu)),
         field(text('maxFrequency'), mhz(cpu.max_clock_mhz)),
         field(text('currentFrequency'), mhz(cpu.current_clock_mhz)),
-        field(text('l2Cache'), Number(cpu.l2_cache_kb) > 0 ? `${new Intl.NumberFormat(getLang() === 'zh' ? 'zh-CN' : 'en-US').format(cpu.l2_cache_kb)} KB` : text('unavailable')),
-        field(text('l3Cache'), Number(cpu.l3_cache_kb) > 0 ? `${new Intl.NumberFormat(getLang() === 'zh' ? 'zh-CN' : 'en-US').format(cpu.l3_cache_kb)} KB` : text('unavailable'))
+        field(text('l2Cache'), cacheSize(cpu.l2_cache_kb)),
+        field(text('l3Cache'), cacheSize(cpu.l3_cache_kb))
       ], text('localReadOnly')),
       hardwareOverviewSection(text('currentStatus'), [
         field(text('cpuUsage'), percent(current.cpu_usage_percent)),
@@ -119,7 +179,6 @@ export function createCpuMemoryDefinition({ t, getLang }) {
       const frequency = `${mhz(module?.configured_clock_mhz)} / ${mhz(module?.speed_mhz)}`;
       return `<tr><td>${escapeHtml(moduleSlot(module))}</td><td><span class="cpu-memory-module-brand">${escapeHtml(brand)}</span>${model ? `<span class="cpu-memory-module-part">${escapeHtml(model)}</span>` : ''}</td><td>${escapeHtml(hardwareOverviewBytes(module?.capacity_bytes))}</td><td>${escapeHtml(memoryType(module?.smbios_memory_type))}</td><td>${escapeHtml(frequency)}</td></tr>`;
     }).join('') : `<tr><td colspan="5">${escapeHtml(text('notDetected'))}</td></tr>`;
-    const moduleTable = `<section class="hardware-overview-section"><div class="hardware-overview-section-heading"><h2 class="hardware-overview-section-title">${escapeHtml(text('memoryModules'))}</h2></div><div class="cpu-memory-module-table-wrap"><table class="cpu-memory-module-table"><thead><tr><th>${escapeHtml(text('slot'))}</th><th>${escapeHtml(text('brandModel'))}</th><th>${escapeHtml(text('capacity'))}</th><th>${escapeHtml(text('type'))}</th><th>${escapeHtml(text('currentReported'))}</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
     const virtualizationOn = cpu.virtualization_firmware_enabled === true;
     const capabilitySection = hardwareOverviewSection(text('capabilities'), [
       field(text('virtualization'), boolean(virtualizationOn, 'enabled', 'disabled')),
@@ -127,7 +186,7 @@ export function createCpuMemoryDefinition({ t, getLang }) {
       field(text('slat'), boolean(cpu.slat_extensions, 'supported', 'notSupported'))
     ]);
     const statusSection = `<section class="hardware-overview-section"><div class="hardware-overview-section-heading"><h2 class="hardware-overview-section-title">${escapeHtml(text('status'))}</h2></div><div class="cpu-memory-status-list"><div class="cpu-memory-status-item is-good"><span class="cpu-memory-status-icon">✓</span><span>${escapeHtml(text('statusReadOnly'))}</span></div><div class="cpu-memory-status-item ${virtualizationOn ? 'is-good' : 'is-neutral'}"><span class="cpu-memory-status-icon">${virtualizationOn ? '✓' : 'i'}</span><span>${escapeHtml(virtualizationOn ? text('statusVirtualizationOn') : text('statusVirtualizationOff'))}</span></div><div class="cpu-memory-status-item is-neutral"><span class="cpu-memory-status-icon">i</span><span>${escapeHtml(text('statusFrequencyInfo'))}</span></div></div></section>`;
-    content.innerHTML = `${sections.join('')}${moduleTable}${capabilitySection}${statusSection}`;
+    content.innerHTML = `${sections.join('')}${memoryModuleTable(rows, 'currentReported')}${capabilitySection}${statusSection}`;
   }
 
   return {

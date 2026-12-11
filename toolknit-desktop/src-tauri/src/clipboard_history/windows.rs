@@ -658,7 +658,12 @@ mod tests {
         let mut png = std::io::Cursor::new(Vec::new());
         image.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let png = png.into_inner();
-        super::super::copy_screenshot_image(png.clone(), 4, 3).unwrap();
+        let screenshot = |png| Content::Image {
+            png,
+            width: 4,
+            height: 3,
+        };
+        write_captured_content(&screenshot(png.clone())).unwrap();
         match rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap() {
             Notice::Capture(capture) => match normalize(capture.raw).unwrap() {
                 Content::Image { png, width, height } => {
@@ -684,14 +689,18 @@ mod tests {
             Notice::Skipped
         ));
         settings.lock().unwrap().images = false;
-        super::super::copy_screenshot_image(png.clone(), 4, 3).unwrap();
+        write_captured_content(&screenshot(png.clone())).unwrap();
         assert!(matches!(
             rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap(),
             Notice::Skipped
         ));
         settings.lock().unwrap().images = true;
         settings.lock().unwrap().text = true;
-        super::super::copy_screenshot_text("Synthetic screenshot OCR\n中文".into()).unwrap();
+        write_captured_content(&Content::Text {
+            text: "Synthetic screenshot OCR\n中文".into(),
+            rich: false,
+        })
+        .unwrap();
         match rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap() {
             Notice::Capture(capture) => assert_eq!(
                 normalize(capture.raw).unwrap().searchable(),
@@ -732,7 +741,7 @@ mod tests {
         }
         generation.fetch_add(1, Ordering::SeqCst);
         monitor.stop();
-        super::super::copy_screenshot_image(png, 4, 3).unwrap();
+        write_captured_content(&screenshot(png)).unwrap();
         assert!(rx
             .recv_timeout(std::time::Duration::from_millis(100))
             .is_err());

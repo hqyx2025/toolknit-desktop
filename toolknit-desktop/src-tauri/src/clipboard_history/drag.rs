@@ -81,12 +81,14 @@ fn export_image(directory: &Path, png: &[u8]) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
+#[cfg(windows)]
 fn unicode(text: &str) -> Vec<u8> {
     text.encode_utf16()
         .chain(std::iter::once(0))
         .flat_map(u16::to_le_bytes)
         .collect()
 }
+#[cfg(windows)]
 fn text_payload(text: &str) -> Vec<u8> {
     // CF_UNICODETEXT uses CRLF. Preserve the number of logical lines, including
     // intentional empty lines; never turn visual wrapping into stored newlines.
@@ -107,6 +109,7 @@ fn text_payload(text: &str) -> Vec<u8> {
     units.push(0);
     units.into_iter().flat_map(u16::to_le_bytes).collect()
 }
+#[cfg(windows)]
 fn file_drop(path: &Path) -> Vec<u8> {
     let mut bytes = vec![0; 20];
     bytes[..4].copy_from_slice(&20u32.to_le_bytes());
@@ -201,6 +204,10 @@ mod native {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[path = "macos_drag.rs"]
+mod macos;
+
 pub async fn start(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -242,7 +249,23 @@ pub async fn start(
             .await
             .map_err(|_| "clipboard:drag-failed".to_string())?
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let directory = app
+            .path()
+            .app_cache_dir()
+            .map_err(|_| "clipboard:drag-failed")?
+            .join("clipboard-drag");
+        let payload = tauri::async_runtime::spawn_blocking(move || match content {
+            Content::Text { text, .. } => Ok(macos::Payload::Text(text)),
+            Content::Image { png, .. } => export_image(&directory, &png).map(macos::Payload::Image),
+            _ => Err("clipboard:drag-unsupported".into()),
+        })
+        .await
+        .map_err(|_| "clipboard:drag-failed")??;
+        macos::start(window, payload).await
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, window, content);
         Err("clipboard:desktop-only".into())
@@ -289,7 +312,7 @@ mod tests {
     }
     #[test]
     fn image_export_keeps_complete_file_and_never_overwrites() {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = crate::test_temp_dir().join(format!(
             "toolknit-drag-test-{}-{}",
             std::process::id(),
             super::super::types::now_ms()
@@ -340,7 +363,7 @@ mod tests {
     }
     #[test]
     fn cache_limits_preserve_recent_drafts_and_only_reclaim_owned_expired_files() {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = crate::test_temp_dir().join(format!(
             "toolknit-drag-capacity-test-{}-{}",
             std::process::id(),
             super::super::types::now_ms()

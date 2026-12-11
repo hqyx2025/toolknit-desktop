@@ -113,7 +113,31 @@ fn open_shell_location(directory: &Path, selected: Option<&Path>) -> Result<(), 
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::autoreleasepool;
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::NSString;
+
+        let directory = directory.to_str().ok_or("file-search:invalid-path")?;
+        let selected = selected
+            .map(|path| path.to_str().ok_or("file-search:invalid-path"))
+            .transpose()?;
+        autoreleasepool(|_| {
+            let workspace = NSWorkspace::sharedWorkspace();
+            let directory = NSString::from_str(directory);
+            if selected.is_none() && workspace.isFilePackageAtPath(&directory) {
+                return Err("file-search:not-directory".into());
+            }
+            let selected = selected.map(NSString::from_str);
+            if workspace.selectFile_inFileViewerRootedAtPath(selected.as_deref(), &directory) {
+                Ok(())
+            } else {
+                Err("file-search:finder".into())
+            }
+        })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (directory, selected);
         Err("file-search:windows-only".into())

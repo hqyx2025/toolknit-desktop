@@ -1,13 +1,15 @@
+import { getLocalStorage } from '../platform/safe-storage.js';
+import { reportFeatureFailure } from '../platform/feature-diagnostics.js';
 export const OUTPUT_ROOT_KEY = 'toolknit.output-root.v1';
 
 function joinOutputSubFolder(root, child) {
   const base = String(root || '').trim();
-  const separator = base.includes('\\') ? '\\' : '/';
+  const separator = /^[a-z]:\\|^\\\\/i.test(base) ? '\\' : '/';
   const normalizedChild = String(child || '')
     .replace(/[\\/]+/g, separator)
     .replace(separator === '\\' ? /^\\+|\\+$/g : /^\/+|\/+$/g, '');
-  const normalizedRoot = base.replace(/[\/]+$/, '');
-  return normalizedChild ? normalizedRoot + separator + normalizedChild : normalizedRoot;
+  const normalizedRoot = base.replace(separator === '\\' ? /[\\/]+$/ : /\/+$/, '');
+  return normalizedChild ? normalizedRoot + separator + normalizedChild : base;
 }
 
 export function displayFilesystemPath(path) {
@@ -25,6 +27,10 @@ export function displayFilesystemPath(path) {
 function outputParentFolder(outputPath) {
   const value = String(outputPath || '').trim();
   if (!value) return '';
+  if (/^\/[^/]|^\/$/.test(value)) {
+    const normalized = value.replace(/\/+$/, '') || '/';
+    return normalized.slice(0, normalized.lastIndexOf('/')) || '/';
+  }
   const normalized = value.replace(/[\\/]+$/, '');
   const parent = normalized.replace(/[/\\][^/\\]+$/, '');
   return parent && parent !== normalized ? parent : normalized;
@@ -34,7 +40,7 @@ function outputParentFolder(outputPath) {
 export function createOutputRuntime({
   isTauri = false,
   tauriCorePromise,
-  storage = globalThis.localStorage,
+  storage = getLocalStorage(),
   windowRef = globalThis.window,
   notify = () => {},
   translate = key => key
@@ -55,7 +61,7 @@ export function createOutputRuntime({
       }
       if (nativeRoot) storage?.setItem(OUTPUT_ROOT_KEY, nativeRoot);
       else storage?.removeItem(OUTPUT_ROOT_KEY);
-    } catch (error) { console.error('Failed to sync output folder:', error); }
+    } catch (error) { reportFeatureFailure('output-settings', 'sync-root', error); }
   };
 
   const getOutputDir = async subFolder => {
@@ -67,16 +73,20 @@ export function createOutputRuntime({
         root = typeof nativeRoot === 'string' ? nativeRoot.trim() : '';
         if (root) storage?.setItem(OUTPUT_ROOT_KEY, root);
         else storage?.removeItem(OUTPUT_ROOT_KEY);
-      } catch (error) { console.error('Failed to read output folder:', error); }
+      } catch (error) { reportFeatureFailure('output-settings', 'read-root', error); }
     }
     if (root) return joinOutputSubFolder(root, subFolder);
-    if (!isTauri) return `~/Downloads/ToolKnit/${subFolder}`;
+    if (!isTauri) return joinOutputSubFolder('~/Downloads/ToolKnit', subFolder);
     try {
       const { invoke } = await tauriCorePromise;
-      return joinOutputSubFolder(await invoke('get_default_output_root'), subFolder);
+      const defaultRoot = await invoke('get_default_output_root');
+      if (typeof defaultRoot !== 'string' || !defaultRoot.trim()) {
+        throw new Error('Cannot find a default output folder');
+      }
+      return joinOutputSubFolder(defaultRoot, subFolder);
     } catch (error) {
-      console.error('Failed to get default output folder:', error);
-      return `C:\\Users\\Downloads\\ToolKnit\\${subFolder}`;
+      reportFeatureFailure('output-settings', 'default-root', error);
+      throw error;
     }
   };
 
@@ -89,7 +99,7 @@ export function createOutputRuntime({
       await invoke('open_path', { path: targetPath });
       return true;
     } catch (error) {
-      console.error('Open output folder failed:', error);
+      reportFeatureFailure('output-settings', 'open-root', error);
       notify(translate('common.openFolderFailed'));
       return false;
     }

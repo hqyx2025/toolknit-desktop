@@ -90,6 +90,13 @@ const oneStalled = createUpdateService({ timeoutMs: 25, storage: storage(), fetc
 assert.equal((await oneStalled.check()).release.version, '3.4.0');
 
 cache.setItem(UPDATE_CACHE_KEY, JSON.stringify({ checkedAt: time, release: { version: '9.0.0', source: 'github', htmlUrl: 'https://evil.invalid' } }));
+const macService = createUpdateService({ platform: 'macos', fetchImpl, storage: cache, now: () => time });
+const callsBeforeMacCheck = calls;
+assert.equal(macService.canCheck, false);
+assert.deepEqual(await macService.check(), { release: null, fromCache: false });
+assert.deepEqual(await macService.check({ force: true }), { release: null, fromCache: false });
+assert.equal(macService.shouldPrompt(first, '3.1.0'), false, 'A newer Windows tag is never a macOS update');
+assert.equal(calls, callsBeforeMacCheck, 'macOS does not query tag sources');
 assert.equal((await service.check()).release.htmlUrl, UPDATE_DOWNLOAD_PAGE, 'Cache cannot redirect downloads');
 assert.equal((await service.check({ force: true })).release.version, '9.0.0', 'Lagging mirrors do not downgrade a verified version');
 for (const corrupt of ['{', 'x'.repeat(2049), JSON.stringify({ checkedAt: time, release: { version: '9.0.0', source: 'evil' } })]) {
@@ -119,6 +126,20 @@ assert.deepEqual(opened, [UPDATE_DOWNLOAD_PAGE]);
 const silent = createUpdateRuntime({ fallbackVersion: '3.1.0', updateService: bothFail, compareVersions });
 assert.equal(await silent.runCheck({ showUpdate: false }), null);
 assert.equal(silent.getState().kind, 'error');
+const macStatus = { dataset: {} };
+const macCheckButton = { hidden: false };
+const macReleaseButton = { hidden: false };
+const macRuntime = createUpdateRuntime({ fallbackVersion: '3.1.0', updateService: macService, compareVersions,
+  statusElement: macStatus, checkButton: macCheckButton, releaseButton: macReleaseButton,
+  getDialogController: () => ({ open: () => assert.fail('macOS must not open a Windows update dialog') }),
+  openExternalUrl: () => assert.fail('macOS must not open the Windows download page') });
+macRuntime.setState('available', '3.1.0');
+assert.equal(macStatus.textContent, 'settings.versionMacUpdatePending');
+assert.equal(macStatus.dataset.kind, 'pending');
+assert.equal(macCheckButton.hidden, true);
+assert.equal(macReleaseButton.hidden, true);
+assert.equal(await macRuntime.runCheck(), null);
+assert.equal(await macRuntime.openReleasePage(), false);
 
 const doc = new EventTarget();
 doc.hidden = true;
@@ -139,6 +160,15 @@ const automaticOptions = {
   getDialogController: () => ({ open: () => automaticDialogs++ })
 };
 const flush = () => new Promise(resolve => setTimeout(resolve, 10));
+let macAutomaticCalls = 0;
+const stopMac = scheduleAutomaticUpdateCheck({ ...automaticOptions, runtime: { ...macRuntime,
+  runCheck: () => { macAutomaticCalls++; } } });
+doc.hidden = false;
+await flush();
+win.dispatchEvent(new Event('online'));
+assert.equal(macAutomaticCalls, 0, 'macOS must not schedule a Windows update check');
+stopMac();
+doc.hidden = true;
 const stopAutomatic = scheduleAutomaticUpdateCheck(automaticOptions);
 await flush();
 assert.equal(automaticCalls, 0, 'Tray-hidden startup waits until visible');
@@ -170,4 +200,4 @@ await flush();
 assert.equal(automaticDialogs, 1, 'Disposed windows reject late responses');
 win.dispatchEvent(new Event('online'));
 assert.equal(automaticCalls, 3, 'Automatic check listeners are removed at pagehide');
-console.log('Update contracts passed: dual tags, stable semver, bounds, timeout, concurrency, cache and download destination.');
+console.log('Update contracts passed: dual tags, stable semver, bounds, timeout, concurrency, cache, download destination and macOS release pending.');

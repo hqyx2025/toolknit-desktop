@@ -128,6 +128,100 @@ for (const [createDefinition, data] of renderCases) {
   assert.match(target.innerHTML, /&lt;img/);
 }
 
+const macOverview = {
+  platform: 'macos',
+  device: { manufacturer: 'Apple', model: 'Mac15,7' },
+  system: { caption: 'macOS', version: '15.0', build: '24A335', architecture: 'arm64', boot_at: Date.now() - 60_000 },
+  core: {
+    cpu_name: 'Apple M3 Pro', cpu_cores: 11, cpu_threads: 11,
+    memory_total_bytes: 18 * 1024 ** 3, memory_available_bytes: null,
+    startup_volume: { size_bytes: 460 * 1024 ** 3, free_bytes: 0 },
+    gpus: [{ name: 'Apple M3 Pro' }]
+  },
+  firmware: { hypervisor_available: null },
+  battery: { status: 'present' }
+};
+const macCpu = {
+  platform: 'macos',
+  cpu: { name: 'Apple M3 Pro', architecture: 'arm64', cores: 11, threads: 11, hypervisor_available: true },
+  memory: { total_bytes: 18 * 1024 ** 3, unified: true },
+  current: { cpu_usage_percent: null, memory_used_bytes: null, memory_available_bytes: null, swap_used_bytes: 0 }
+};
+for (const [lang, expectations] of [
+  ['en', { unified: 'Unified memory', supported: 'Supported', unsupported: 'Not supported', missing: 'Not provided by the system', startup: '0 GB free' }],
+  ['zh', { unified: '统一内存', supported: '支持', unsupported: '不支持', missing: '系统未提供', startup: '0 GB 可用' }]
+]) {
+  const messages = JSON.parse(read(`src/locales/${lang}.json`));
+  const context = {
+    getLang: () => lang,
+    t(key, vars = {}) {
+      const template = key.split('.').reduce((value, part) => value?.[part], messages);
+      assert.equal(typeof template, 'string', `Missing ${lang} text for ${key}`);
+      return template.replace(/\{(\w+)\}/g, (_, name) => vars[name]);
+    }
+  };
+  const target = { innerHTML: '' };
+  createHardwareOverviewDefinition(context).render(target, macOverview);
+  for (const text of ['Mac15,7', 'macOS', '24A335', 'arm64', 'Apple M3 Pro', expectations.missing, expectations.startup]) {
+    assert.ok(target.innerHTML.includes(text), `Overview omitted ${text} in ${lang}`);
+  }
+  assert.doesNotMatch(target.innerHTML, /Windows|TPM|100%/);
+
+  const cpuDefinition = createCpuMemoryDefinition(context);
+  cpuDefinition.render(target, macCpu);
+  for (const text of [expectations.unified, expectations.supported, expectations.missing, '0 GB']) {
+    assert.ok(target.innerHTML.includes(text), `CPU and memory omitted ${text} in ${lang}`);
+  }
+  assert.doesNotMatch(target.innerHTML, /0%|SLAT|Hyper-V|WSL/);
+
+  const intelMac = {
+    ...macCpu,
+    cpu: { name: 'Intel Core i7', architecture: 'x86_64', cores: 6, threads: 12, hypervisor_available: false },
+    memory: {
+      total_bytes: 16 * 1024 ** 3, unified: false,
+      modules: [{ slot: 'BANK 0/DIMM0', manufacturer: unsafeValue, capacity: '8 GB', memory_type: 'DDR4', reported_speed: '2667 MHz' }]
+    }
+  };
+  cpuDefinition.render(target, cpuDefinition.live.merge(intelMac, {
+    cpu_usage_percent: 0, memory_used_bytes: 7 * 1024 ** 3, memory_available_bytes: 9 * 1024 ** 3
+  }));
+  for (const text of ['Intel Core i7', 'x86_64', '>0%<', '7 GB', '9 GB', 'BANK 0/DIMM0', 'DDR4', '2667 MHz', expectations.unsupported]) {
+    assert.ok(target.innerHTML.includes(text), `Intel CPU and memory omitted ${text} in ${lang}`);
+  }
+  assert.ok(!target.innerHTML.includes(expectations.unified));
+  assert.doesNotMatch(target.innerHTML, /<img\b/);
+  assert.match(target.innerHTML, /&lt;img/);
+
+  createGpuDisplayDefinition(context).render(target, {
+    platform: 'macos',
+    gpus: [
+      { name: 'Intel UHD Graphics 630', vendor: 'Intel', shared_memory: '1536 MB' },
+      { name: 'AMD Radeon Pro', vendor: 'AMD', video_memory: '8 GB', metal: 'Metal 3', has_main_display: true },
+      { name: 'Apple M3 Pro', vendor: 'Apple', unified_memory: true, metal: 'Metal 4', cores: 18 }
+    ],
+    monitors: [{ model: unsafeValue, main: true, connection: 'hdmi', pixel_resolution: '3840 x 2160', current_mode: '1920 x 1080 @ 60.00Hz' }]
+  });
+  for (const text of ['Intel UHD Graphics 630', 'AMD Radeon Pro', 'Apple M3 Pro', expectations.unified, '1536 MB', 'Metal 3', 'Metal 4', 'HDMI', '3840 x 2160', '1920 x 1080 @ 60.00Hz']) {
+    assert.ok(target.innerHTML.includes(text), `GPU and displays omitted ${text} in ${lang}`);
+  }
+  assert.match(target.innerHTML, /AMD Radeon Pro[\s\S]*?Intel UHD Graphics 630/, 'GPU hosting the main display appears in the primary section');
+  assert.doesNotMatch(target.innerHTML, /<img\b|DXGI|WMI/);
+  assert.match(target.innerHTML, /&lt;img/);
+
+  createMainboardDefinition(context).render(target, {
+    platform: 'macos',
+    board: { manufacturer: 'Apple', model_name: 'MacBook Pro', product: 'Mac15,7', architecture: 'arm64' },
+    firmware: { system_firmware_version: '11881.41.7', os_loader_version: '11881.41.7.0.0' },
+    security: { sip_status: 'custom', hypervisor_available: true },
+    pci_devices: [{ name: unsafeValue, vendor_id: '0x106b', driver_installed: true }]
+  });
+  for (const text of ['Apple', 'MacBook Pro', 'Mac15,7', 'arm64', '11881.41.7.0.0', '0x106b']) {
+    assert.ok(target.innerHTML.includes(text), `Mainboard and firmware omitted ${text} in ${lang}`);
+  }
+  assert.doesNotMatch(target.innerHTML, /<img\b|BIOS|TPM|Hyper-V|WSL/);
+  assert.match(target.innerHTML, /&lt;img/);
+}
+
 class FakeNode extends EventTarget {
   constructor() {
     super();

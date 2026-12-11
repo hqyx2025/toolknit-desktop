@@ -43,17 +43,21 @@ export function createHardwareOverviewDefinition({ t, getLang }) {
   }
 
   function render(content, data) {
+    const macos = data?.platform === 'macos';
     const device = data?.device || {};
     const system = data?.system || {};
     const core = data?.core || {};
     const firmware = data?.firmware || {};
     const totalMemory = Number(core.memory_total_bytes);
-    const availableMemory = Number(core.memory_available_bytes);
+    const availableMemory = Number(core.memory_available_bytes ?? NaN);
     const usedMemory = Number.isFinite(totalMemory) && totalMemory > 0 && Number.isFinite(availableMemory)
       ? Math.max(0, Math.min(100, Math.round((1 - availableMemory / totalMemory) * 100)))
       : null;
+    const memoryUsage = macos
+      ? t('home.hardwareOverviewPage.estimatedUsage', { percent: usedMemory })
+      : `${usedMemory}% ${getLang() === 'zh' ? '已用' : 'used'}`;
     const memoryText = Number.isFinite(usedMemory)
-      ? `${hardwareOverviewBytes(totalMemory)} · ${usedMemory}% ${getLang() === 'zh' ? '已用' : 'used'}`
+      ? `${hardwareOverviewBytes(totalMemory)} · ${memoryUsage}`
       : hardwareOverviewBytes(totalMemory);
     const disks = Array.isArray(core.disks) ? core.disks : [];
     const volumes = Array.isArray(core.volumes) ? core.volumes : [];
@@ -61,6 +65,12 @@ export function createHardwareOverviewDefinition({ t, getLang }) {
     const volumeFree = volumes.reduce((sum, volume) => sum + Math.max(0, Number(volume?.free_bytes) || 0), 0);
     const storageText = diskTotal > 0
       ? `${hardwareOverviewBytes(diskTotal)} · ${hardwareOverviewBytes(volumeFree)} ${getLang() === 'zh' ? '可用' : 'free'}`
+      : text('unavailable');
+    const startupVolume = core.startup_volume;
+    const startupStorage = startupVolume
+      ? `${hardwareOverviewBytes(startupVolume.size_bytes)} · ${t('home.hardwareOverviewPage.volumeFree', {
+        bytes: startupVolume.free_bytes === 0 ? '0 GB' : hardwareOverviewBytes(startupVolume.free_bytes)
+      })}`
       : text('unavailable');
     const cpuSummary = [
       value(core.cpu_name),
@@ -71,36 +81,48 @@ export function createHardwareOverviewDefinition({ t, getLang }) {
     const sections = [
       hardwareOverviewSection(text('device'), [
         field(text('manufacturer'), device.manufacturer), field(text('model'), device.model),
-        field(text('deviceType'), deviceType(device.device_type)), field(text('architecture'), system.architecture)
+        ...(!macos ? [field(text('deviceType'), deviceType(device.device_type))] : []),
+        field(text('architecture'), system.architecture)
       ], text('localReadOnly')),
-      hardwareOverviewSection(text('system'), [
-        field(text('windows'), system.caption),
+      hardwareOverviewSection(text(macos ? 'macSystem' : 'system'), [
+        field(text(macos ? 'operatingSystem' : 'windows'), system.caption),
         field(text('version'), [system.version, system.build ? `Build ${system.build}` : ''].filter(Boolean).join(' · ')),
-        field(text('installed'), hardwareOverviewDate(system.install_at, text('unavailable'))),
+        ...(!macos ? [field(text('installed'), hardwareOverviewDate(system.install_at, text('unavailable')))] : []),
         field(text('uptime'), uptime(system.boot_at))
       ]),
       hardwareOverviewSection(text('coreHardware'), [
         field(text('cpu'), cpuSummary), field(text('memory'), memoryText),
-        field(text('graphics'), primaryGpu(core.gpus)), field(text('storage'), storageText)
-      ]),
-      hardwareOverviewSection(text('firmwareSecurity'), [
+        field(text('graphics'), primaryGpu(core.gpus)),
+        field(text(macos ? 'startupVolume' : 'storage'), macos ? startupStorage : storageText)
+      ])
+    ];
+
+    if (macos) {
+      const supported = firmware.hypervisor_available;
+      sections.push(hardwareOverviewSection(text('capabilities'), [
+        field(text('hypervisor'), supported === true ? text('supported') : supported === false ? text('notSupported') : null)
+      ]));
+    } else {
+      sections.push(hardwareOverviewSection(text('firmwareSecurity'), [
         field(text('mainboard'), firmware.mainboard),
         field(text('bios'), [firmware.bios_version, hardwareOverviewDate(firmware.bios_release_at, text('unavailable'))].filter(item => item && item !== text('unavailable')).join(' · ')),
         field(text('bootMode'), firmware.boot_mode === 'uefi' ? text('uefi') : text('legacyOrUnavailable')),
         field(text('secureBoot'), statusValue(firmware.secure_boot, 'enabled', 'disabled')),
         field(text('tpm'), tpmText),
         field(text('virtualization'), firmware.virtualization_enabled ? text('enabled') : text('disabled'))
-      ])
-    ];
+      ]));
+    }
 
-    const statusItems = [
-      ['is-good', '✓', text('statusReadOnly')],
-      [firmware.tpm_present && firmware.tpm_ready ? 'is-good' : 'is-neutral', firmware.tpm_present && firmware.tpm_ready ? '✓' : 'i', firmware.tpm_present && firmware.tpm_ready ? text('statusTpmReady') : text('statusTpmUnavailable')]
-    ];
+    const statusItems = [['is-good', '✓', text('statusReadOnly')]];
+    if (!macos) {
+      const tpmReady = firmware.tpm_present && firmware.tpm_ready;
+      statusItems.push([tpmReady ? 'is-good' : 'is-neutral', tpmReady ? '✓' : 'i', text(tpmReady ? 'statusTpmReady' : 'statusTpmUnavailable')]);
+    }
     if (firmware.secure_boot === 'enabled' || firmware.secure_boot === 'disabled') {
       statusItems.splice(1, 0, [firmware.secure_boot === 'enabled' ? 'is-good' : 'is-attention', firmware.secure_boot === 'enabled' ? '✓' : '!', firmware.secure_boot === 'enabled' ? text('statusSecureBootOn') : text('statusSecureBootOff')]);
     }
     if (data?.battery?.status === 'not_detected') statusItems.push(['is-neutral', 'i', text('statusNoBattery')]);
+    if (macos && data?.battery?.status === 'present') statusItems.push(['is-good', '✓', text('statusBatteryPresent')]);
     const status = `<section class="hardware-overview-section"><div class="hardware-overview-section-heading"><h2 class="hardware-overview-section-title">${escapeHtml(text('status'))}</h2></div><div class="hardware-overview-status-list">${statusItems.map(([kind, icon, label]) => `<div class="hardware-overview-status-item ${kind}"><span class="hardware-overview-status-icon">${icon}</span><span>${escapeHtml(label)}</span></div>`).join('')}</div></section>`;
     content.innerHTML = `${sections.join('')}${status}`;
   }

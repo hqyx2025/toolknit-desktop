@@ -98,9 +98,46 @@ export function createGpuDisplayDefinition({ t, getLang }) {
     return `<div class="hardware-device-table-wrap"><table class="hardware-device-table"><thead><tr>${headers.map(header => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
+  function tableSection(title, countKey, items, headers, renderRow) {
+    const rows = items.length ? items.map(renderRow).join('') : `<tr><td colspan="${headers.length}">${escapeHtml(text('notDetected'))}</td></tr>`;
+    const note = t(`home.gpuDisplayPage.${countKey}`, { count: items.length });
+    return `<section class="hardware-overview-section"><div class="hardware-overview-section-heading"><h2 class="hardware-overview-section-title">${escapeHtml(text(title))}</h2><span class="hardware-overview-section-note">${escapeHtml(note)}</span></div>${table(headers.map(text), rows)}</section>`;
+  }
+
+  function macConnection(connectionType) {
+    const labels = {
+      internal: 'connectionInternal', displayport: 'connectionDisplayPort', hdmi: 'connectionHdmi',
+      vga: 'connectionVga', dvi: 'connectionDvi', thunderbolt: 'connectionThunderbolt', 'usb-c': 'connectionUsbC'
+    };
+    return text(Object.hasOwn(labels, connectionType) ? labels[connectionType] : 'connectionOther');
+  }
+
+  function renderMac(content, gpus, monitors) {
+    const primary = gpus.find(gpu => gpu.has_main_display) || gpus[0] || {};
+    const primarySection = hardwareOverviewSection(text('primaryGpu'), [
+      field(text('model'), primary.name),
+      field(text('vendor'), primary.vendor),
+      field(text('gpuCores'), primary.cores),
+      field(text('metalSupport'), primary.metal),
+      field(text('videoMemory'), primary.video_memory),
+      field(text('sharedMemory'), primary.unified_memory ? text('unifiedMemory') : primary.shared_memory)
+    ], text('localReadOnly'));
+    const adapters = tableSection('adapters', 'adapterCount', gpus,
+      ['adapter', 'videoMemory', 'sharedMemory', 'metalSupport'], gpu =>
+        `<tr><td><span class="hardware-device-table-primary">${escapeHtml(value(gpu.name))}</span><span class="hardware-device-table-secondary">${escapeHtml(value(gpu.vendor, text('unknownVendor')))}</span></td><td>${escapeHtml(value(gpu.video_memory))}</td><td>${escapeHtml(gpu.unified_memory ? text('unifiedMemory') : value(gpu.shared_memory))}</td><td>${escapeHtml(value(gpu.metal))}</td></tr>`);
+    const displays = tableSection('displays', 'displayCount', monitors,
+      ['displayModel', 'connection', 'pixelResolution', 'currentMode'], display =>
+        `<tr><td><span class="hardware-device-table-primary">${escapeHtml(value(display.model, text('unknownDisplay')))}</span>${display.main ? `<span class="hardware-device-table-secondary">${escapeHtml(text('mainDisplay'))}</span>` : ''}</td><td>${escapeHtml(macConnection(display.connection))}</td><td>${escapeHtml(value(display.pixel_resolution))}</td><td>${escapeHtml(value(display.current_mode))}</td></tr>`);
+    content.innerHTML = `${primarySection}${adapters}${displays}`;
+  }
+
   function render(content, data) {
     const gpus = Array.isArray(data?.gpus) ? data.gpus : [];
     const monitors = Array.isArray(data?.monitors) ? data.monitors : [];
+    if (data?.platform === 'macos') {
+      renderMac(content, gpus, monitors);
+      return;
+    }
     const dxgiAdapters = Array.isArray(data?.dxgi_adapters) ? data.dxgi_adapters : [];
     const configurations = Array.isArray(data?.display_configurations) ? data.display_configurations : [];
     const physicalGpus = uniqueGpus(gpus.filter(gpu => !isVirtual(gpu)));

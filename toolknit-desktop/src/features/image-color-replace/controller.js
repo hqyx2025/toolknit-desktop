@@ -53,6 +53,7 @@ function downloadBrowserBlob(blob, fileName) {
 export function createImageColorReplaceController({
   overlay,
   isTauri = false,
+  getOutputDir,
   notify = (message, options) => window.showToast?.(message, options)
 }) {
   const lifecycle = createLifecycleScope();
@@ -101,10 +102,6 @@ export function createImageColorReplaceController({
     if (!isTauri) throw new Error('color-replace:native-command-unavailable');
     const tauri = await tauriCorePromise;
     return tauri.invoke(command, args);
-  }
-
-  async function outputRoot() {
-    return (await invoke('get_output_root')) || (await invoke('get_default_output_root'));
   }
 
   function snapshot() {
@@ -589,7 +586,7 @@ export function createImageColorReplaceController({
         notify(`图片已导出：${result.fileName}`);
         return;
       }
-      const root = await outputRoot();
+      const outputDir = await getOutputDir('Images/Color Replace');
       if (sessionId !== lifecycleId) return;
       const seedX = Math.min(
         source.width - 1,
@@ -601,7 +598,7 @@ export function createImageColorReplaceController({
       );
       const result = await invoke('export_replaced_image', {
         inputPath: source.path,
-        outputDir: `${root}\\Images\\Color Replace`,
+        outputDir,
         outputName: `${source.name.replace(/\.[^.]+$/, '')}_recolor`,
         sourceRgb: state.source,
         targetRgb: state.target,

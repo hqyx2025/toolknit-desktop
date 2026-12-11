@@ -6,12 +6,13 @@ const iconButton = (id, icon, key) => `<button id="duplicate${id}" class="cleanu
 export const TOOL_MARKUP = `
 <div class="pdf-merge-overlay pdf-merge-v2 cleanup-v2 duplicate-cleanup" id="duplicateFileCleanupOverlay" aria-hidden="true" inert data-tool-page-chrome>
   <div class="plasma-bg pdf-merge-v2-bg" id="duplicateCleanupBackground"></div>
-  ${toolTopbarMarkup({ tag: 'DUPLICATE FILES · TOOL PAGE 3.3', title: 'DUPLICATE FILES', closeAttr: 'data-duplicate-close' })}
+  ${toolTopbarMarkup({ tag: 'DUPLICATE FILES · TOOL PAGE 3.5', title: 'DUPLICATE FILES', closeAttr: 'data-duplicate-close' })}
   <div class="pdf-merge-v2-body cleanup-large-files-body">
     <aside class="cleanup-v2-side">
       <div class="cleanup-v2-side-scroll">
         <div class="cleanup-v2-side-head"><h1 ${text('title')}></h1><p ${text('subtitle')}></p></div>
         <div class="cleanup-v2-field"><span class="cleanup-v2-label" ${text('folder')}></span><div class="cleanup-v2-path" id="duplicateFolder"></div><div class="duplicate-scope-actions">${button('Choose', 'folder-open', 'choose')}${button('AllDrives', 'hard-drive', 'allDrives')}</div></div>
+        <p class="duplicate-note" id="duplicateScopeNote" ${text('allDrivesScopeMac')} hidden></p>
         <label class="duplicate-check"><input type="checkbox" id="duplicateRecursive" checked><span ${text('recursive')}></span></label>
         <fieldset class="duplicate-types" id="duplicateTypes">
           <legend ${text('fileTypes')}></legend>

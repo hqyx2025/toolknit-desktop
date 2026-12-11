@@ -1,16 +1,18 @@
 import { execFile, spawn } from 'node:child_process';
-import { access, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, constants, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
 import { ToolKnitError, throwIfAborted } from './errors.mjs';
+import { validateBundledOffice } from './bundled-office-runtime.mjs';
 
 const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT_ROOT = path.resolve(CLI_ROOT, '..');
 const STAGED_CORE_ROOT = path.join(CLI_ROOT, 'lib', 'core');
 const DEFAULT_CONVERT_TIMEOUT_MS = 180_000;
 const PROBE_TIMEOUT_MS = 10_000;
+const OFFICE_KERNEL_ID = 'toolknit-lo-26.2.5.2-cjk.7-dev';
 // LibreOffice takes a noticeable amount of time to start even for
 // `--version` (especially when it is the managed runtime).  MCP keeps this
 // module alive across calls, so retain a successful probe and coalesce probes
@@ -223,34 +225,67 @@ function invalidateLibreOfficeRuntime(runtime) {
 async function cachedRuntimeIsPresent(runtime) {
   if (!runtime?.available || !runtime.command || !path.isAbsolute(runtime.command)) return true;
   try {
-    const metadata = await lstat(runtime.command);
+    const metadata = await stat(runtime.command);
     return metadata.isFile();
   } catch {
     return false;
   }
 }
 
+function macLibreOfficeCandidates(envPath) {
+  const appSoffice = 'Contents/MacOS/soffice';
+  const configured = envPath?.trim().replace(/^"(.*)"$/, '$1');
+  const candidates = [];
+  if (configured && path.isAbsolute(configured)) {
+    for (const command of [path.join(configured, appSoffice), configured, path.join(configured, 'soffice'),
+      path.join(configured, 'bin/soffice'), path.join(configured, 'program/soffice')]) {
+      candidates.push(normalizeCandidate(command, 'env:TOOLKNIT_LIBREOFFICE_PATH'));
+    }
+  }
+  for (const directory of ['/Applications', path.join(os.homedir(), 'Applications')]) {
+    candidates.push(normalizeCandidate(path.join(directory, 'LibreOffice.app', appSoffice), 'macos-app'));
+  }
+  const homebrew = process.arch === 'arm64' ? ['/opt/homebrew/bin', '/usr/local/bin'] : ['/usr/local/bin', '/opt/homebrew/bin'];
+  for (const [directories, source] of [
+    [[...homebrew, '/opt/local/bin'], 'system:package-manager'],
+    [(process.env.PATH || '').split(path.delimiter).filter(directory => path.isAbsolute(directory)), 'PATH']
+  ]) {
+    for (const directory of directories) {
+      for (const name of ['soffice', 'libreoffice']) candidates.push(normalizeCandidate(path.join(directory, name), source));
+    }
+  }
+  return candidates;
+}
+
 function libreOfficeCandidates() {
   const candidates = [];
   const envPath = process.env.TOOLKNIT_LIBREOFFICE_PATH;
-  if (envPath) candidates.push(normalizeCandidate(envPath, 'env:TOOLKNIT_LIBREOFFICE_PATH'));
+  if (envPath && process.platform !== 'darwin') candidates.push(normalizeCandidate(envPath, 'env:TOOLKNIT_LIBREOFFICE_PATH'));
   if (process.platform === 'win32') {
+    const appData = [...new Set([process.env.APPDATA, process.env.LOCALAPPDATA].filter(Boolean))];
+    for (const root of appData) {
+      const office = path.join(root, 'ToolKnit', 'libreoffice', OFFICE_KERNEL_ID);
+      candidates.push(normalizeCandidate(path.join(office, 'runtime', 'program', 'soffice.com'), 'managed-kernel'));
+    }
+    for (const root of [
+      path.join(PROJECT_ROOT, 'src-tauri', 'resources', 'office-kernel'),
+      ...[process.env.LOCALAPPDATA, process.env.ProgramFiles].filter(Boolean)
+        .map(base => path.join(base, 'toolknit-desktop', 'resources', 'office-kernel')),
+    ]) candidates.push(normalizeCandidate(path.join(root, 'runtime', 'program', 'soffice.com'), 'bundled'));
     const programFiles = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean);
     for (const root of programFiles) {
       candidates.push(normalizeCandidate(path.join(root, 'LibreOffice', 'program', 'soffice.com'), 'windows-install'));
       candidates.push(normalizeCandidate(path.join(root, 'LibreOffice', 'program', 'soffice.exe'), 'windows-install'));
     }
-    const localAppData = process.env.LOCALAPPDATA || (process.env.APPDATA ? path.dirname(process.env.APPDATA) : null);
-    if (localAppData) {
-      candidates.push(normalizeCandidate(path.join(localAppData, 'ToolKnit', 'libreoffice', '26.2.5', 'program', 'soffice.com'), 'managed-runtime'));
-      candidates.push(normalizeCandidate(path.join(localAppData, 'ToolKnit', 'libreoffice', '26.2.5', 'program', 'soffice.exe'), 'managed-runtime'));
+    for (const root of appData) {
+      const program = path.join(root, 'ToolKnit', 'libreoffice', '26.2.5', 'program');
+      candidates.push(normalizeCandidate(path.join(program, 'soffice.com'), 'managed-runtime'));
+      candidates.push(normalizeCandidate(path.join(program, 'soffice.exe'), 'managed-runtime'));
     }
     candidates.push(normalizeCandidate(path.resolve(PROJECT_ROOT, '..', '_research', 'runtime-cache', 'libreoffice-26.2.5', 'program', 'soffice.com'), 'dev-runtime-cache'));
     candidates.push(normalizeCandidate('soffice.com', 'PATH'));
   } else if (process.platform === 'darwin') {
-    candidates.push(normalizeCandidate('/Applications/LibreOffice.app/Contents/MacOS/soffice', 'macos-app'));
-    candidates.push(normalizeCandidate('soffice', 'PATH'));
-    candidates.push(normalizeCandidate('libreoffice', 'PATH'));
+    candidates.push(...macLibreOfficeCandidates(envPath));
   } else {
     candidates.push(normalizeCandidate('/usr/bin/soffice', 'linux-system'));
     candidates.push(normalizeCandidate('/usr/bin/libreoffice', 'linux-system'));
@@ -319,6 +354,36 @@ function runProcess(command, args, options = {}) {
   });
 }
 
+export async function resolveLibreOfficeUnoPython(renderer, { signal } = {}) {
+  if (process.platform !== 'darwin') {
+    return path.join(path.dirname(renderer.command), process.platform === 'win32' ? 'python.exe' : 'python3');
+  }
+  const configured = process.env.TOOLKNIT_LIBREOFFICE_PYTHON;
+  const directories = [path.dirname(renderer.command)];
+  if (configured === undefined) {
+    const canonical = await realpath(renderer.command).catch(() => null);
+    if (canonical) directories.push(path.dirname(canonical));
+  }
+  const candidates = configured === undefined
+    ? directories.flatMap(directory => ['python', 'python3'].map(name => path.join(directory, name)))
+    : [configured];
+  for (const candidate of new Set(candidates)) {
+    throwIfAborted(signal);
+    if (!path.isAbsolute(candidate) || candidate.includes('\0')) continue;
+    try {
+      await access(candidate, constants.X_OK);
+      if (!(await stat(candidate)).isFile()) continue;
+      const result = await runProcess(candidate, ['-c', 'import uno, unohelper; uno.getComponentContext()'], {
+        signal, timeoutMs: 5000, cwd: path.dirname(candidate), env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }
+      });
+      if (result.code === 0) return candidate;
+    } catch { throwIfAborted(signal); }
+  }
+  throwIfAborted(signal);
+  throw new ToolKnitError('ENGINE_UNAVAILABLE',
+    'Word conversion requires an externally runnable UNO Python on macOS. Set TOOLKNIT_LIBREOFFICE_PYTHON to a compatible executable.');
+}
+
 async function probeLibreOffice(candidate) {
   if (path.isAbsolute(candidate.command)) {
     try {
@@ -326,6 +391,16 @@ async function probeLibreOffice(candidate) {
       if (metadata.isDirectory()) return null;
     } catch {
       return null;
+    }
+  }
+  if (candidate.source === 'managed-kernel' || candidate.source === 'bundled') {
+    try {
+      const pin = JSON.parse(await readFile(path.join(CLI_ROOT, 'resources/office/runtime.lock.json'), 'utf8'));
+      await validateBundledOffice(path.resolve(path.dirname(candidate.command), '../..'), pin);
+    } catch {
+      if (candidate.source === 'managed-kernel') return null;
+      return { available: false, command: null, source: 'bundled', version: null,
+        message: 'libreoffice-runtime:bundled-integrity' };
     }
   }
   let profileDirectory = null;
@@ -340,12 +415,17 @@ async function probeLibreOffice(candidate) {
       '--version'
     ], { timeoutMs: PROBE_TIMEOUT_MS });
     if (result.code !== 0) return null;
-    const versionText = [result.stdout, result.stderr].filter(Boolean).join('\n') || 'LibreOffice';
+    const versionText = [result.stdout, result.stderr].filter(Boolean).join('\n');
+    const versionLines = versionText.split(/\r?\n/).map(line => line.trim());
+    const version = process.platform === 'darwin'
+      ? versionLines.find(line => /^LibreOffice(?:Dev)? /.test(line))
+      : versionLines[0] || 'LibreOffice';
+    if (!version) return null;
     return {
       available: true,
       command: candidate.command,
-      source: candidate.source,
-      version: versionText.split(/\r?\n/)[0].trim() || 'LibreOffice'
+      source: candidate.source === 'managed-kernel' ? 'managed-runtime' : candidate.source,
+      version
     };
   } catch {
     return null;
@@ -384,7 +464,9 @@ export async function resolveLibreOfficeRuntime() {
       command: null,
       source: null,
       version: null,
-      message: 'LibreOffice runtime was not found. Install LibreOffice or set TOOLKNIT_LIBREOFFICE_PATH to soffice.com/soffice.exe.'
+      message: process.platform === 'darwin'
+        ? 'Install LibreOffice.app or set TOOLKNIT_LIBREOFFICE_PATH to the app bundle or its soffice executable.'
+        : 'LibreOffice runtime was not found. Install LibreOffice or set TOOLKNIT_LIBREOFFICE_PATH to the soffice executable.'
     };
   })();
   libreOfficeRuntimeProbe = { key, promise };

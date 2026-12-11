@@ -58,7 +58,30 @@ const packOutput = execFileSync(process.execPath, [npmCli, 'pack', '--dry-run', 
 });
 const pack = JSON.parse(packOutput)[0];
 const packedFiles = new Set(pack.files.map(file => file.path));
+if (process.platform === 'darwin') {
+  const manifestPath = path.join(cliRoot, 'vendor', 'qpdf', 'macos-runtime-manifest.json');
+  const manifest = await readJson(manifestPath);
+  const architecture = process.env.TOOLKNIT_MACOS_ARCH;
+  assert.equal(manifest.platform, 'darwin');
+  assert.equal(manifest.architecture, architecture, 'staged CLI runtime architecture matches the runner');
+  assert.ok(manifest.qpdf.version.includes('qpdf version'), 'qpdf runtime reports its version');
+  assert.ok(packedFiles.has('vendor/qpdf/qpdf'));
+  assert.ok(packedFiles.has('vendor/qpdf/Frameworks/libqpdf.30.dylib'));
+  assert.ok(packedFiles.has('vendor/qpdf/LICENSE.txt'));
+  assert.ok(packedFiles.has('vendor/qpdf/NOTICE.md'));
+  assert.ok(packedFiles.has('vendor/whisper/whisper-cli'));
+  assert.ok(packedFiles.has('vendor/whisper/LICENSE.txt'));
+  for (const name of manifest.whisper.frameworks) assert.ok(packedFiles.has(`vendor/whisper/${name}`), `Whisper dependency ${name} is packaged`);
+}
 assert.ok(packedFiles.has('resources/office/word-to-pdf.py'), 'Word UNO driver is included in npm packages');
+for (const name of ['word_layout.py', 'word_font_metrics.py', 'word_fields.py']) {
+  assert.ok(packedFiles.has(`resources/office/${name}`), `Word driver dependency ${name} ships in npm packages`);
+}
+for (const name of ['word-watermark-core.js', 'word-watermark-image.js', 'word-encryption-core.js', 'pdf-lib-fontkit.js']) {
+  assert.ok(packedFiles.has(`lib/core/${name}`), `Watermark dependency ${name} ships in npm packages`);
+}
+assert.ok(packedFiles.has('lib/word-watermark.mjs'), 'Word watermark CLI runtime ships in npm packages');
+assert.ok(packedFiles.has('lib/word-encryption.mjs'), 'Word encryption runtime ships in npm packages');
 for (const required of ['README.md', 'LICENSE', 'NOTICE', 'LICENSES/MIT.txt', 'LICENSES/Download-Whisper-MIT.txt', 'package.json', 'npm-shrinkwrap.json', 'toolknit.mjs']) {
   assert.equal(packedFiles.has(required), true, `published CLI package must include ${required}`);
 }

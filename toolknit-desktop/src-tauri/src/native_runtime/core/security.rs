@@ -1,14 +1,85 @@
+#[cfg(test)]
+pub(crate) static TEST_TOOLKNIT_APP_DATA_DIR: std::sync::OnceLock<std::path::PathBuf> =
+    std::sync::OnceLock::new();
+
+#[cfg(feature = "qa-devtools")]
+pub(in crate::native_runtime) static QA_APP_DATA_DIR: std::sync::OnceLock<std::path::PathBuf> =
+    std::sync::OnceLock::new();
+
+// Only the explicit QA build accepts a runtime storage override. Resolve both
+// existing directories before checking containment, including junctions and
+// symlinks, so the QA switch cannot redirect storage outside its test run.
+#[cfg(any(feature = "qa-devtools", test))]
+pub(in crate::native_runtime) fn validate_qa_app_data_dir(
+    requested: &std::path::Path,
+    temporary: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    if !requested.is_absolute() || !temporary.is_absolute() {
+        return Err("QA data directory must be an absolute temporary path".into());
+    }
+    let temporary = temporary.canonicalize().map_err(|_| "QA temporary directory is unavailable")?;
+    let requested = requested.canonicalize().map_err(|_| "QA data directory is unavailable")?;
+    if !requested.is_dir() || !temporary.is_dir() || !requested.starts_with(&temporary) {
+        return Err("QA data directory must stay inside the temporary directory".into());
+    }
+    Ok(requested)
+}
+
+#[cfg(feature = "qa-devtools")]
+pub(in crate::native_runtime) fn qa_app_data_dir_from_env() -> Result<Option<std::path::PathBuf>, String> {
+    std::env::var_os("TOOLKNIT_QA_APP_DATA_DIR")
+        .map(|value| validate_qa_app_data_dir(std::path::Path::new(&value), &std::env::temp_dir()))
+        .transpose()
+}
+
 pub(crate) fn toolknit_app_data_dir() -> Result<std::path::PathBuf, String> {
+    #[cfg(test)]
+    if let Some(path) = TEST_TOOLKNIT_APP_DATA_DIR.get() {
+        return Ok(path.clone());
+    }
+    #[cfg(feature = "qa-devtools")]
+    if let Some(path) = QA_APP_DATA_DIR.get() {
+        return Ok(path.clone());
+    }
     Ok(dirs::data_dir()
         .ok_or("Cannot find AppData folder")?
         .join("ToolKnit"))
 }
 
+#[cfg(test)]
+mod qa_data_directory_tests {
+    use super::*;
+
+    #[test]
+    fn qa_data_override_requires_an_existing_temporary_directory() {
+        let root = crate::test_temp_dir().join(format!("qa-data-directory-{}", std::process::id()));
+        let temporary = root.join("temporary");
+        let inside = temporary.join("app-data");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        assert_eq!(validate_qa_app_data_dir(&inside, &temporary).unwrap(), inside.canonicalize().unwrap());
+        assert_eq!(validate_qa_app_data_dir(&temporary, &temporary).unwrap(), temporary.canonicalize().unwrap());
+        assert!(validate_qa_app_data_dir(&outside, &temporary).is_err());
+        assert!(validate_qa_app_data_dir(&temporary.join("../outside"), &temporary).is_err());
+        assert!(validate_qa_app_data_dir(std::path::Path::new("relative"), &temporary).is_err());
+        assert!(validate_qa_app_data_dir(&temporary.join("missing"), &temporary).is_err());
+        let file = temporary.join("file");
+        std::fs::write(&file, b"not a directory").unwrap();
+        assert!(validate_qa_app_data_dir(&file, &temporary).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(windows)]
 pub(crate) const AI_API_KEY_FILE_NAME: &str = "ai-api-key.dpapi";
+#[cfg(windows)]
 pub(crate) const AI_API_KEY_FILE_HEADER: &[u8] = b"TKDPAPI1";
 pub(crate) const AI_API_KEY_MAX_BYTES: usize = 8 * 1024;
+#[cfg(windows)]
 pub(crate) const AI_API_KEY_FILE_MAX_BYTES: u64 = 64 * 1024;
 
+#[cfg(windows)]
 pub(crate) fn ai_api_key_path() -> Result<std::path::PathBuf, String> {
     Ok(toolknit_app_data_dir()?.join(AI_API_KEY_FILE_NAME))
 }
@@ -122,15 +193,37 @@ pub(crate) fn replace_ai_api_key_file(
 }
 
 #[tauri::command]
-pub(crate) fn store_ai_api_key(mut api_key: String) -> Result<(), String> {
+pub(crate) async fn store_ai_api_key(api_key: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let api_key = zeroize::Zeroizing::new(api_key);
+        let normalized = api_key.trim();
+        validate_ai_api_key(normalized)?;
+        store_platform_ai_api_key(normalized)
+    })
+    .await
+    .map_err(|_| "ai-api-key:write-failed".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn load_ai_api_key() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(load_platform_ai_api_key)
+        .await
+        .map_err(|_| "ai-api-key:read-failed".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn clear_ai_api_key() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(clear_platform_ai_api_key)
+        .await
+        .map_err(|_| "ai-api-key:clear-failed".to_string())?
+}
+
+#[cfg(windows)]
+fn store_platform_ai_api_key(api_key: &str) -> Result<(), String> {
     use std::io::Write;
     use zeroize::Zeroize;
 
-    let normalized = api_key.trim().to_string();
-    api_key.zeroize();
-    validate_ai_api_key(&normalized)?;
-
-    let mut plaintext = normalized.into_bytes();
+    let mut plaintext = api_key.as_bytes().to_vec();
     let protected_result = protect_ai_api_key_bytes(&mut plaintext);
     plaintext.zeroize();
     let mut protected = protected_result?;
@@ -169,8 +262,8 @@ pub(crate) fn store_ai_api_key(mut api_key: String) -> Result<(), String> {
     write_result
 }
 
-#[tauri::command]
-pub(crate) fn load_ai_api_key() -> Result<Option<String>, String> {
+#[cfg(windows)]
+fn load_platform_ai_api_key() -> Result<Option<String>, String> {
     use zeroize::Zeroize;
 
     let path = ai_api_key_path()?;
@@ -201,13 +294,72 @@ pub(crate) fn load_ai_api_key() -> Result<Option<String>, String> {
     Ok(Some(key))
 }
 
-#[tauri::command]
-pub(crate) fn clear_ai_api_key() -> Result<(), String> {
+#[cfg(windows)]
+fn clear_platform_ai_api_key() -> Result<(), String> {
     match std::fs::remove_file(ai_api_key_path()?) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err("ai-api-key:clear-failed".to_string()),
     }
+}
+
+#[cfg(target_os = "macos")]
+const AI_API_KEYCHAIN_SERVICE: &str = "com.toolknit.desktop.ai-provider";
+#[cfg(target_os = "macos")]
+const AI_API_KEYCHAIN_ACCOUNT: &str = "api-key";
+#[cfg(target_os = "macos")]
+const KEYCHAIN_ITEM_NOT_FOUND: i32 = -25300; // Security.framework errSecItemNotFound
+
+#[cfg(target_os = "macos")]
+fn store_platform_ai_api_key(api_key: &str) -> Result<(), String> {
+    security_framework::passwords::set_generic_password(
+        AI_API_KEYCHAIN_SERVICE,
+        AI_API_KEYCHAIN_ACCOUNT,
+        api_key.as_bytes(),
+    )
+    .map_err(|_| "ai-api-key:write-failed".into())
+}
+
+#[cfg(target_os = "macos")]
+fn load_platform_ai_api_key() -> Result<Option<String>, String> {
+    let password = match security_framework::passwords::get_generic_password(
+        AI_API_KEYCHAIN_SERVICE,
+        AI_API_KEYCHAIN_ACCOUNT,
+    ) {
+        Ok(password) => zeroize::Zeroizing::new(password),
+        Err(error) if error.code() == KEYCHAIN_ITEM_NOT_FOUND => return Ok(None),
+        Err(_) => return Err("ai-api-key:read-failed".into()),
+    };
+    let key = std::str::from_utf8(&password).map_err(|_| "ai-api-key:invalid-storage")?;
+    validate_ai_api_key(key)?;
+    Ok(Some(key.to_owned()))
+}
+
+#[cfg(target_os = "macos")]
+fn clear_platform_ai_api_key() -> Result<(), String> {
+    match security_framework::passwords::delete_generic_password(
+        AI_API_KEYCHAIN_SERVICE,
+        AI_API_KEYCHAIN_ACCOUNT,
+    ) {
+        Ok(()) => Ok(()),
+        Err(error) if error.code() == KEYCHAIN_ITEM_NOT_FOUND => Ok(()),
+        Err(_) => Err("ai-api-key:clear-failed".into()),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn store_platform_ai_api_key(_: &str) -> Result<(), String> {
+    Err("ai-api-key:unsupported".into())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn load_platform_ai_api_key() -> Result<Option<String>, String> {
+    Err("ai-api-key:unsupported".into())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn clear_platform_ai_api_key() -> Result<(), String> {
+    Err("ai-api-key:unsupported".into())
 }
 
 #[cfg(all(test, target_os = "windows"))]

@@ -1,0 +1,206 @@
+name: macOS validation
+
+on:
+  push:
+    branches:
+      - main
+      - codex/macos-validation
+      - codex/macos-current-snapshot-validation
+  workflow_dispatch:
+    inputs:
+      build_dmg:
+        description: Build a development DMG for each architecture
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/macos-validation.yml
+      - docs/MACOS_PORT_TODO.zh-CN.md
+      - toolknit-desktop/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    defaults:
+      run:
+        working-directory: toolknit-desktop
+    env:
+      TOOLKNIT_MACOS_TARGET: ${{ matrix.target }}
+      TOOLKNIT_MACOS_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: toolknit-desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable 2026-08-31
+        with:
+          targets: ${{ matrix.target }}
+      - name: Prepare isolated validation paths
+        run: |
+          test "$(uname -m)" = "$TOOLKNIT_MACOS_ARCH"
+          run_dir="$PWD/tmp/test-runs/macos-ci-$TOOLKNIT_MACOS_ARCH"
+          mkdir -p "$run_dir/temp"
+          {
+            printf 'TMPDIR=%s/temp\n' "$run_dir"
+            printf 'CARGO_TARGET_DIR=%s/target\n' "$run_dir"
+            printf 'TOOLKNIT_MACOS_OUTPUT=%s\n' "$run_dir"
+          } >> "$GITHUB_ENV"
+      - name: Verify tool coverage
+        run: node scripts/test-macos-tool-inventory.mjs
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Build the frontend
+        id: frontend
+        run: npm run build
+      - name: Install Playwright browsers
+        run: npm exec -- playwright install webkit chromium
+      - name: Verify developer tools in Playwright WebKit
+        run: node scripts/test-developer-toolbox-webkit.mjs
+      - name: Verify text, calculator and productivity tools in Playwright WebKit
+        if: success() || failure()
+        run: node scripts/test-text-calculator-webkit.mjs
+      - name: Verify platform window contracts
+        if: success() || failure()
+        run: node scripts/test-window-controls-browser.mjs
+      - name: Verify image exports in Playwright WebKit
+        if: success() || failure()
+        run: node scripts/test-image-tools-webkit.mjs
+      - name: Verify PDF exports in Playwright WebKit
+        if: success() || failure()
+        run: node scripts/test-pdf-tools-webkit.mjs
+      - name: Upload browser reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: macos-browser-${{ matrix.arch }}
+          path: |
+            toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-*/report.json
+            toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-*/*.png
+            toolknit-desktop/tmp/test-runs/text-calculator-webkit-*/report.json
+            toolknit-desktop/tmp/test-runs/text-calculator-webkit-*/*.png
+            toolknit-desktop/tmp/test-runs/window-controls-browser-*/browser.json
+            toolknit-desktop/tmp/test-runs/window-controls-browser-*/*.png
+            toolknit-desktop/tmp/test-runs/image-tools-webkit-*/report.json
+            toolknit-desktop/tmp/test-runs/image-tools-webkit-*/*.png
+            toolknit-desktop/tmp/test-runs/pdf-tools-webkit-*/report.json
+            toolknit-desktop/tmp/test-runs/pdf-tools-webkit-*/*.png
+            toolknit-desktop/tmp/test-runs/macos-installed-tools-*/report.json
+            toolknit-desktop/tmp/test-runs/macos-installed-tools-*/native-report.json
+            toolknit-desktop/tmp/test-runs/macos-installed-tools-*/app-stdout.log
+            toolknit-desktop/tmp/test-runs/macos-installed-tools-*/app-stderr.log
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Check native compilation
+        if: always() && !cancelled() && steps.frontend.outcome == 'success'
+        id: native
+        run: |
+          set -o pipefail
+          cargo check --manifest-path src-tauri/Cargo.toml --locked --target "$TOOLKNIT_MACOS_TARGET" 2>&1 \
+            | tee "$TOOLKNIT_MACOS_OUTPUT/cargo-check.log"
+      - name: Upload native compilation log
+        if: always() && !cancelled() && steps.frontend.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: macos-native-log-${{ matrix.arch }}
+          path: toolknit-desktop/tmp/test-runs/macos-ci-${{ matrix.arch }}/cargo-check.log
+          retention-days: 7
+          if-no-files-found: error
+      - name: Stage the matching ONNX Runtime, qpdf and whisper.cpp
+        if: always() && !cancelled() && steps.native.outcome == 'success'
+        id: runtimes
+        run: |
+          runtime="$TOOLKNIT_MACOS_OUTPUT/runtimes"
+          python3 scripts/stage-macos-runtimes.py "$TOOLKNIT_MACOS_ARCH" "$runtime"
+          dylib="$runtime/libonnxruntime.1.22.0.dylib"
+          lipo -verify_arch "$TOOLKNIT_MACOS_ARCH" "$dylib"
+          otool -L "$dylib"
+          python3 -c 'from ctypes import CDLL; import sys; CDLL(sys.argv[1]).OrtGetApiBase' "$dylib"
+          qpdf="$runtime/qpdf-$TOOLKNIT_MACOS_TARGET"
+          install_name_tool -rpath @loader_path/../lib @loader_path/../Frameworks "$qpdf"
+          codesign --force --sign - "$qpdf"
+          python3 scripts/stage-macos-whisper.py "$TOOLKNIT_MACOS_ARCH" "$runtime"
+          export TOOLKNIT_MACOS_QPDF_PATH="$qpdf"
+          export TOOLKNIT_MACOS_QPDF_LIBRARY="$runtime/libqpdf.30.dylib"
+          export TOOLKNIT_MACOS_WHISPER_PATH="$runtime/whisper/MacOS/whisper-cli-$TOOLKNIT_MACOS_TARGET"
+          export TOOLKNIT_MACOS_WHISPER_FRAMEWORKS="$runtime/whisper/Frameworks"
+          npm run test:cli-package
+      - name: Build development DMG
+        if: always() && !cancelled() && steps.runtimes.outcome == 'success' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_dmg))
+        id: dmg
+        run: |
+          npm run tauri build -- --ci --target "$TOOLKNIT_MACOS_TARGET" --bundles app,dmg --no-sign \
+            --config "$TOOLKNIT_MACOS_OUTPUT/runtimes/tauri-runtime.conf.json" -- --locked --features qa-devtools
+          mkdir -p "$TOOLKNIT_MACOS_OUTPUT/dmg"
+          bundle_dir="$CARGO_TARGET_DIR/$TOOLKNIT_MACOS_TARGET/release/bundle/dmg"
+          mount="$TOOLKNIT_MACOS_OUTPUT/mount"
+          mkdir -p "$mount"
+          source_pdf="$TOOLKNIT_MACOS_OUTPUT/input.pdf"
+          node --input-type=module -e '
+            import { writeFile } from "node:fs/promises";
+            import { PDFDocument } from "pdf-lib";
+            const pdf = await PDFDocument.create();
+            pdf.addPage();
+            await writeFile(process.argv[1], await pdf.save());
+          ' "$source_pdf"
+          for image in "$bundle_dir"/*.dmg; do
+            hdiutil verify "$image"
+            hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount"
+            trap 'hdiutil detach "$mount"' EXIT
+            apps=("$mount"/*.app)
+            test "${#apps[@]}" = 1
+            contents="${apps[0]}/Contents"
+            executable="$(plutil -extract CFBundleExecutable raw -o - "$contents/Info.plist")"
+            test "$(plutil -extract LSMinimumSystemVersion raw -o - "$contents/Info.plist")" = "15.0"
+            lipo -verify_arch "$TOOLKNIT_MACOS_ARCH" "$contents/MacOS/$executable"
+            lipo -verify_arch "$TOOLKNIT_MACOS_ARCH" "$contents/Frameworks/libonnxruntime.1.22.0.dylib"
+            test -s "$contents/Resources/licenses/onnxruntime/LICENSE"
+            test -s "$contents/Resources/licenses/onnxruntime/ThirdPartyNotices.txt"
+            test -s "$contents/Resources/licenses/qpdf/LICENSE.txt"
+            test -s "$contents/Resources/licenses/qpdf/NOTICE.md"
+            test -s "$contents/Resources/licenses/whisper/LICENSE"
+            lipo -verify_arch "$TOOLKNIT_MACOS_ARCH" "$contents/MacOS/whisper-cli"
+            lipo -verify_arch "$TOOLKNIT_MACOS_ARCH" "$contents/Frameworks/libwhisper.dylib"
+            "$contents/MacOS/whisper-cli" --version
+            python3 -c 'from pathlib import Path; from runpy import run_path; import sys; run_path("scripts/stage-macos-whisper.py")["check_library"](Path(sys.argv[1]))' "$contents/Frameworks"
+            qpdf="$contents/MacOS/qpdf"
+            lipo -verify_arch "$TOOLKNIT_MACOS_ARCH" "$qpdf"
+            "$qpdf" --version
+            "$qpdf" "$source_pdf" --encrypt synthetic-input synthetic-owner 256 -- "$TOOLKNIT_MACOS_OUTPUT/encrypted.pdf"
+            "$qpdf" --password=synthetic-input --decrypt "$TOOLKNIT_MACOS_OUTPUT/encrypted.pdf" "$TOOLKNIT_MACOS_OUTPUT/decrypted.pdf"
+            "$qpdf" --check "$TOOLKNIT_MACOS_OUTPUT/decrypted.pdf"
+            node scripts/qa-macos-installed-tools.mjs "$image" "$TOOLKNIT_MACOS_ARCH"
+            hdiutil detach "$mount"
+            trap - EXIT
+            cp "$image" "$TOOLKNIT_MACOS_OUTPUT/dmg/"
+          done
+          cd "$TOOLKNIT_MACOS_OUTPUT/dmg"
+          shasum -a 256 -- *.dmg > SHA256SUMS
+      - name: Upload development DMG
+        if: always() && !cancelled() && steps.dmg.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: macos-development-${{ matrix.arch }}
+          path: toolknit-desktop/tmp/test-runs/macos-ci-${{ matrix.arch }}/dmg/
+          retention-days: 7
+          if-no-files-found: error

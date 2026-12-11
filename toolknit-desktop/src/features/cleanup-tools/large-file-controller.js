@@ -1,10 +1,11 @@
+import { reportFeatureFailure } from '../../platform/feature-diagnostics.js';
 import { createLifecycleScope } from '../../app/tool-lifecycle.js';
 import { createModalSession } from '../../app/modal-runtime.js';
 import { onLangChange as defaultOnLangChange, t as defaultTranslate } from '../../i18n.js';
 import { loadTauriDialog, tauriCorePromise } from '../../platform/tauri-runtime.js';
 import { formatFileSize } from '../../shared/file-size.js';
 import { enhanceToolSelect } from '../../tool-custom-select.js';
-import { createIcons, icons } from 'lucide';
+import { createIcons, icons } from '../../shared/icons.js';
 import { escapeAttr, escapeHtml } from '../../shared/html.js';
 import {
   applyCleanupAiBatch,
@@ -36,6 +37,7 @@ export function createLargeFileCleanupController({
   notify = (message, options) => globalThis.window?.showToast?.(message, options),
   documentRef = globalThis.document,
   windowRef = globalThis.window,
+  isMac = isTauri && /Macintosh/.test(windowRef?.navigator?.userAgent || ''),
   storage = globalThis.localStorage,
   tauriCore = tauriCorePromise,
   loadDialog = loadTauriDialog
@@ -66,6 +68,8 @@ const scanStats = document.getElementById('largeFileCleanupScanStats');
 const filterControls = [riskFilter, categoryFilter].map(enhanceToolSelect).filter(Boolean);
 filterControls.forEach(control => lifecycle.use(() => control.dispose()));
 const copy = (key, args) => t(`home.cleanupLargeFilesPage.${key}`, args);
+const isHomeScope = path => isMac && path === '/';
+const platformCopy = (key, args) => copy(isMac ? `${key}Mac` : key, args);
 let scanId = '';
 let resultStats = null;
 let aiAbort = null;
@@ -103,6 +107,17 @@ const largeFileCleanupDriveRootDesc = document.getElementById('largeFileCleanupD
 const largeFileCleanupDriveRootAck = document.getElementById('largeFileCleanupDriveRootAck');
 const largeFileCleanupDriveRootCancel = document.getElementById('largeFileCleanupDriveRootCancel');
 const largeFileCleanupDriveRootConfirm = document.getElementById('largeFileCleanupDriveRootConfirm');
+if (isMac) {
+  const keys = ['scanSystemDrive', 'safetyTitle', 'safetyDesc', 'deleteSelected', 'deleteSuccessTitle', 'openRecycleBin'];
+  for (const root of [overlay, largeFileCleanupSuccessOverlay]) {
+    for (const key of keys) {
+      root?.querySelectorAll(`[data-i18n="home.cleanupLargeFilesPage.${key}"]`).forEach(element => {
+        element.dataset.i18n += 'Mac';
+        element.textContent = platformCopy(key);
+      });
+    }
+  }
+}
 let largeFileCleanupPlasmaInstance = null;
 let largeFileCleanupRootPath = '';
 let largeFileCleanupMode = 'video';
@@ -256,7 +271,7 @@ async function refreshLargeFileCleanupDriveSpace(path) {
     largeFileCleanupUpdateSummary();
   } catch (error) {
     if (runId !== largeFileCleanupDriveSpaceRunId) return;
-    console.warn('Read cleanup drive space failed:', error);
+    reportFeatureFailure('large-file-cleanup', 'drive-space', error);
     largeFileCleanupSetDriveSpace(null);
     largeFileCleanupUpdateSummary();
   }
@@ -271,7 +286,7 @@ function largeFileCleanupSetFolderLabel(path) {
     return;
   }
   const driveSpaceText = isLargeFileCleanupDriveRoot(value) ? largeFileCleanupDriveSpaceText() : '';
-  const displayPath = displayFilesystemPath(value);
+  const displayPath = isHomeScope(value) ? copy('macHomeFolder') : displayFilesystemPath(value);
   const label = driveSpaceText ? `${largeFileCleanupDriveLabel(value)} · ${driveSpaceText}` : displayPath;
   largeFileCleanupFolder.textContent = label;
   largeFileCleanupFolder.title = label;
@@ -478,7 +493,7 @@ function largeFileCleanupSyncSelectionUi() {
     largeFileCleanupClearBtn.textContent = `${t('home.cleanupLargeFilesPage.clearSelection')} (${selected})`;
   }
   if (largeFileCleanupDeleteBtn) {
-    largeFileCleanupDeleteBtn.textContent = `${t('home.cleanupLargeFilesPage.deleteSelected')} (${selected})`;
+    largeFileCleanupDeleteBtn.textContent = `${platformCopy('deleteSelected')} (${selected})`;
     largeFileCleanupDeleteBtn.disabled = largeFileCleanupBusy || selected === 0;
   }
   largeFileCleanupRenderAiCard();
@@ -619,7 +634,7 @@ async function openLargeFileCleanupCandidateFolder(candidate) {
     const { invoke } = await tauriCore;
     await invoke('open_path', { path: candidate.path });
   } catch (error) {
-    console.error('Open cleanup candidate folder failed:', error);
+    reportFeatureFailure('large-file-cleanup', 'candidate-folder-open', error);
     notify(error?.message || (getLang() === 'zh' ? '打开所在文件夹失败。' : 'Failed to open containing folder.'));
   }
 }
@@ -808,7 +823,7 @@ async function chooseLargeFileCleanupFolder() {
     refreshLargeFileCleanupDriveSpace(largeFileCleanupRootPath);
   } catch (error) {
     if (!isCurrentOpen(owner)) return;
-    console.error('Choose cleanup folder failed:', error);
+    reportFeatureFailure('large-file-cleanup', 'folder-open', error);
     notify(error?.message || (getLang() === 'zh' ? '选择目录失败。' : 'Failed to choose folder.'));
   }
 }
@@ -845,10 +860,11 @@ function closeLargeFileCleanupDriveRootOverlay(result = false) {
 
 function confirmLargeFileCleanupDataDriveRoot(path) {
   const drive = largeFileCleanupDriveLetter(path);
-  if (!drive) return Promise.resolve(true);
+  const home = isHomeScope(path);
+  if (!drive && !home) return Promise.resolve(true);
   const driveLabel = largeFileCleanupDriveLabel(path);
-  const title = t('home.cleanupLargeFilesPage.dataRootConfirmTitle', { drive });
-  const desc = copy(isLargeFileCleanupSystemDriveRoot(path) ? 'systemRootConfirmDesc' : 'dataRootConfirmDesc', { drive: driveLabel });
+  const title = copy(home ? 'macHomeConfirmTitle' : 'dataRootConfirmTitle', { drive });
+  const desc = copy(home ? 'macHomeConfirmDesc' : isLargeFileCleanupSystemDriveRoot(path) ? 'systemRootConfirmDesc' : 'dataRootConfirmDesc', { drive: driveLabel });
   if (largeFileCleanupDriveRootOverlay && largeFileCleanupDriveRootTitle && largeFileCleanupDriveRootDesc) {
     largeFileCleanupDriveRootTitle.textContent = title;
     largeFileCleanupDriveRootDesc.textContent = desc;
@@ -887,12 +903,13 @@ async function largeFileCleanupScan() {
     notify(t('home.cleanupLargeFilesPage.noFolderChosen'));
     return;
   }
-  if (isLargeFileCleanupDriveRoot(args.rootPath)) {
+  const home = isHomeScope(args.rootPath);
+  if (home || isLargeFileCleanupDriveRoot(args.rootPath)) {
     const confirmed = await confirmLargeFileCleanupDataDriveRoot(args.rootPath);
     if (!isCurrentOpen(owner)) return;
     if (args.rootPath !== largeFileCleanupRootPath) return;
     if (!confirmed) {
-      largeFileCleanupSummaryStatus = t('home.cleanupLargeFilesPage.dataRootCancelled');
+      largeFileCleanupSummaryStatus = platformCopy('dataRootCancelled');
       largeFileCleanupUpdateSummary();
       return;
     }
@@ -920,12 +937,12 @@ async function largeFileCleanupScan() {
       rootPath: args.rootPath,
       minSizeMb: args.minSizeMb,
       mode: args.mode,
-      allowSystemDriveRoot: isLargeFileCleanupDriveRoot(args.rootPath),
+      allowSystemDriveRoot: home || isLargeFileCleanupDriveRoot(args.rootPath),
       scanId: currentScanId
     });
     if (runId !== largeFileCleanupScanRunId || !isCurrentOpen(owner)) return;
     resultStats = result;
-    largeFileCleanupRootPath = result?.root_path || args.rootPath;
+    largeFileCleanupRootPath = home ? args.rootPath : result?.root_path || args.rootPath;
     saveLargeFileCleanupFolder(largeFileCleanupRootPath);
     largeFileCleanupMode = result?.mode || args.mode;
     largeFileCleanupSetDriveSpace(result?.drive_space || null);
@@ -947,7 +964,7 @@ async function largeFileCleanupScan() {
     }
   } catch (error) {
     if (runId !== largeFileCleanupScanRunId) return;
-    console.error('Cleanup scan failed:', error);
+    reportFeatureFailure('large-file-cleanup', 'scan', error);
     const friendlyMessage = largeFileCleanupFriendlyError(error);
     largeFileCleanupEmptyMessage = friendlyMessage;
     largeFileCleanupSummaryStatus = t('home.cleanupLargeFilesPage.scanFailedTitle');
@@ -1015,8 +1032,8 @@ async function largeFileCleanupAnalyze() {
             mode: largeFileCleanupMode,
             threshold_mb: Number(largeFileCleanupThreshold?.value || 50) || 50,
             guidance: decisionHelp,
-            scan_scope: isLargeFileCleanupSystemDriveRoot(largeFileCleanupRootPath) ? 'system_drive' : 'selected_folder',
-            protected_policy_version: 'windows-cleanup-v2',
+            scan_scope: isHomeScope(largeFileCleanupRootPath) ? 'home_folder' : isLargeFileCleanupSystemDriveRoot(largeFileCleanupRootPath) ? 'system_drive' : 'selected_folder',
+            protected_policy_version: resultStats?.policy_version,
             items: batch.map(item => ({
               id: item.id,
               name: item.name,
@@ -1046,7 +1063,7 @@ async function largeFileCleanupAnalyze() {
     }
   } catch (error) {
     if (runId !== largeFileCleanupAiRunId) return;
-    console.error('Cleanup AI analysis failed:', error);
+    reportFeatureFailure('large-file-cleanup', 'ai-request', error);
     notify(error?.message || t('home.cleanupLargeFilesPage.aiNeedKey'));
   } finally {
     if (aiAbort === abort) aiAbort = null;
@@ -1071,18 +1088,19 @@ function largeFileCleanupSelectAll(nextSelected) {
 
 function largeFileCleanupFriendlyRecycleError(error) {
   const result = classifyCleanupRecycleError(error);
+  if (isMac && ['recycleFailureUnknown', 'recycleFailureRecycleUnavailable'].includes(result.key)) return platformCopy(result.key);
   return result.key ? t(`home.cleanupLargeFilesPage.${result.key}`) : result.message;
 }
 
 function chooseLargeFileCleanupSystemDrive() {
   if (largeFileCleanupBusyState()) return;
   resetScanResults();
-  largeFileCleanupRootPath = 'C:\\';
+  largeFileCleanupRootPath = isMac ? '/' : 'C:\\';
   largeFileCleanupSetDriveSpace(null);
   saveLargeFileCleanupFolder(largeFileCleanupRootPath);
   largeFileCleanupSetFolderLabel(largeFileCleanupRootPath);
   largeFileCleanupEmptyMessage = '';
-  largeFileCleanupSummaryStatus = t('home.cleanupLargeFilesPage.systemDriveSelected');
+  largeFileCleanupSummaryStatus = platformCopy('systemDriveSelected');
   largeFileCleanupUpdateSummary();
 }
 
@@ -1117,13 +1135,11 @@ async function largeFileCleanupDeleteSelected() {
   if (largeFileCleanupBusyState()) return;
   const selected = largeFileCleanupCandidates.filter(item => largeFileCleanupSelectedPaths.has(item.path));
   if (!selected.length) {
-    notify(getLang() === 'zh' ? '请先勾选要移入回收站的文件。' : 'Please select files before moving them to the Recycle Bin.');
+    notify(platformCopy('recycleSelectFiles'));
     return;
   }
   const selectedBytes = selected.reduce((sum, item) => sum + Number(item?.size_bytes || 0), 0);
-  const confirmMessage = getLang() === 'zh'
-    ? `确定将 ${selected.length} 个文件移入回收站吗？\n\n待释放约 ${formatFileSize(selectedBytes)}，清空回收站后才会真正释放磁盘空间。`
-    : `Move ${selected.length} selected file(s) to the Recycle Bin?\n\nPending release about ${formatFileSize(selectedBytes)}. Disk space is freed only after emptying the Recycle Bin.`;
+  const confirmMessage = platformCopy('recycleConfirm', { count: selected.length, size: formatFileSize(selectedBytes) });
   if (!window.confirm(confirmMessage)) return;
   const owner = openRevision;
   const runId = ++largeFileCleanupDeleteRunId;
@@ -1133,7 +1149,7 @@ async function largeFileCleanupDeleteSelected() {
     if (runId !== largeFileCleanupDeleteRunId || !isCurrentOpen(owner)) return;
     const result = await invoke('move_files_to_recycle_bin', {
       paths: selected.map(item => item.path),
-      scanRoot: largeFileCleanupRootPath,
+      scanRoot: resultStats?.root_path || largeFileCleanupRootPath,
       scanId
     });
     if (runId !== largeFileCleanupDeleteRunId || !isCurrentOpen(owner)) return;
@@ -1143,7 +1159,7 @@ async function largeFileCleanupDeleteSelected() {
     largeFileCleanupSelectedPaths = failedPaths;
     largeFileCleanupRenderTable();
     if (largeFileCleanupSuccessMeta) {
-      largeFileCleanupSuccessMeta.textContent = t('home.cleanupLargeFilesPage.deleteSummary', {
+      largeFileCleanupSuccessMeta.textContent = platformCopy('deleteSummary', {
         moved: Number(result?.moved || 0),
         failed: Number(result?.failed || 0),
         size: formatFileSize(Number(result?.freed_bytes || 0))
@@ -1153,12 +1169,12 @@ async function largeFileCleanupDeleteSelected() {
     if (largeFileCleanupSuccessAnalyzed) largeFileCleanupSuccessAnalyzed.textContent = String(largeFileCleanupAnalyzeCount());
     if (largeFileCleanupSuccessMoved) largeFileCleanupSuccessMoved.textContent = String(Number(result?.moved || 0));
     if (largeFileCleanupSuccessSize) largeFileCleanupSuccessSize.textContent = formatFileSize(Number(result?.freed_bytes || 0));
-    if (largeFileCleanupSuccessFolder) largeFileCleanupSuccessFolder.textContent = t('home.cleanupLargeFilesPage.recycleNextStepValue');
+    if (largeFileCleanupSuccessFolder) largeFileCleanupSuccessFolder.textContent = platformCopy('recycleNextStepValue');
     successModal.open();
   } catch (error) {
     if (runId !== largeFileCleanupDeleteRunId || !isCurrentOpen(owner)) return;
-    console.error('Cleanup delete failed:', error);
-    notify(error?.message || (getLang() === 'zh' ? '移入回收站失败。' : 'Failed to move files to the Recycle Bin.'));
+    reportFeatureFailure('large-file-cleanup', 'recycle-files', error);
+    notify(error?.message || platformCopy('recycleFailed'));
   } finally {
     if (runId !== largeFileCleanupDeleteRunId || !isCurrentOpen(owner)) return;
     largeFileCleanupSetBusy(false);
@@ -1197,8 +1213,8 @@ bind(largeFileCleanupSuccessOpenFolder, 'click', async () => {
     const { invoke } = await tauriCore;
     await invoke('open_recycle_bin');
   } catch (error) {
-    console.error('Open recycle bin failed:', error);
-    notify(getLang() === 'zh' ? '打开回收站失败，请手动从桌面或资源管理器打开。' : 'Failed to open Recycle Bin. Please open it manually.');
+    reportFeatureFailure('large-file-cleanup', 'recycle-bin-open', error);
+    notify(platformCopy('recycleOpenFailed'));
   }
 });
 function closeLargeFileCleanupSuccess() {

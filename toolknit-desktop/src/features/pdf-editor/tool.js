@@ -1,4 +1,4 @@
-import { createIcons, icons } from 'lucide';
+import { createIcons, icons } from '../../shared/icons.js';
 import { initPdfEditorTool as createPdfEditorTool } from './controller.js';
 
 // The editor markup is mounted lazily, after the application's initial Lucide

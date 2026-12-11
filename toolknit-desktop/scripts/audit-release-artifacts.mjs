@@ -24,7 +24,10 @@ const config = JSON.parse(await read('src-tauri/tauri.conf.json'));
 assert.equal(config.version, pkg.version);
 assert.equal(config.build.frontendDist, '../dist');
 assert.ok(config.app.windows.every(window => window.devtools === false));
-assert.deepEqual(config.app.security.capabilities, ['default', 'screenshot-windows', 'desktop-feedback', 'file-search-windows']);
+assert.deepEqual(config.app.security.capabilities, ['default', 'screenshot-windows', 'desktop-feedback', 'file-search-windows', 'recording-toolbar']);
+const recordingToolbar = JSON.parse(await read('src-tauri/capabilities/recording-toolbar.json'));
+assert.deepEqual(recordingToolbar.windows, ['screen-recording-toolbar']);
+assert.deepEqual(recordingToolbar.permissions, ['core:window:allow-start-dragging']);
 const fileSearchCapability = JSON.parse(await read('src-tauri/capabilities/file-search.json'));
 assert.deepEqual(fileSearchCapability.windows, ['file-search-bar','file-search-results','file-search-menu']);
 assert.deepEqual(fileSearchCapability.permissions, ['core:event:allow-listen','core:event:allow-unlisten']);
@@ -87,15 +90,26 @@ for (const file of publicFiles) {
 }
 const nativeResources = [];
 for (const file of config.bundle.resources) {
+  assert.ok(!file.includes('office-kernel'), 'The Office runtime must be downloaded separately');
   const info = await stat(path.resolve(root, 'src-tauri', file));
   assert.ok(info.isFile() && info.size > 0, `Missing bundle resource: ${file}`);
   nativeResources.push({ file, bytes: info.size });
+}
+const bundledTaskbarArchives = {
+  'x64.zip': '7c0007cc1a1a1f6a3124fee3551fc3653a301d3162aeba78ed9ecf4cdd16aea3',
+  'arm64.zip': '1d35f909fad8d6619e0a42a78e221f92f84e98299ad4c0840293ef0343b12f22',
+  'source.zip': '07ed1709e6ca5d4c858a307f56568346fed4837df3bbd8917372505fb3d79f36'
+};
+for (const [suffix, expected] of Object.entries(bundledTaskbarArchives)) {
+  const file = `src-tauri/resources/taskbar-appearance/TranslucentTB-2026.4-${suffix}`;
+  const bytes = await readFile(path.join(root, file));
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), expected, `Unexpected taskbar archive: ${file}`);
 }
 const sourceFiles = listSourceFiles(path.dirname(root))
   .filter(file => /^toolknit-desktop\/(?:src|scripts|cli)\/.*\.(?:m?js|cjs|css|html)$/.test(file));
 const sources = (await Promise.all(sourceFiles.map(file => readFile(path.resolve(root, '..', file), 'utf8')))).join('\n');
 const dependencyReferences = Object.keys(pkg.dependencies).map(name => ({ name, referenced: sources.includes(name) }));
-const report = { version: pkg.version, checkedAt: new Date().toISOString(), devtools: false,
+const report = { version: pkg.version, checkedAt: new Date().toISOString(), devtoolsEnabledAtStartup: false,
   privateSkillFiles: 0, privateMaintenanceArtifacts: 0,
   publicFileCount: publicFiles.length, publicBytes, distFileCount: distFiles.length,
   duplicatePublicFiles: [...hashes.values()].filter(group => group.length > 1), fonts,

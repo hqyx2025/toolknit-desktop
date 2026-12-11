@@ -38,7 +38,40 @@ export function createMainboardDefinition({ t, getLang }) {
     return `<div class="hardware-device-table-wrap"><table class="hardware-device-table mainboard-pci-table"><thead><tr>${headers.map(header => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
+  function renderMac(content, data) {
+    const { board = {}, firmware = {}, security = {}, pci_devices: devices } = data;
+    const sipStatuses = { enabled: 'enabled', disabled: 'disabled', custom: 'sipCustom' };
+    const sip = security.sip_status;
+    const hypervisor = security.hypervisor_available;
+    const systemSection = hardwareOverviewSection(text('hardwarePlatform'), [
+      field(text('manufacturer'), board.manufacturer),
+      field(text('model'), board.model_name),
+      field(text('modelIdentifier'), board.product),
+      field(text('architecture'), board.architecture)
+    ], text('localReadOnly'));
+    const firmwareSection = hardwareOverviewSection(text('macFirmware'), [
+      field(text('systemFirmwareVersion'), firmware.system_firmware_version),
+      field(text('osLoaderVersion'), firmware.os_loader_version)
+    ]);
+    const securitySection = hardwareOverviewSection(text('security'), [
+      field(text('sip'), Object.hasOwn(sipStatuses, sip) ? text(sipStatuses[sip]) : null),
+      field(text('hypervisor'), hypervisor === true ? text('supported') : hypervisor === false ? text('unsupported') : null)
+    ], text('macStatusReadOnly'));
+    const headers = [text('device'), text('vendorId'), text('driverInstalled')];
+    const rows = Array.isArray(devices) && devices.length ? devices.map(device => {
+      const driver = device.driver_installed;
+      const status = driver === true ? text('driverPresent') : driver === false ? text('driverMissing') : null;
+      return `<tr><td>${escapeHtml(value(device.name))}</td><td>${escapeHtml(value(device.vendor_id))}</td><td>${escapeHtml(value(status))}</td></tr>`;
+    }).join('') : `<tr><td colspan="3">${escapeHtml(text(Array.isArray(devices) ? 'notDetected' : 'unavailable'))}</td></tr>`;
+    const pciSection = `<section class="hardware-overview-section"><div class="hardware-overview-section-heading"><h2 class="hardware-overview-section-title">${escapeHtml(text('pciDevices'))}</h2></div>${table(headers, rows)}</section>`;
+    content.innerHTML = `${systemSection}${firmwareSection}${securitySection}${pciSection}`;
+  }
+
   function render(content, data) {
+    if (data?.platform === 'macos') {
+      renderMac(content, data);
+      return;
+    }
     const board = data?.board || {};
     const firmware = data?.firmware || {};
     const security = data?.security || {};

@@ -21,12 +21,17 @@ await mkdir(out,{recursive:true});
 const server=await preview({configFile:false,preview:{host:'127.0.0.1',port:0,open:false}});
 const browser=await chromium.launch({headless:true,...(process.env.TOOLKNIT_TEST_BROWSER?{executablePath:process.env.TOOLKNIT_TEST_BROWSER}:process.env.TOOLKNIT_TEST_BROWSER_CHANNEL?{channel:process.env.TOOLKNIT_TEST_BROWSER_CHANNEL}:{})});
 const errors=[],results=[],url=server.resolvedUrls.local[0];
-async function open(role,theme,width=1400,height=900,dpr=1,{warmMenu=false}={}){
+const defaultDesktop = {
+  bounds: { x: -1400, y: -100, width: 1400, height: 900 },
+  windows: [{ x: -1300, y: -20, width: 800, height: 440 }],
+  monitors: [{ x: -1400, y: -100, width: 1400, height: 900 }]
+};
+async function open(role,theme,width=1400,height=900,dpr=1,{warmMenu=false,desktop=defaultDesktop}={}){
   const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:dpr});
   const page=await context.newPage();page.setDefaultTimeout(10000);
   await page.exposeFunction('__shotResize',async expanded=>page.setViewportSize(expanded?{width:376,height:760}:{width:96,height:96}));
   page.on('pageerror',e=>errors.push(`${role}/${theme}: ${e.message}`));
-  await page.addInitScript(({role,theme,image,warmMenu})=>{
+  await page.addInitScript(({role,theme,image,warmMenu,desktop})=>{
     const strokeRect=CanvasRenderingContext2D.prototype.strokeRect;
     CanvasRenderingContext2D.prototype.strokeRect=function(x,y,width,height){
       if(this.strokeStyle==='#60a5fa'&&width>20&&height>10)window.__textSelection={x,y,width,height};
@@ -155,7 +160,7 @@ async function open(role,theme,width=1400,height=900,dpr=1,{warmMenu=false}={}){
           if(r.action==='menu-dismiss')return null;
           if(r.action==='boot'){
             if(window.__hangCaptureBoot)await new Promise(resolve=>window.__releaseCaptureBoot=resolve);
-            return {context:structuredClone(shared),feedback:{revision:1,kind:'copied',lang:shared.lang},session:window.__captureSession||1,shot,desktop:{bounds:{x:-1400,y:-100,width:1400,height:900},windows:[{x:-1300,y:-20,width:800,height:440}],monitors:[{x:-1400,y:-100,width:1400,height:900}]},...(role==='capture'&&r.binary?{}:{image})};
+            return {context:structuredClone(shared),feedback:{revision:1,kind:'copied',lang:shared.lang},session:window.__captureSession||1,shot,desktop,...(role==='capture'&&r.binary?{}:{image})};
           }
           if(r.action==='metadata')return {context:structuredClone(shared)};
           if(r.action==='expand'){
@@ -169,16 +174,70 @@ async function open(role,theme,width=1400,height=900,dpr=1,{warmMenu=false}={}){
             return 'C:/TestOutput/Screenshots/test.png';
           }
           if(r.action==='ocr')return {text:'Scrambled fallback',lines:[{id:1,text:'Second line',x:50,y:110,width:240,height:24},{id:0,text:'Sample text',x:50,y:50,width:240,height:44}]};
-          if((r.action==='confirm'&&!window.__shotInspectOnly)||r.action==='cancel'||r.action==='pin')window.__shotEmit('screenshot-ended');
+          if((r.action==='confirm'&&!window.__shotInspectOnly)||r.action==='cancel'||r.action==='editor-failed'||r.action==='pin')window.__shotEmit('screenshot-ended');
           return null;
         }
         throw new Error(`Unexpected command: ${command}`);
       }};
-  },{role,theme,image,warmMenu});
+  },{role,theme,image,warmMenu,desktop});
   await page.goto(`${url}screenshot.html?role=${role}`);
   return {page,context};
 }
 try{
+  if (process.env.TOOLKNIT_SHOT_SCOPE !== 'history') {
+    const desktop = {
+      bounds: defaultDesktop.bounds,
+      windows: [],
+      monitors: [
+        { x: -1400, y: -100, width: 700, height: 900 },
+        { x: -700, y: -30, width: 700, height: 750 }
+      ]
+    };
+    const { page, context } = await open('capture', 'light', 1400, 900, 1.25, { desktop });
+    await page.waitForFunction(() => window.__shotCalls.some(call => call.args?.request?.action === 'ready'));
+    await page.mouse.move(610, 290);
+    await page.mouse.down();
+    await page.mouse.move(1100, 455, { steps: 10 });
+    await page.mouse.up();
+    assert.equal(await page.locator('#shotDimensions').textContent(), '490 × 165');
+    const toolbar = await page.locator('#shotToolbar').boundingBox();
+    assert.ok(toolbar && toolbar.x >= 708 && toolbar.x + toolbar.width <= 1392
+      && toolbar.y >= 78 && toolbar.y + toolbar.height <= 812, JSON.stringify(toolbar));
+    const grip = page.locator('#shotToolbarGrip');
+    const handle = await grip.boundingBox();
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(110, 190, { steps: 12 });
+    await page.mouse.up();
+    const moved = await page.locator('#shotToolbar').boundingBox();
+    assert.ok(moved.x >= 8 && moved.x + moved.width <= 692 && moved.y < toolbar.y, JSON.stringify(moved));
+    assert.equal(await grip.getAttribute('data-dragging'), null);
+    assert.equal(await page.locator('#shotDimensions').textContent(), '490 × 165');
+    assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y).id, {
+      x: handle.x + handle.width / 2, y: handle.y + handle.height / 2
+    }), 'shotCanvas');
+    await grip.focus();
+    await page.keyboard.press('ArrowDown');
+    const nudged = await page.locator('#shotToolbar').boundingBox();
+    assert.equal(nudged.y, moved.y + 16);
+    await page.locator('[data-shot-action="rectangle"]').click();
+    assert.equal(await page.locator('[data-shot-action="rectangle"]').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await page.locator('#shotToolbar').boundingBox(), nudged);
+    await page.keyboard.press('Control+c');
+    await page.waitForFunction(() => window.__shotCalls.some(call => call.args?.request?.action === 'confirm'));
+    const request = await page.evaluate(() =>
+      window.__shotCalls.find(call => call.args?.request?.action === 'confirm').args.request);
+    assert.deepEqual(request.origin, [610, 290]);
+    const crop = await loadImage(request.image);
+    assert.deepEqual([crop.width, crop.height], [490, 165]);
+    const cropped = createCanvas(crop.width, crop.height).getContext('2d');
+    cropped.drawImage(crop, 0, 0);
+    for (const x of [650, 1000]) {
+      assert.deepEqual(cropped.getImageData(x - 610, 40, 1, 1).data, ctx.getImageData(x, 330, 1, 1).data);
+    }
+    results.push('simulated offset monitors at DPR 1.25: drag and nudge the toolbar, preserve its position and the exported crop');
+    await context.close();
+  }
   for(const [theme,width,height,dpr]of [['light',1400,900,1],['dark',1400,900,1],['light',740,480,2],['dark',740,480,2]]){
     if(process.env.TOOLKNIT_SHOT_SCOPE==='history')break;
     const {page,context}=await open('capture',theme,width,height,dpr);
@@ -200,7 +259,7 @@ try{
     assert.ok(box.x>=8&&box.y>=8&&box.x+box.width<=width-7&&box.y+box.height<=height-7,JSON.stringify(box));
     if(width===1400)assert.ok(box.width<1000,'toolbar must fit its contents instead of stretching to the screen edge');
     assert.ok(await page.locator('#shotToolbar').evaluate(el=>{
-      const bounds=el.getBoundingClientRect();return [...el.querySelectorAll('button,input')].every(control=>{
+      const bounds=el.getBoundingClientRect();return [...el.querySelectorAll('button,input')].filter(control=>control.getClientRects().length).every(control=>{
         const r=control.getBoundingClientRect();return r.left>=bounds.left&&r.right<=bounds.right&&r.bottom<=bounds.bottom;
       });
     }),'toolbar controls wrap within the available width');
@@ -222,19 +281,29 @@ try{
       return (x,y)=>[...c.getImageData(x-request.origin[0],y-request.origin[1],1,1).data];
     };
     const editorPixel=async(x,y)=>page.locator('#shotCanvas').evaluate((c,[x,y])=>[...c.getContext('2d').getImageData(Math.round(x*c.width/1400),Math.round(y*c.height/900),1,1).data],[x,y]);
-    await page.locator('[data-shot-action="rectangle"]').click();
+    const selectTool=page.locator('[data-shot-action="select"]');
+    const rectangleTool=page.locator('[data-shot-action="rectangle"]');
+    await rectangleTool.click();
     await page.mouse.move(width*.3,height*.25);await page.mouse.down();await page.mouse.move(width*.4,height*.33,{steps:8});await page.mouse.up();
-    assert.equal(await page.locator('[data-shot-action="select"]').getAttribute('aria-pressed'),'true','drawing a shape immediately selects it');
+    assert.equal(await rectangleTool.getAttribute('aria-pressed'),'true','rectangle stays active after drawing');
+    await drawStroke([[600,320],[710,395]]);
+    assert.notDeepEqual((await exportShot())(650,320),[255,255,255,255],'a second drag draws another rectangle');
+    await page.keyboard.press('Control+z');
+    assert.equal(await rectangleTool.getAttribute('aria-pressed'),'true','undo keeps the active tool');
+    await selectTool.click();
     const nonblank=await page.locator('#shotCanvas').evaluate(c=>[...c.getContext('2d').getImageData(0,0,1,1).data]);assert.ok(nonblank[3]>0);
     await drawStroke([[470,250],[500,270]]);
-    const moved=await exportShot();assert.deepEqual(moved(450,270),[239,68,68,255],'new shape moves without reselecting a tool');assert.deepEqual(moved(420,255),[255,255,255,255]);
+    const moved=await exportShot();assert.deepEqual(moved(450,270),[239,68,68,255],'the selection tool moves an existing rectangle');assert.deepEqual(moved(420,255),[255,255,255,255]);
     await page.keyboard.press('Control+z');
     await page.keyboard.press('Control+z');assert.equal(await page.locator('[data-shot-action="redo"]').isEnabled(),true);
     await page.keyboard.press('Control+y');await page.keyboard.press('Control+y');
     await page.mouse.click(500*width/1400,270*height/900);await page.keyboard.press('Delete');
     for(const kind of ['ellipse','arrow']){
-      await page.locator(`[data-shot-action="${kind}"]`).click();await drawStroke([[420,225],[560,297]]);
-      assert.equal(await page.locator('[data-shot-action="select"]').getAttribute('aria-pressed'),'true');await page.keyboard.press('Delete');
+      const shapeTool=page.locator(`[data-shot-action="${kind}"]`);
+      await shapeTool.click();await drawStroke([[420,225],[560,297]]);
+      assert.equal(await shapeTool.getAttribute('aria-pressed'),'true',`${kind} stays active after drawing`);
+      await drawStroke([[600,320],[710,395]]);
+      await page.keyboard.press('Control+z');await page.keyboard.press('Control+z');
     }
     await page.locator('[data-shot-action="brush"]').click();await drawStroke([[400,360],[520,370]]);
     assert.equal(await page.locator('[data-shot-action="brush"]').getAttribute('aria-pressed'),'true','brush remains active for continuous painting');
@@ -269,7 +338,8 @@ try{
     }
     assert.equal(await page.evaluate(()=>window.__shotCalls.filter(c=>c.args?.request?.action==='confirm').length),confirmsBeforeCompare,'keyboard compare must not confirm the screenshot');
     await page.screenshot({path:path.join(out,`capture-toolbar-${theme}-${width}.png`)});
-    await page.locator('[data-shot-action="text"]').click();await page.mouse.click(width*.25,height*.4);
+    const textTool=page.locator('[data-shot-action="text"]');
+    await textTool.click();await page.mouse.click(width*.25,height*.4);
     await page.locator('#shotDialog textarea').fill('A sample annotation with multiple words');
     await page.locator('#shotDialogCopy').click();
     assert.equal(await page.locator('#shotDialog').isVisible(),true,'copy keeps editing open');
@@ -278,10 +348,17 @@ try{
     await page.locator('#shotDialog textarea').fill('Edited text copied live');await page.locator('#shotDialogCopy').click();
     assert.equal(await page.evaluate(()=>window.__shotCalls.filter(c=>c.args?.request?.action==='copy-text').at(-1).args.request.text),'Edited text copied live');
     await page.locator('#shotDialogOk').click();
+    assert.equal(await textTool.getAttribute('aria-pressed'),'true','text stays active after confirming an annotation');
     const longSelection=await page.evaluate(()=>window.__textSelection);
     assert.ok(longSelection.width<600,'ordinary text no longer keeps the remaining crop width');
     await page.locator('.app-toast-close').evaluateAll(buttons=>buttons.forEach(button=>button.click()));
     await page.waitForFunction(()=>document.querySelectorAll('.app-toast').length===0);
+    await page.mouse.click(width*.44,height*.43);
+    assert.equal(await page.locator('#shotDialog textarea').inputValue(),'','the next click opens a new text annotation');
+    await page.locator('#shotDialog textarea').fill('Second annotation');
+    await page.locator('#shotDialogOk').click();
+    await page.locator('#shotCanvas').focus();await page.keyboard.press('Control+z');
+    await selectTool.click();
     await page.mouse.dblclick((longSelection.x+longSelection.width*.3)*width/1400,(longSelection.y+longSelection.height/2)*height/900);
     await page.locator('#shotDialog textarea').fill('中文\n测试');await page.locator('#shotDialogOk').click();
     const shortSelection=await page.evaluate(()=>window.__textSelection);
@@ -316,7 +393,7 @@ try{
       await page.waitForFunction(()=>document.getElementById('shotBusy').hidden);
       const colors=await message.evaluate(el=>{const style=getComputedStyle(el.parentElement);return {background:style.backgroundColor,color:style.color};});
       assert.notEqual(colors.background,colors.color,'feedback remains readable in either theme');
-      if(theme==='dark')assert.equal(colors.background,'rgb(25, 25, 25)');
+      if(theme==='dark')assert.equal(colors.background,'rgb(37, 39, 44)');
       assert.ok(await page.locator('[data-shot-action="ai-extract"]').isEnabled(),'failure must restore the toolbar');
     };
     for(const [failure,key]of [
@@ -472,7 +549,7 @@ try{
       await page.waitForFunction(()=>document.getElementById('shotDesktop').getAttribute('src')===null);
       await page.evaluate(()=>{window.__captureSession=205;window.__hangCaptureBoot=true;window.__shotEmit('screenshot-opened',205);});
       await page.waitForFunction(()=>typeof window.__releaseCaptureBoot==='function');
-      await page.waitForFunction(()=>window.__shotCalls.some(c=>c.args?.request?.action==='cancel'&&c.args.request.session===205),null,{timeout:11000});
+      await page.waitForFunction(()=>window.__shotCalls.some(c=>c.args?.request?.action==='editor-failed'&&c.args.request.session===205),null,{timeout:11000});
       const ready=await page.evaluate(()=>window.__shotCalls.filter(c=>c.args?.request?.action==='ready').length);
       await page.evaluate(()=>{window.__hangCaptureBoot=false;window.__captureSession=206;window.__shotEmit('screenshot-opened',206);});
       await page.waitForFunction(n=>window.__shotCalls.filter(c=>c.args?.request?.action==='ready').length===n+1,ready);
@@ -480,10 +557,10 @@ try{
       await page.keyboard.press('Escape');
       await page.waitForFunction(()=>document.getElementById('shotDesktop').getAttribute('src')===null);
     }
-    results.push(`capture ${theme} ${width}x${height} DPR${dpr}: compact toolbar, auto-select/drag shapes, fixed brush/mosaic, stroke pixels, undo/redo, hold compare, ordered OCR, AI success/error Toast, missing key, cancel/late result, provider change, output, reopen`);await context.close();
+    results.push(`capture ${theme} ${width}x${height} DPR${dpr}: compact toolbar, continuous annotation, manual selection, fixed brush/mosaic, stroke pixels, undo/redo, hold compare, ordered OCR, AI success/error Toast, missing key, cancel/late result, provider change, output, reopen`);await context.close();
   }
   for(const theme of ['light','dark']){
-    const {page,context}=await open('viewer',theme,1000,720);
+    const {page,context}=await open('viewer',theme,1000,720,theme==='dark'?2:1);
     await page.locator('#shotZoomValue').waitFor();await page.locator('[data-shot-action="actual"]').click();
     assert.equal(await page.locator('.tool-page-v2-title').count(),0,'viewer must not render the duplicate right-side title');
     assert.match(await page.locator('.tool-page-v2-tag').textContent(),/SCREENSHOT VIEWER/);
@@ -499,17 +576,52 @@ try{
     await page.waitForFunction(()=>window.__shotCalls.some(c=>c.command==='open_path'&&c.args.path==='C:/TestOutput/Screenshots/test.png'));
     assert.ok(await page.locator('#shotViewImage').isVisible(),'revealing a file keeps the viewer open');
     assert.ok(await page.evaluate(()=>!window.__shotCalls.some(c=>c.args?.request?.action==='cancel')),'viewer reveal must not cancel another capture');
-    for(const [vw,vh] of [[480,320],[320,220]]){
+    for(const [vw,vh] of [[781,420],[780,420],[701,360],[480,320],[434,252],[400,240],[320,220],[324,216],[259,172],[216,144]]){
       await page.setViewportSize({width:vw,height:vh});
-      await page.waitForTimeout(60);
+      await page.locator('[data-shot-action="fit"]').click();
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'compact viewer has no horizontal overflow');
-      assert(await page.locator('#shotViewImage').evaluate(n=>parseFloat(n.style.width)>0&&parseFloat(n.style.height)>0),'fit stays positive in tiny work areas');
-      assert(await page.locator('#shotViewerStage').evaluate(n=>n.clientHeight>=60),'compact chrome leaves usable image height');
-      assert(await page.locator('.tk-tool-nav').evaluate(n=>n.getBoundingClientRect().height<=48),'compact viewer keeps navigation in one row');
+      const stage=await page.locator('#shotViewerStage').boundingBox();
+      const image=await page.locator('#shotViewImage').boundingBox();
+      assert(stage.height>=(vh>=220?60:24),`image area remains usable at ${vw}x${vh}`);
+      assert(image.width>=16&&image.height>=16&&image.width<=stage.width&&image.height<=stage.height,`fit keeps the full image visible at ${vw}x${vh}`);
+      const nav=await page.locator('.tk-tool-nav').boundingBox();
+      assert(nav.height<=(vw<=780?48:68),'viewer keeps navigation in one row');
+      const closeInset=await page.locator('.tk-tool-nav').evaluate(nav=>{
+        const close=nav.querySelector('[data-tool-window="close"]');
+        return nav.getBoundingClientRect().right-close.getBoundingClientRect().right-parseFloat(getComputedStyle(nav).paddingRight);
+      });
+      assert(Math.abs(closeInset)<=1,`window controls align to the right edge at ${vw}px (offset ${closeInset}px)`);
       assert.notEqual(await page.locator('#shotZoomValue').textContent(),'0%');
-      for(const action of ['copy','save','close']){
-        const r=await page.locator(`[data-shot-action="${action}"]`).boundingBox();
-        assert(r&&r.y>=0&&r.y+r.height<=vh,`${action} stays reachable in ${vw}x${vh}`);
+      for(const control of await page.locator('#shotViewer button:visible, #shotPin').all()){
+        const r=await control.boundingBox();
+        const identity=await control.getAttribute('aria-label')||await control.getAttribute('title');
+        assert(r&&r.x>=0&&r.y>=0&&r.x+r.width<=vw&&r.y+r.height<=vh,`${identity} stays in bounds at ${vw}x${vh}`);
+        assert(await control.evaluate(el=>{
+          const rect=el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+        }),`${identity} stays clickable at ${vw}x${vh}`);
+      }
+      if(vw===320||vw===216){
+        const [first,second]=await Promise.all((await page.locator('.shot-viewer-controls').all()).map(row=>row.boundingBox()));
+        assert(first.y+first.height<=second.y,'zoom and file controls occupy separate rows');
+        await page.locator('#shotPin').check();
+        await page.locator('#shotPin').uncheck();
+        await page.locator('[data-shot-action="copy"]').click();
+        await page.waitForFunction(()=>window.__shotCalls.some(c=>c.args?.request?.action==='copy'));
+        const toast=page.locator('.shot-viewer-preview .toast-container');
+        await toast.locator('.app-toast').waitFor({state:'visible'});
+        const toastBounds=await toast.boundingBox();
+        const footer=await page.locator('.shot-viewer-footer').boundingBox();
+        assert(toastBounds.y+toastBounds.height<=footer.y,'copy feedback never covers the controls');
+        await toast.locator('.app-toast-close').click();
+        await toast.locator('.app-toast').waitFor({state:'detached'});
+        await page.locator('[data-shot-action="actual"]').click();
+        assert.equal(await page.locator('#shotZoomValue').textContent(),'100%');
+        await page.locator('[data-shot-action="fit"]').click();
+        await page.locator('[data-shot-action="save"]').click();
+        await page.locator('#shotDialogFolder').waitFor({state:'visible'});
+        await page.screenshot({path:path.join(out,`viewer-save-${theme}-${vw}.png`)});
+        await page.locator('#shotDialogOk').click();
       }
       await page.screenshot({path:path.join(out,`viewer-${theme}-${vw}.png`)});
     }
@@ -595,7 +707,7 @@ try{
     assert.equal(unfocusedSearch.outline,'none');assert.equal(unfocusedSearch.shadow,'none');assert.equal(unfocusedSearch.transition,'0s');assert.equal(unfocusedSearch.animation,'none');
     await shelf.page.locator('#shotHistorySearch').fill('no matching synthetic record');
     await shelf.page.locator('#shotHistoryEmpty').waitFor({state:'visible'});
-    assert.equal(await shelf.page.locator('#shotHistorySearchClear svg').evaluate(el=>getComputedStyle(el).color),theme==='light'?'rgb(17, 17, 17)':'rgb(245, 245, 245)');
+    assert.equal(await shelf.page.locator('#shotHistorySearchClear svg').evaluate(el=>getComputedStyle(el).color),theme==='light'?'rgb(25, 25, 25)':'rgb(243, 243, 244)');
     await shelf.page.locator('#shotHistorySearchClear').click();await shelf.page.waitForFunction(()=>document.querySelectorAll('.shot-history-item').length===7);
     assert.equal(await shelf.page.locator('#shotHistorySearch').inputValue(),'');
     assert.equal(await shelf.page.locator('#shotHistorySearchClear').isVisible(),false);
@@ -604,7 +716,7 @@ try{
     await shelf.page.waitForFunction(()=>document.querySelector('[data-tk-page-transition-veil]')?.classList.contains('is-active'));
     const veil=await shelf.page.locator('[data-tk-page-transition-veil]').evaluate(el=>({color:getComputedStyle(el).backgroundColor,rect:el.getBoundingClientRect().toJSON()}));
     const panelRect=await shelf.page.locator('#shotHistoryPanel').boundingBox();
-    assert.equal(veil.color,theme==='light'?'rgb(255, 255, 255)':'rgb(0, 0, 0)');
+    assert.equal(veil.color,theme==='light'?'rgb(255, 255, 255)':'rgb(20, 21, 24)');
     assert.equal(veil.rect.width,panelRect.width);assert.equal(veil.rect.height,panelRect.height);
     await shelf.page.waitForFunction(()=>document.getElementById('shotHistory').dataset.mode==='phrases'&&!document.getElementById('shotHistoryMode').disabled);
     await shelf.page.locator('#shotHistoryTitle').hover();await shelf.page.locator('#shotHistoryMode').hover();await settleTitle();
@@ -980,7 +1092,7 @@ try{
     await feedback.page.waitForFunction(()=>window.__shotCalls.some(c=>c.args?.request?.action==='feedback-ready'));
     await feedback.page.locator('#shotDesktopToast').evaluate(el=>{for(const animation of el.getAnimations()){animation.pause();animation.currentTime=300;}});
     const toastStyle=await feedback.page.locator('#shotDesktopToast').evaluate(el=>({background:getComputedStyle(el).backgroundColor,radius:getComputedStyle(el).borderRadius,shadow:getComputedStyle(el).boxShadow}));
-    assert.equal(toastStyle.background,'rgb(255, 255, 255)');assert.equal(toastStyle.radius,'999px');assert.notEqual(toastStyle.shadow,'none');
+    assert.equal(toastStyle.background,theme==='dark'?'rgb(20, 21, 24)':'rgb(255, 255, 255)');assert.equal(toastStyle.radius,'999px');assert.notEqual(toastStyle.shadow,'none');
     assert.equal(await feedback.page.locator('button').count(),0);
     for(const selector of ['html','body','#screenshotRoot']){
       assert.equal(await feedback.page.locator(selector).evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)',`${selector} must be transparent behind the capsule`);
@@ -993,7 +1105,7 @@ try{
     await feedback.page.evaluate(()=>window.__shotEmit('desktop-feedback',{revision:2,kind:'copied',lang:'zh'}));
     await feedback.page.waitForFunction(()=>window.__shotCalls.some(c=>c.args?.request?.action==='feedback-ready'&&c.args.request.revision===2));
     assert.equal(await feedback.page.locator('#shotDesktopToast').count(),1);
-    results.push(`desktop toast ${theme}: transparent body/corners, white capsule, alpha shadow, no controls, reusable feedback`);await feedback.context.close();
+    results.push(`desktop toast ${theme}: transparent body/corners, themed capsule, alpha shadow, no controls, reusable feedback`);await feedback.context.close();
   }
   assert.deepEqual(errors,[]);console.log(results.join('\n'));
 }finally{

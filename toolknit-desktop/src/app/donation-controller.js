@@ -3,12 +3,15 @@ import { createLifecycleScope } from './tool-lifecycle.js';
 import { createModalSession } from './modal-runtime.js';
 import { saveDonationQr } from './donation-qr-runtime.js';
 import { t } from '../i18n.js';
+import donationTemplate from './templates/donation.html?raw';
+import { mountTrustedTemplate } from './trusted-template-runtime.js';
 
 const JOURNAL_DURATION_MS = 15_000;
 
-export function createDonationController({ openExternalUrl, isTauri = false, notify = () => {} } = {}) {
-  const overlay = document.getElementById('donationOverlay');
-  if (!overlay) return { open() {}, close() {}, dispose() {} };
+export function createDonationController({ openExternalUrl, isTauri = false, notify = () => {}, prepareOverlay = () => {} } = {}) {
+  const overlay = document.getElementById('donationOverlay') || mountTrustedTemplate(donationTemplate)[0];
+  if (!overlay) throw new Error('Missing support page');
+  prepareOverlay(overlay);
 
   const dialog = overlay.querySelector('.donation-dialog');
   const scroll = overlay.querySelector('.donation-scroll');

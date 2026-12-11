@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import { createServer } from 'vite';
 
 const require = createRequire(process.env.TOOLKNIT_TEST_MODULES ? path.join(process.env.TOOLKNIT_TEST_MODULES, 'package.json') : import.meta.url);
 const { chromium } = require('playwright');
-const output = path.resolve('tmp/clipboard-history'); await mkdir(output, { recursive: true });
+const runs = path.resolve('tmp/test-runs');
+await mkdir(runs, { recursive: true });
+const output = await mkdtemp(path.join(runs, 'clipboard-browser-'));
 const harness = `
 import markup from '/src/features/clipboard-history/template.js';
 import { initClipboardHistoryTool } from '/src/features/clipboard-history/tool.js';
@@ -49,7 +51,20 @@ export function setup() {
   };tool.open();
 }
 `;
-const server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false }, plugins: [{ name: 'clipboard-test-harness', resolveId(id) { if (id === '/__clipboard-test.js') return '\0clipboard-test'; }, load(id) { if (id === '\0clipboard-test') return harness; } }], logLevel: 'error' });
+const server = await createServer({
+  server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
+  plugins: [{
+    name: 'clipboard-test-harness',
+    enforce: 'pre',
+    resolveId(id) { if (id === '/__clipboard-test.js') return '\0clipboard-test'; },
+    load(id) { if (id === '\0clipboard-test') return harness; },
+    transform(code, id) {
+      // Vite's development server sends locales as JavaScript modules.
+      if (id.endsWith('/src/i18n.js')) return code.replaceAll(", { with: { type: 'json' } }", '');
+    }
+  }],
+  logLevel: 'error'
+});
 console.log('Clipboard browser: starting fixture server');
 await server.listen();
 const url = `http://127.0.0.1:${server.httpServer.address().port}/`;
@@ -74,7 +89,7 @@ try {
     await entryPage.locator('[data-home-tool="clipboard-history"]').click();
     await entryPage.waitForSelector('#clipboardHistoryOverlay.visible');
     assert.ok(await entryPage.locator('#clipboardToggle').isDisabled());
-    assert.match(await entryPage.locator('#clipboardEmptyTitle').innerText(), /Windows/);
+    await entryPage.waitForFunction(() => /Windows.*macOS/.test(document.querySelector('#clipboardEmptyTitle')?.textContent));
     if (attempt === 0) await entryPage.locator('[data-clipboard-close]').click();
     else await entryPage.keyboard.press('Escape');
     await entryPage.waitForSelector('#clipboardHistoryOverlay.visible', { state: 'hidden' });

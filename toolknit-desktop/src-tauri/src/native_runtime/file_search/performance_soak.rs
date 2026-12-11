@@ -18,7 +18,7 @@ fn settled(index: &Index, expected: usize) {
 fn sustained_search_and_incremental_lifecycle() {
     assert!(!cfg!(debug_assertions),"use --release");
     let seconds=std::env::var("TOOLKNIT_SEARCH_SOAK_SECONDS").ok().and_then(|v|v.parse::<u64>().ok()).unwrap_or(120).clamp(60,3600);
-    let base=std::env::temp_dir().join(format!("toolknit-search-soak-{}",std::process::id()));
+    let base=crate::test_temp_dir().join(format!("toolknit-search-soak-{}",std::process::id()));
     std::fs::create_dir(&base).unwrap();
     struct Cleanup(PathBuf); impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
     let _cleanup=Cleanup(base.clone());

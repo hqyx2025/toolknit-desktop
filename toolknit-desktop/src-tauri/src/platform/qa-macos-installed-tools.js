@@ -1,0 +1,162 @@
+async ({ runId, reportDirectory }) => {
+  const source = location.href;
+  if (window !== window.top || !/^tauri:\/\/localhost(?:\/|\/index\.html)?$/.test(source)) return;
+  const started = Symbol.for('toolknit.qa-macos-installed-tools');
+  if (window[started]) return;
+  window[started] = true;
+
+  const report = { runId, source, userAgent: navigator.userAgent, tools: {} };
+  const overlaySelector = '#developerToolboxOverlay';
+  const input = '[data-dev-input]';
+  const output = '[data-dev-output]';
+  const status = '[data-dev-status]';
+  const query = selector => document.querySelector(selector);
+  const tool = selector => query(`${overlaySelector} ${selector}`);
+  const visible = element => Boolean(element?.getClientRects().length && getComputedStyle(element).visibility === 'visible');
+
+  async function waitFor(check, description, timeout = 4000) {
+    const deadline = performance.now() + timeout;
+    do {
+      const result = check();
+      if (result) return result;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (performance.now() < deadline);
+    throw new Error(`Timed out waiting for ${description}`);
+  }
+
+  function setValue(element, value) {
+    element.value = value;
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function expect(condition, description) {
+    if (!condition) throw new Error(description);
+  }
+
+  async function clickTool(selector) {
+    const control = await waitFor(() => visible(tool(selector)) && tool(selector), selector);
+    control.click();
+  }
+
+  async function expectOutput(expected) {
+    try {
+      await waitFor(() => tool(output)?.value === expected, 'the expected output');
+    } catch {
+      throw new Error(`Expected output ${JSON.stringify(expected)}, received ${JSON.stringify(tool(output)?.value)}`);
+    }
+  }
+
+  async function expectInvalid(value, message) {
+    setValue(tool(input), value);
+    const error = await waitFor(() => tool(`${status}.is-error`), 'the validation error');
+    expect(message.test(error.textContent), `Unexpected validation error: ${error.textContent}`);
+    expect(tool(output).value === '', 'Invalid input left a previous result visible');
+  }
+
+  async function checkFormatting(sample, formatted, invalid, message) {
+    setValue(tool(input), sample);
+    await expectOutput(formatted);
+    await clickTool('[data-json-indent-trigger]');
+    await clickTool('[data-json-indent-option="0"]');
+    await expectOutput(sample);
+    await expectInvalid(invalid, message);
+  }
+
+  async function checkCodec(sample, encoded, invalid, message) {
+    setValue(tool(input), sample);
+    await expectOutput(encoded);
+    await clickTool('[data-codec-direction="decode"]');
+    setValue(tool(input), encoded);
+    await expectOutput(sample);
+    await expectInvalid(invalid, message);
+  }
+
+  const tests = {
+    'json-tools': () => checkFormatting(
+      '{"b":2,"a":["中文",true]}', '{\n  "b": 2,\n  "a": [\n    "中文",\n    true\n  ]\n}', '{"a":', /JSON/
+    ),
+    'xml-tools': () => checkFormatting(
+      '<x:r xmlns:x="urn:toolknit"><x:a>中文</x:a></x:r>',
+      '<x:r xmlns:x="urn:toolknit">\n  <x:a>中文</x:a>\n</x:r>', '<r><a></r>', /XML/
+    ),
+    base64: () => checkCodec('ToolKnit 中文 🧵', 'VG9vbEtuaXQg5Lit5paHIPCfp7U=', '@@@', /Base64/),
+    'url-codec': () => checkCodec('a & b/中文', 'a%20%26%20b%2F%E4%B8%AD%E6%96%87', '%ZZ', /URL/),
+    async uuid() {
+      setValue(tool('[data-uuid-count]'), '3');
+      await clickTool('[data-uuid-generate]');
+      const values = tool(output).value.split('\n');
+      expect(values.length === 3 && new Set(values).size === 3, 'Expected three unique UUIDs');
+      const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      expect(values.every(value => uuidV4.test(value)), 'A generated UUID did not have the v4 format');
+      await clickTool('[data-dev-clear]');
+      await expectOutput('');
+    },
+    async jwt() {
+      const header = '[data-jwt-header]';
+      const payload = '[data-jwt-payload]';
+      setValue(tool(input), 'eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ0b29sa25pdCIsIm5hbWUiOiLkuK3mlocifQ.');
+      await waitFor(() => tool(status)?.textContent === '已解析，未验证签名', 'the decoded JWT status');
+      expect(JSON.stringify(JSON.parse(tool(header).textContent)) === '{"alg":"none","typ":"JWT"}', 'Unexpected JWT header');
+      expect(JSON.stringify(JSON.parse(tool(payload).textContent)) === '{"sub":"toolknit","name":"中文"}', 'Unexpected JWT payload');
+      setValue(tool(input), 'invalid');
+      await waitFor(() => tool(`${status}.is-error`), 'the JWT validation error');
+      expect(tool(header).textContent === '无法解析' && /JWT/.test(tool(payload).textContent), 'Invalid JWT left a previous result visible');
+    }
+  };
+
+  const searchSelector = '#homeToolSearch';
+  const overlayOpen = () => query(overlaySelector)?.getAttribute('aria-hidden') === 'false';
+  const pageErrors = [];
+  const captureError = event => pageErrors.push(String(event.message ?? event.reason));
+  window.addEventListener('error', captureError);
+  window.addEventListener('unhandledrejection', captureError);
+  try {
+    const search = await waitFor(() => {
+      const app = query('.app');
+      const search = query(searchSelector);
+      return app && !app.inert && !query('#appStartupMask') && visible(search) && search;
+    }, 'the desktop home page', 25000);
+    for (const [id, test] of Object.entries(tests)) {
+      const start = performance.now();
+      const result = { passed: false };
+      report.tools[id] = result;
+      try {
+        const title = query(`.audio-list-item[data-tool="${id}"] .audio-list-title`)?.textContent.trim();
+        expect(title, `Tool ${id} is missing from the home catalog`);
+        setValue(search, title);
+        const card = await waitFor(() => {
+          const card = query(`[data-home-tool="${id}"]`);
+          return visible(card) && card;
+        }, `the ${id} search result`);
+        card.click();
+        await waitFor(() => overlayOpen() && visible(tool(`[data-developer-tool="${id}"]`)), `the ${id} tool page`);
+        await test();
+        await clickTool('[data-dev-close]');
+        await waitFor(() => !overlayOpen() && visible(search), 'the return to the home page');
+        result.passed = true;
+      } catch (error) {
+        result.error = error.message;
+        if (overlayOpen()) tool('[data-dev-close]')?.click();
+      } finally {
+        result.durationMs = Math.round(performance.now() - start);
+      }
+    }
+    setValue(search, '');
+  } catch (error) {
+    report.error = error.message;
+  } finally {
+    window.removeEventListener('error', captureError);
+    window.removeEventListener('unhandledrejection', captureError);
+  }
+
+  report.pageErrors = pageErrors;
+  try {
+    await window.__TAURI_INTERNALS__.invoke('write_unique_file_bytes', {
+      directory: reportDirectory,
+      fileName: 'native-report.json',
+      bytes: Array.from(new TextEncoder().encode(JSON.stringify(report, null, 2)))
+    });
+  } catch (error) {
+    console.error('Could not write the installed macOS tools acceptance report.', error);
+  }
+}

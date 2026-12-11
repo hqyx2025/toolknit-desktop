@@ -13,7 +13,7 @@ await mkdir(output, { recursive: true });
 const html = `<!doctype html><html data-tk-auxiliary><head>
 <link rel="stylesheet" href="/src/styles/index.css">
 <link rel="stylesheet" href="/src/tool-custom-select.css">
-<link rel="stylesheet" href="/src/styles/themes/index.css">
+
 </head><body><div id="bgRemovalOverlay"></div><script type="module">
 import { mockIPC, mockWindows } from '/node_modules/@tauri-apps/api/mocks.js';
 mockWindows('main');
@@ -26,7 +26,7 @@ mockIPC(async (cmd, args) => {
   if (cmd === 'get_output_root') return 'C:/synthetic-output';
   if (cmd === 'list_matting_models') return [{id:'modnet', installed:true, current:true, display_name:'MODNet', bytes:25888640}];
   if (cmd === 'plugin:dialog|open') return 'C:/synthetic-image.png';
-  if (cmd === 'read_file_bytes') return png;
+  if (cmd === 'read_file_binary_limited') return Uint8Array.from(png);
   if (cmd === 'segment_image') {
     await new Promise(resolve => { window.finishSegment = resolve; });
     if (window.outcome === 'failure') throw 'matting:backends-failed:gpu=[synthetic];cpu=[synthetic]';
@@ -44,7 +44,7 @@ window.mountTool = () => {
 };
 window.mountTool(); window.ready = true;
 </script></body></html>`;
-const entry = ['/src/styles/index.css', '/src/tool-custom-select.css', '/src/styles/themes/index.css']
+const entry = ['/src/styles/index.css', '/src/tool-custom-select.css', '/src/styles/index.css']
   .map(file => `import '${file}';`).join('\n')
   + html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
 const bundle = await build({configFile:false, logLevel:'error',

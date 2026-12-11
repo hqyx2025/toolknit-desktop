@@ -46,7 +46,7 @@ fn open_path_blocking(path: &str) -> Result<(), String> {
         .canonicalize()
         .map_err(|_| "Path does not exist".to_string())?;
     let is_file = canonical_requested.is_file();
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         if is_file {
             crate::platform::file_location::reveal_file(&canonical_requested)
@@ -55,18 +55,6 @@ fn open_path_blocking(path: &str) -> Result<(), String> {
             crate::platform::file_location::open_directory(&target)
                 .map_err(|_| "Could not open folder".to_string())?;
         }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut command = std::process::Command::new("open");
-        if is_file {
-            command.arg("-R").arg(&canonical_requested);
-        } else {
-            command.arg(&target);
-        }
-        command
-            .spawn()
-            .map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "linux")]
     {
@@ -94,9 +82,13 @@ pub(crate) fn open_recycle_bin() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        Err("Opening the Recycle Bin is currently available on Windows only.".to_string())
+        crate::platform::trash::open()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Err("Opening the recycle location requires Windows or macOS.".to_string())
     }
 }
 
@@ -146,7 +138,7 @@ mod external_open_security_tests {
 
     #[test]
     fn open_path_resolution_requires_an_existing_absolute_path() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::test_temp_dir().join(format!(
             "toolknit-open-folder-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -189,7 +181,7 @@ mod image_color_replace_tests {
     #[test]
     fn smart_and_global_exports_match_the_frontend_fixture() {
         let suffix = hex::encode({ let mut value = [0_u8; 8]; getrandom::getrandom(&mut value).unwrap(); value });
-        let root = std::env::temp_dir().join(format!("toolknit-color-replace-test-{}", suffix));
+        let root = crate::test_temp_dir().join(format!("toolknit-color-replace-test-{}", suffix));
         let output = root.join("output");
         std::fs::create_dir_all(&root).unwrap();
         let input = root.join("fixture.png");
@@ -250,7 +242,7 @@ mod crypto_tool_tests {
     #[test]
     fn tkaes_round_trip_preserves_name_and_rejects_wrong_password() {
         let suffix = hex::encode({ let mut value = [0_u8; 8]; getrandom::getrandom(&mut value).unwrap(); value });
-        let root = std::env::temp_dir().join(format!("toolknit-tkaes-test-{}", suffix));
+        let root = crate::test_temp_dir().join(format!("toolknit-tkaes-test-{}", suffix));
         let encrypted_dir = root.join("encrypted");
         let decrypted_dir = root.join("decrypted");
         let rejected_dir = root.join("rejected");

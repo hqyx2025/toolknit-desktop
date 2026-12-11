@@ -1,6 +1,14 @@
 # Windows 安装与 WebView2 验证
 
-以下为 V3.1 的历史验收记录。V3.2 的卸载/覆盖升级修复和最新隔离验证见 [2026-10-22 升级修复记录](WINDOWS_UPGRADE_REPAIR_20261022.zh-CN.md)。
+## V3.5 验收步骤
+
+1. 在断网且缺少 WebView2 的 Windows 虚拟机中运行安装包，检查安装完成且应用程序与 `WebView2-Setup-Guide.txt` 一起落盘。
+2. 打开 ToolKnit，确认图形界面启动前出现原生提示，并能打开本地指南。 [WebView2 安装指南](../src-tauri/windows/WebView2-Setup-Guide.txt)
+3. 按指南从联网电脑下载 Microsoft Evergreen 独立安装程序，复制到虚拟机并手动安装。保持虚拟机断网，重新启动 ToolKnit 并确认主窗口打开。
+
+## V3.1 历史验收记录
+
+V3.2 的卸载与覆盖升级验证见 [2026-10-22 升级修复记录](WINDOWS_UPGRADE_REPAIR_20261022.zh-CN.md)。
 
 日期：2026-10-14。版本：3.1.0，未发布。修补责任边界为 `src-tauri/windows/installer.nsi`，没有修改应用的 Tauri command、事件、storage key 或版本。
 
@@ -31,7 +39,7 @@
 
 最终矩阵证据：`tmp/installer-native-7d7d7b0e33ba4a7f9d5bffde5464fce9/results.json`；发布门禁日志：`tmp/windows-installer-release-tests.log`。测试文件不提交、不打进安装包；隔离安装与注册表项已清理，编译脚本及日志保留。
 
-## 当前安装包
+## V3.1 验收安装包
 
 路径：`src-tauri/target/release/bundle/nsis/toolknit-desktop_3.1.0_x64-setup.exe`。
 
@@ -43,7 +51,7 @@
 
 微软依据：[WebView2 分发文档](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)、[官方运行时下载页](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section)。
 
-## 干净虚拟机验收
+## V3.1 干净虚拟机验收计划
 
 可以使用 Windows 虚拟机验证。优先选择支持快照与真实重启的 Hyper-V、VMware 或 VirtualBox；Windows Sandbox 适合一次性联网安装冒烟，不能替代持久化的重启/登录场景。
 

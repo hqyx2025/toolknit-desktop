@@ -9,6 +9,48 @@ import { createAutostartRuntime } from '../src/app/autostart-runtime.js';
 import { bindGlobalToolPageChrome } from '../src/shared/tool-page-shell.js';
 import { createHelpCenterRuntime } from '../src/app/help-center-runtime.js';
 import { createSettingsNavigationRuntime } from '../src/app/settings-navigation-runtime.js';
+import { createOutputRuntime } from '../src/app/output-runtime.js';
+import { diagnoseInvoke } from '../src/platform/invoke-diagnostics.js';
+
+{
+  let root = '/Users/toolknit/Downloads/ToolKnit/';
+  const output = createOutputRuntime({ isTauri: true, storage: null,
+    tauriCorePromise: Promise.resolve({ invoke: async command => {
+      if (command === 'get_output_root') return null;
+      if (!root) throw new Error('Cannot access default output folder');
+      return root;
+    } })
+  });
+  assert.equal(await output.getOutputDir('Images/Color Replace'), '/Users/toolknit/Downloads/ToolKnit/Images/Color Replace');
+  assert.equal(output.outputParentFolder('/Users/toolknit/name\\literal.png'), '/Users/toolknit');
+  root = 'C:\\Users\\toolknit\\Downloads\\ToolKnit\\';
+  assert.equal(await output.getOutputDir('Images/Color Replace'), 'C:\\Users\\toolknit\\Downloads\\ToolKnit\\Images\\Color Replace');
+  root = '';
+  await assert.rejects(output.getOutputDir('Images'), /Cannot access default output folder/);
+}
+
+{
+  const reports = [];
+  const privateFailure = 'Cannot write C:\\private\\document.pdf';
+  const result = { files: [
+    { status: 'failed', error: 'word-render:temp-dir-create' },
+    { status: 'failed', error: 'word-render:output-publish' },
+    { status: 'failed', error: privateFailure },
+    { status: 'cancelled', error: 'word-render:cancelled' },
+  ] };
+  const diagnosticInvoke = diagnoseInvoke(async (command, args) => {
+    if (command === 'record_tool_failure') return reports.push(args);
+    if (command === 'convert_word_to_pdf') return result;
+    throw privateFailure;
+  }, () => true);
+  assert.equal(await diagnosticInvoke('convert_word_to_pdf', { password: 'secret' }), result);
+  await assert.rejects(diagnosticInvoke('save_file'), error => error === privateFailure);
+  assert.ok(reports.every(report => /^tk-[a-f0-9-]+$/.test(report.incidentId) && report.durationMs >= 0 && report.action === null));
+  assert.deepEqual(reports.map(({ incidentId, durationMs, action, ...report }) => report), [
+    { operation: 'convert_word_to_pdf', outcome: 'batch-failed', codes: ['word-render:temp-dir-create', 'word-render:output-publish', 'unclassified'] },
+    { operation: 'save_file', outcome: 'rejected', codes: ['unclassified'] },
+  ]);
+}
 
 class FakeElement extends EventTarget {
   constructor(id = '') {
@@ -180,7 +222,7 @@ for (const [linkKey, expectedUrl] of [
 }
 
 const aiElements = [
-  'settingsApiKey', 'apiKeyOverlay', 'apiKeyBack', 'apiKeyInput', 'apiKeyToggle',
+  'settingsApiKey', 'apiKeyOverlay', 'apiKeyBack', 'apiKeyInput',
   'apiKeySave', 'apiKeyClear', 'apiKeyStatus', 'apiKeyDropdown', 'apiKeyDropdownTrigger',
   'apiKeyDropdownMenu', 'apiKeyDropdownValue', 'apiKeyCustomWrap', 'apiKeyCustomUrl',
   'apiKeyCustomModel', 'apiKeyPrivateHttpSwitch', 'aiKeyRequiredOverlay',
@@ -481,45 +523,28 @@ assert.deepEqual(dispatchChromeClick(subpageTarget({ matches: selector => select
   { prevented: false, stopped: false }, 'subpage Back reaches its local handler, not the registered tool close');
 unbindTransitionChrome();
 
-const feedbackRoot = new FakeRoot([new FakeElement('feedbackOverlay'), new FakeElement('lightraysBg')]);
-let feedbackTheme = 'light';
-let themeListener;
-let backgroundsCreated = 0;
-let backgroundsDestroyed = 0;
-const feedbackRuntime = createHelpCenterRuntime({
-  root: feedbackRoot,
-  getTheme: () => feedbackTheme,
-  onThemeChange: listener => { themeListener = listener; return () => { themeListener = null; }; },
-  initLightRays: () => { backgroundsCreated++; return { destroy: () => { backgroundsDestroyed++; } }; }
-});
-await feedbackRuntime.openFeedbackOverlay();
-assert.equal(backgroundsCreated, 0, 'light feedback never starts the hidden WebGL effect');
-feedbackTheme = 'dark';
-themeListener();
-themeListener();
-assert.equal(backgroundsCreated, 1, 'dark feedback starts one effect');
-feedbackTheme = 'light';
-themeListener();
-assert.equal(backgroundsDestroyed, 1, 'switching to light releases the effect');
-await feedbackRuntime.closeFeedbackOverlay();
-feedbackTheme = 'dark';
-themeListener();
-assert.equal(backgroundsCreated, 1, 'a closed page does not restart its effect');
-await feedbackRuntime.openFeedbackOverlay();
-await feedbackRuntime.closeFeedbackOverlay();
-assert.equal(backgroundsDestroyed, 2);
-feedbackRuntime.dispose();
-feedbackRuntime.dispose();
-assert.equal(themeListener, null, 'disposal removes the theme subscription');
+for (const mode of ['light', 'dark']) {
+  const feedbackRoot = new FakeRoot([new FakeElement('feedbackOverlay'), new FakeElement('lightraysBg')]);
+  let backgroundsCreated = 0;
+  const feedbackRuntime = createHelpCenterRuntime({ root: feedbackRoot, getTheme: () => mode,
+    initLightRays: () => { backgroundsCreated++; return { destroy() {} }; } });
+  await feedbackRuntime.openFeedbackOverlay();
+  await feedbackRuntime.closeFeedbackOverlay();
+  await feedbackRuntime.openFeedbackOverlay();
+  assert.equal(backgroundsCreated, 0, 'the unified feedback surface never allocates a hidden WebGL effect');
+  feedbackRuntime.dispose(); feedbackRuntime.dispose();
+}
 
 const legalRoot = new FakeRoot(['legalOverlay', 'legalContentTitle', 'legalTopTag', 'legalContentBody']
   .map(id => new FakeElement(id)));
 const legalSettings = new FakeElement('settingsOverlay');
 legalSettings.classList.add('visible');
 legalSettings.style.zIndex = '50000';
+const legalExternalUrls = [];
 const legalRuntime = createHelpCenterRuntime({
   root: legalRoot,
   settingsOverlay: legalSettings,
+  openExternalUrl: url => legalExternalUrls.push(url),
   getLegalContent: () => ({
     declaration: { title: '程序声明', html: '<p>Declaration</p>' },
     'usage-policy': { title: '使用规范', html: '<p>Policy</p>' }
@@ -532,8 +557,48 @@ assert.equal(legalRoot.getElementById('legalTopTag').textContent, 'ToolKnit Prog
 legalRuntime.showLegalSection('usage-policy');
 assert.equal(legalRoot.getElementById('legalTopTag').textContent, 'ToolKnit Usage Policy');
 assert.equal(legalRoot.getElementById('legalContentTitle').textContent, '使用规范');
+for (const url of ['https://github.com/ZihangDong', 'https://github.com/hqyx2025']) {
+  const click = new Event('click', { cancelable: true });
+  Object.defineProperty(click, 'target', { value: {
+    closest: selector => selector === 'a[data-legal-external][href]' ? { href: url } : null
+  } });
+  legalRoot.getElementById('legalContentBody').dispatchEvent(click);
+  assert.equal(click.defaultPrevented, true, 'developer links use the app external opener');
+  assert.equal(legalExternalUrls.at(-1), url);
+}
 await legalRuntime.closeLegalOverlay();
 legalRuntime.dispose();
+
+for (const [pageId, openPage, closePage, loadOption] of [
+  ['helpOverlay', 'openHelpOverlay', 'closeHelpOverlay', 'loadHelpContent'],
+  ['legalOverlay', 'openLegalOverlay', 'closeLegalOverlay', 'loadHelpStyles']
+]) {
+  const root = makeByIdRoot(['settingsOverlay', pageId]);
+  const settings = root.getElementById('settingsOverlay');
+  const overlay = root.getElementById(pageId);
+  settings.classList.add('visible');
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const runtime = createHelpCenterRuntime({
+    root,
+    settingsOverlay: settings,
+    [loadOption]: () => pending,
+    onShowSettings: () => settings.classList.add('visible')
+  });
+  const oldPage = runtime[openPage]();
+  runtime.endSettingsSession();
+  settings.classList.remove('visible');
+  settings.classList.add('visible');
+  release();
+  await oldPage;
+  assert.equal(overlay.classList.contains('visible'), false, `${pageId} belongs to the retired Settings session`);
+  assert.equal(settings.classList.contains('visible'), true);
+  await runtime[openPage]();
+  assert.equal(overlay.classList.contains('visible'), true, 'a new request still opens the page');
+  await runtime[closePage]();
+  assert.equal(settings.classList.contains('visible'), true);
+  runtime.dispose();
+}
 
 // A homepage has no .visible class; modal close must restore its prior input state.
 {
@@ -632,6 +697,72 @@ await transitionOpening;
 assert.equal(settingsClosed, 1);
 assert.equal(transitionRoot.getElementById('apiKeyOverlay').classList.contains('visible'), true);
 transitionAi.dispose();
+
+for (const { action, outcome, destination } of [
+  { action: 'clear', outcome: 'success', destination: 'reopened' },
+  { action: 'clear', outcome: 'success', destination: 'edited' },
+  { action: 'clear', outcome: 'success', destination: 'same' },
+  { action: 'clear', outcome: 'error', destination: 'reopened' },
+  { action: 'save', outcome: 'error', destination: 'reopened' },
+  { action: 'save', outcome: 'error', destination: 'same' }
+]) {
+  const root = makeByIdRoot(['apiKeyOverlay', 'apiKeyInput', 'apiKeyCustomUrl', 'apiKeyPrivateHttpSwitch',
+    'apiKeyCustomModel', 'apiKeyClear', 'apiKeySave', 'apiKeyStatus']);
+  const metadata = new Map([
+    ['ai_platform', 'custom'], ['ai_custom_url', 'https://example.invalid/v1/chat/completions'],
+    ['ai_custom_model', 'fixture-model'], ['ai_custom_allow_private_http', 'true']
+  ]);
+  let key = 'stored-fixture';
+  let finish;
+  let fail;
+  const pending = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+  const reports = [];
+  let changes = 0;
+  root.addEventListener('toolknit:ai-key-change', () => { changes++; });
+  const runtime = createAiSettingsRuntime({
+    root,
+    storage: {
+      getItem: name => metadata.get(name),
+      setItem: (name, value) => metadata.set(name, value),
+      removeItem: name => metadata.delete(name)
+    },
+    aiKeyStore: {
+      get: async () => key,
+      set: async value => { await pending; key = value; },
+      remove: async () => { await pending; key = ''; }
+    },
+    onError: error => reports.push(error)
+  });
+  await runtime.openApiKeySettings();
+  const button = root.getElementById(action === 'save' ? 'apiKeySave' : 'apiKeyClear');
+  const input = root.getElementById('apiKeyInput');
+  const status = root.getElementById('apiKeyStatus');
+  const privateHttp = root.getElementById('apiKeyPrivateHttpSwitch');
+  button.dispatchEvent(new Event('click'));
+  assert.equal(button.disabled, true);
+  if (destination === 'reopened') {
+    runtime.closeApiKeySettings();
+    await runtime.openApiKeySettings();
+  }
+  if (destination !== 'same') {
+    input.value = 'unsaved-fixture';
+    input.dispatchEvent(new Event('input'));
+  }
+  if (outcome === 'success') finish();
+  else fail(new Error('Fixture storage error'));
+  await new Promise(resolve => setImmediate(resolve));
+  const label = `${action} ${outcome} in a ${destination} form`;
+  const updatesForm = destination === 'same';
+  const cleared = action === 'clear' && outcome === 'success';
+  assert.equal(button.disabled, false, label);
+  assert.equal(changes, Number(cleared), label);
+  assert.equal(reports.length, Number(outcome === 'error'), label);
+  assert.equal(input.value, updatesForm ? (cleared ? '' : 'stored-fixture') : 'unsaved-fixture', label);
+  assert.equal(privateHttp.getAttribute('aria-checked'), cleared && updatesForm ? 'false' : 'true', label);
+  assert.equal(status.textContent, updatesForm ? (cleared ? 'apiKey.cleared' : 'apiKey.errStorage') : '', label);
+  assert.equal(metadata.has('ai_platform'), !cleared, label);
+  runtime.dispose();
+}
 
 // Startup state is native-owned: duplicate clicks, tray changes, errors and late teardown.
 const startupRoot = makeByIdRoot(['autostartToggle', 'autostartStatus']);

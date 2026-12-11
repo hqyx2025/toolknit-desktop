@@ -1,3 +1,5 @@
+import { getLocalStorage } from '../platform/safe-storage.js';
+import { reportFeatureFailure } from '../platform/feature-diagnostics.js';
 import { createLifecycleScope } from './tool-lifecycle.js';
 
 const HOME_LINKS = Object.freeze({
@@ -21,14 +23,14 @@ const GITHUB_RESPONSE_MAX_BYTES = 512 * 1024;
 /** Owns validated external navigation and non-blocking homepage GitHub metrics. */
 export function createExternalLinksRuntime({
   root = globalThis.document,
-  storage = globalThis.localStorage,
+  storage = getLocalStorage(),
   windowRef = globalThis.window,
   isTauri = false,
   tauriCorePromise,
   readResponseTextLimited,
   translate = key => key,
   onOpenHelp = () => {},
-  onError = error => console.warn('External links runtime:', error)
+  onError = error => reportFeatureFailure('external-links', 'open', error)
 } = {}) {
   const scope = createLifecycleScope({ onError });
   const bindEvent = (target, type, listener, options) => target?.addEventListener
