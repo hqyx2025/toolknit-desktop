@@ -43,6 +43,8 @@
 
 运行 [48600190974](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48600190974) 已通过 Intel DMG 构建、镜像校验、Whisper CLI 加载和 qpdf 加解密检查。安装版 App 未在 90 秒内完成原生验收报告写入，报告完成门槛和 smoke 明细写入时机不足以区分仍在执行与失败。现改为首页就绪后及每个工具场景结束后增量写入 `native-report.json`，并以 `complete: true` 标记 93 项 smoke 和 7 个功能场景都已结束；Node 验收端等待此标记，最长 15 分钟。该修复的静态检查及 PDF 页码核心、工具契约、QA 注入契约检查已通过。一个旧版 `test-qa-devtools.mjs` 检查因当前配置额外包含 `core:path:allow-resolve-directory` 而失败，待确认是否与 macOS 验收改动无关。新 DMG 上的复验尚未运行，安装版验收仍为 **0／93**。
 
+修复提交 `496f123` 的 [双架构 macOS 验证运行](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48607573871) 中，Intel 的前端、WebKit、`cargo check` 和运行时暂存均通过，DMG 构建／安装验收步骤仍以退出码 1 结束。该步骤运行约 26 分钟，未产出可分发 DMG。GitHub 已生成 `macos-dmg-log-x86_64` 和 `macos-installed-acceptance-x86_64` 制品，但其内容尚未取回，具体失败原因未确认；在读取日志前不据此判定报告增量写入修复是否有效。Apple Silicon job 仍排队，尚无架构验收结果。当前安装版验收仍为 **0／93**。
+
 | 范围 | 已复现的结果 | 证据与待验收项 |
 | --- | --- | --- |
 | `json-tools`、`xml-tools`、`base64`、`url-codec`、`uuid`、`jwt` | Windows 上的 Playwright WebKit 26.5 四次逐项通过主流程和异常用例 | `toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-9EkQzN/report.json`。Mac 安装版及系统剪贴板待测 |
