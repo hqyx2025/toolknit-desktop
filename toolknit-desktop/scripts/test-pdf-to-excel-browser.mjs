@@ -66,8 +66,16 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(url);
-  await page.locator('.audio-list-item[data-tool="pdf-to-excel"]').first().evaluate(node => node.click());
-  await page.waitForSelector('#pdfToExcelOverlay.visible');
+  const launcher = page.locator('.audio-list-item[data-tool="pdf-to-excel"]').first();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await launcher.evaluate(node => node.click());
+    try {
+      await page.waitForSelector('#pdfToExcelOverlay.visible', { timeout: 2000 });
+      break;
+    } catch (error) {
+      if (attempt === 4) throw error;
+    }
+  }
   await page.waitForFunction(() => {
     const veil = document.querySelector('[data-tk-page-transition-veil]');
     return !veil || getComputedStyle(veil).visibility === 'hidden';
