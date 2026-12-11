@@ -45,6 +45,8 @@
 
 修复提交 `496f123` 的 [双架构 macOS 验证运行](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48607573871) 中，Intel 的前端、WebKit、`cargo check` 和运行时暂存均通过，DMG 构建／安装验收步骤仍以退出码 1 结束。该步骤运行约 26 分钟，未产出可分发 DMG。GitHub 已生成 `macos-dmg-log-x86_64` 和 `macos-installed-acceptance-x86_64` 制品，但其内容尚未取回，具体失败原因未确认；在读取日志前不据此判定报告增量写入修复是否有效。Apple Silicon job 仍排队，尚无架构验收结果。当前安装版验收仍为 **0／93**。
 
+运行 [48713513319](https://github.com/hqyx2025/toolknit-desktop/actions/runs/48713513319) 的 ARM64 DMG 已完成构建并进入安装版验收，日志显示首次启动时发布公告覆盖主界面，`.app` 保持 `inert`，93 项入口均无法完成返回，`native-report.json` 在 `complete: false` 时被总时限终止。Intel job 随后因 45 分钟上限取消。现已在原生验收脚本中先等待并确认 V3.5 发布公告，再开始 93 项 smoke；待新双架构运行确认。
+
 | 范围 | 已复现的结果 | 证据与待验收项 |
 | --- | --- | --- |
 | `json-tools`、`xml-tools`、`base64`、`url-codec`、`uuid`、`jwt` | Windows 上的 Playwright WebKit 26.5 四次逐项通过主流程和异常用例 | `toolknit-desktop/tmp/test-runs/developer-toolbox-webkit-9EkQzN/report.json`。Mac 安装版及系统剪贴板待测 |

@@ -200,6 +200,22 @@ async ({ runId, reportDirectory }) => {
       const search = query(searchSelector);
       return app && !query('#appStartupMask') && visible(search) && search;
     }, 'the desktop home page', 25000);
+
+    const releaseNotice = query('#releaseAnnouncement');
+    if (releaseNotice) {
+      try {
+        await waitFor(() => releaseNotice.classList.contains('visible') && !releaseNotice.inert,
+          'the release announcement', 5000);
+        const acknowledge = query('#releaseNoticeAcknowledge');
+        await waitFor(() => visible(acknowledge) && !acknowledge.disabled,
+          'the release announcement acknowledgement', 15000);
+        acknowledge.click();
+        await waitFor(() => !releaseNotice.classList.contains('visible')
+          && !query('.app')?.inert, 'the interactive desktop home page', 5000);
+      } catch (error) {
+        if (releaseNotice.classList.contains('visible')) throw error;
+      }
+    }
     report.homeInteractive = !query('.app')?.inert;
     await persistReport();
 
