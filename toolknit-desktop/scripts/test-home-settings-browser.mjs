@@ -70,7 +70,7 @@ async function checkDelayedSettingsNavigation({ link, back, overlay, asset }) {
     await testPage.close();
   }
 }
-const newTools = ['batch-rename','clipboard-history','content-search','disk-space','document-compare','duplicate-file-cleanup','file-search','folder-automation','image-to-pdf','meeting-notes','ocr-editor','pdf-object-remove','pdf-redact','pdf-to-ppt','pdf-to-scan','pdf-to-word','quick-launcher','quick-screenshot','screen-recording','subtitle-workbench','table-scan','task-center','tool-workflows','word-to-pdf','xml-tools'];
+const newTools = ['batch-rename','clipboard-history','content-search','disk-space','document-compare','duplicate-file-cleanup','file-search','folder-automation','image-to-pdf','meeting-notes','ocr-editor','pdf-object-remove','pdf-redact','pdf-to-excel','pdf-to-ppt','pdf-to-scan','pdf-to-word','quick-launcher','quick-screenshot','screen-recording','subtitle-workbench','table-scan','task-center','tool-workflows','word-to-pdf','xml-tools'];
 const releaseGroups = ['3.5', '3.4', '3.3', '3.2'];
 const releaseHeadings = releaseGroups.map(version => `V${version}`);
 const expandNewFeatures=async()=>{while(!await page.locator('#homeToolLoadMore').evaluate(node=>node.hidden))await page.locator('#homeToolLoadMoreButton').click();};
@@ -104,7 +104,7 @@ const checkNewFeatures = async () => {
   assert.deepEqual(await visibleTools(), newTools);
   assert.deepEqual(await visibleReleaseGroups(), releaseGroups, 'release groups list newest first');
   assert.equal(await page.locator('#homeToolGrid [data-release-version="3.5"] [data-home-tool="screen-recording"]').count(), 1);
-  assert.equal(await page.locator('#homeToolGrid [data-release-version="3.5"] [data-home-tool]').count(), 1);
+  assert.deepEqual(await page.locator('#homeToolGrid [data-release-version="3.5"] [data-home-tool]').evaluateAll(nodes => nodes.map(node => node.dataset.homeTool)), ['pdf-to-excel', 'screen-recording']);
   assert.deepEqual(await page.locator('#homeToolGrid [data-release-version="3.4"] [data-home-tool]').evaluateAll(nodes => nodes.map(node => node.dataset.homeTool)), ['pdf-object-remove','pdf-to-ppt','pdf-redact','ocr-editor','table-scan','subtitle-workbench','meeting-notes','quick-launcher','content-search','document-compare','folder-automation','batch-rename','task-center','tool-workflows','disk-space','xml-tools']);
   assert.deepEqual(await page.locator('#homeToolGrid [data-release-version="3.3"] [data-home-tool]').evaluateAll(nodes => nodes.map(node => node.dataset.homeTool)), ['word-to-pdf', 'file-search']);
   assert.deepEqual(await page.locator('#homeToolGrid [data-release-version="3.2"] [data-home-tool]').evaluateAll(nodes => nodes.map(node => node.dataset.homeTool)),
@@ -114,7 +114,7 @@ const checkNewFeatures = async () => {
   assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-subtitle').allTextContents(), english
     ? ['Planned update', 'Current version', 'Previous version', 'Previous version']
     : ['计划更新', '当前版本', '往期版本', '往期版本']);
-  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-count').allTextContents(), english ? ['1 tool', '16 tools', '2 tools', '6 tools'] : ['1 项工具', '16 项工具', '2 项工具', '6 项工具']);
+  assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-count').allTextContents(), english ? ['2 tools', '16 tools', '2 tools', '6 tools'] : ['2 项工具', '16 项工具', '2 项工具', '6 项工具']);
   assert.equal(await chip.getAttribute('aria-pressed'), 'true');
   assert.equal(await chip.locator('svg').count(), 1, 'new category uses a rendered icon');
   assert.equal(await page.locator('#homeToolLoadMore').evaluate(node => node.hidden), true);
@@ -122,16 +122,17 @@ const checkNewFeatures = async () => {
   assert.equal(await clearSearch.isHidden(), true, 'empty search hides the clear action');
   await search.fill('PDF');
   assert.equal(await clearSearch.isVisible(), true, 'query exposes the clear action');
-  assert.deepEqual(await visibleTools(), ['content-search','image-to-pdf', 'pdf-object-remove', 'pdf-redact', 'pdf-to-ppt', 'pdf-to-scan', 'pdf-to-word', 'tool-workflows', 'word-to-pdf']);
+  assert.deepEqual(await visibleTools(), ['content-search','image-to-pdf', 'pdf-object-remove', 'pdf-redact', 'pdf-to-excel', 'pdf-to-ppt', 'pdf-to-scan', 'pdf-to-word', 'tool-workflows', 'word-to-pdf']);
   assert.deepEqual(await page.locator('#homeToolGrid .tool-result-release-subtitle').allTextContents(), english
-    ? ['Current version', 'Previous version', 'Previous version'] : ['当前版本', '往期版本', '往期版本']);
+    ? ['Planned update', 'Current version', 'Previous version', 'Previous version']
+    : ['计划更新', '当前版本', '往期版本', '往期版本']);
   await search.fill('no-matching-tool-123');
   assert.equal(await page.locator('#homeToolGrid .tool-result-empty').count(), 1);
   await clearSearch.focus(); await page.keyboard.press('Enter');
   assert.equal(await search.inputValue(), '', 'clear resets the query');
   assert.equal(await clearSearch.isHidden(), true, 'clear action hides after reset');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'homeToolSearch', 'focus returns to search');
-  for (const [category, ids] of [['pdf', ['image-to-pdf', 'pdf-to-scan', 'pdf-to-word']], ['creative', ['quick-screenshot']],
+  for (const [category, ids] of [['pdf', ['image-to-pdf', 'pdf-to-excel', 'pdf-to-scan', 'pdf-to-word']], ['creative', ['quick-screenshot']],
     ['hardware', ['clipboard-history']], ['clean', ['duplicate-file-cleanup', 'file-search']]]) {
     await page.locator(`[data-home-category="${category}"]`).click();
     const actual = await visibleTools();

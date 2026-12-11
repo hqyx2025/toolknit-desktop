@@ -100,6 +100,12 @@ export const LAZY_TOOL_SPECS = Object.freeze({
     load: () => import('./pdf-to-word/tool.js'),
     init: 'initPdfWordTool'
   }),
+  'pdf-to-excel': Object.freeze({
+    overlayId: 'pdfToExcelOverlay',
+    markup: () => import('./pdf-to-excel/template.js'),
+    load: () => import('./pdf-to-excel/tool.js'),
+    init: 'initPdfToExcelTool'
+  }),
   'pdf-text-markdown': Object.freeze({
     overlayId: 'pdfTextExtractOverlay',
     markup: () => import('./pdf-text-extract/template.html?raw'),

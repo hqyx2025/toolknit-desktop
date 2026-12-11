@@ -1,11 +1,12 @@
 import { createCaptureWorkspace, appendBox } from './workspace.js';
 import { buildTableWorkbook, columnName, readTable } from './table.js';
+import { MAX_TABLE_CELL_LENGTH } from './table-limits.js';
+import { PDF_TO_EXCEL_MAX_INPUT_BYTES } from '../pdf-to-excel/limits.js';
 import './capture.css';
 
-const maxCellLength = 32767;
-
-export function initTableScanTool(context) {
-  return createCaptureWorkspace(context, 'table-scan', api => {
+export function initTableScanTool(context, { toolId = 'table-scan', extractPdfText = false } = {}) {
+  const prefix = extractPdfText ? 'pdfExcel' : 'table';
+  return createCaptureWorkspace(context, toolId, api => {
     const { q, tr, event, state, notice, sync, run, save, annotations, clearOutput, ocr, hasOcr } = api;
     const crops = new Map();
     const tables = new Map();
@@ -18,13 +19,14 @@ export function initTableScanTool(context) {
     }
     function controls() {
       const table = tables.get(state.page);
-      q('desktop').hidden = hasOcr;
-      q('recognize').disabled = state.busy || !state.view || !hasOcr;
-      q('recognize').textContent = tr(table ? 'table.recognizeAgain' : 'table.recognize');
+      const hasPdfText = Boolean(extractPdfText && state.source?.pdf);
+      q('desktop').hidden = hasOcr || hasPdfText;
+      q('recognize').disabled = state.busy || !state.view || !(hasOcr || hasPdfText);
+      q('recognize').textContent = tr(table ? `${prefix}.recognizeAgain` : `${prefix}.recognize`);
       q('clearCrop').disabled = state.busy || !crops.has(state.page);
       q('save').disabled = state.busy || !tables.size;
       q('tableLabel').hidden = !table;
-      if (table) q('tableLabel').textContent = tr('table.size', { rows: table.values.length, columns: table.values[0].length });
+      if (table) q('tableLabel').textContent = tr(`${prefix}.size`, { rows: table.values.length, columns: table.values[0].length });
       for (const field of q('grid').querySelectorAll('textarea')) field.readOnly = state.busy;
     }
     function header(value, scope) {
@@ -54,7 +56,7 @@ export function initTableScanTool(context) {
           const field = document.createElement('textarea');
           field.value = value;
           field.rows = Math.min(3, Math.max(1, value.split('\n').length));
-          field.maxLength = maxCellLength;
+          field.maxLength = MAX_TABLE_CELL_LENGTH;
           field.spellcheck = false;
           field.dataset.row = String(rowIndex);
           field.dataset.column = String(column);
@@ -66,18 +68,42 @@ export function initTableScanTool(context) {
       controls();
     }
     function recognize() {
-      if (!state.view || !hasOcr) return;
+      if (!state.view || !(hasOcr || (extractPdfText && state.source?.pdf))) return;
       const page = state.page;
       const table = tables.get(page);
       if (table?.edited && !window.confirm(tr('table.replaceEdits'))) return;
-      return run('table.reading', async (operation, progress) => {
-        const result = await readTable(state.view.canvas, crops.get(page), ocr, operation, progress);
+      return run(`${prefix}.reading`, async (operation, progress) => {
+        let result;
+        if (extractPdfText && state.source?.pdf && !crops.has(page)) {
+          const { readPdfTable } = await import('./pdf-table.js');
+          result = await readPdfTable(state.source.pdf, page + 1, operation);
+        }
+        const hasStructuredPdfText = result?.values?.length > 1 && result.values[0]?.length > 1;
+        const hasUnstructuredScannedText = extractPdfText && state.source?.pdf && !crops.has(page)
+          && !hasStructuredPdfText && result?.hasRasterImages;
+        if (!result?.values?.length || hasUnstructuredScannedText) {
+          if (!hasOcr) {
+            if (!result?.values?.length) throw new Error('capture:ocr-unavailable');
+          } else {
+            try {
+              const ocrResult = await readTable(state.view.canvas, crops.get(page), ocr, operation, progress);
+              operation.check();
+              if (!result?.values?.length || ocrResult.values.some(row => row.some(Boolean))) result = ocrResult;
+            } catch (error) {
+              operation.check();
+              if (!result?.values?.length) throw error;
+            }
+          }
+        }
         operation.check();
+        if (result.values.some(row => row.some(value => value.length > MAX_TABLE_CELL_LENGTH))) {
+          throw new Error('capture:cell-size');
+        }
         tables.set(page, result);
         clearOutput();
         show();
         annotations();
-        notice(result.values.some(row => row.some(Boolean)) ? 'table.recognized' : 'table.noText');
+        notice(result.values.some(row => row.some(Boolean)) ? `${prefix}.recognized` : 'table.noText');
       });
     }
     event('recognize', 'click', recognize);
@@ -116,7 +142,7 @@ export function initTableScanTool(context) {
         if (!row) return;
         line.split('\t').slice(0, row.length - startColumn).forEach((value, index) => {
           const column = startColumn + index;
-          const next = value.slice(0, maxCellLength);
+          const next = value.slice(0, MAX_TABLE_CELL_LENGTH);
           row[column] = next;
           q('grid').querySelector('textarea[data-row="' + (startRow + offset) + '"][data-column="' + column + '"]').value = next;
         });
@@ -126,9 +152,12 @@ export function initTableScanTool(context) {
       notice('table.edited');
     });
     event('save', 'click', () => save({
-      label: 'table.exporting', folder: 'Excel_OCR', suffix: '-table', extension: 'xlsx',
+      label: `${prefix}.exporting`,
+      folder: extractPdfText ? 'PDF_To_Excel' : 'Excel_OCR',
+      suffix: extractPdfText ? '-tables' : '-table',
+      extension: 'xlsx',
       mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      build: () => buildTableWorkbook(tables, page => tr('table.sheet', { page })), done: 'table.saved'
+      build: () => buildTableWorkbook(tables, page => tr(`${prefix}.sheet`, { page })), done: `${prefix}.saved`
     }));
     return {
       reset, sync: controls, show,
@@ -143,7 +172,7 @@ export function initTableScanTool(context) {
         const crop = crops.get(state.page);
         if (crop) appendBox(layer, crop);
         const table = tables.get(state.page);
-        if (!table) return;
+        if (!table?.rows?.length || !table?.columns?.length) return;
         const { rows, columns } = table;
         const left = columns[0];
         const top = rows[0];
@@ -159,5 +188,5 @@ export function initTableScanTool(context) {
         }
       }
     };
-  });
+  }, extractPdfText ? { maxPdfBytes: PDF_TO_EXCEL_MAX_INPUT_BYTES, pdfSizeErrorCode: 'pdf-excel-size' } : undefined);
 }

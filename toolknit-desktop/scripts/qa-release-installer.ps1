@@ -121,7 +121,7 @@ try {
   Launch-Installed 'baseline'
   $sentinel = [guid]::NewGuid().ToString('N')
   $dataFiles = @()
-  foreach ($folder in @((Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'ToolKnit'),(Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.toolknit.desktop'),(Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.toolknit.desktop'))) {
+  foreach ($folder in @((Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'ToolKnit'))) {
     $null = New-Item -ItemType Directory -Path $folder -Force
     $file = Join-Path $folder "installer-upgrade-$sentinel.json"
     [IO.File]::WriteAllText($file, ('{"synthetic":"' + $sentinel + '"}'))

@@ -5495,6 +5495,9 @@
       "pdfWord": "PDF 转 Word",
       "pdfWordDesc": "原生或扫描 PDF 转可编辑 Word",
       "pdfWordMeta": "本地排版 / 可选 AI / DOCX",
+      "pdfToExcel": "PDF 转 Excel",
+      "pdfToExcelDesc": "提取 PDF 表格并导出为可编辑工作簿",
+      "pdfToExcelMeta": "文字提取 / 扫描 OCR / 按页分表",
       "pdfAiMarkdown": "AI PDF 转 Markdown",
       "pdfAiMarkdownDesc": "逐页识别扫描件、表格和复杂版式",
       "pdfAiMarkdownMeta": "视觉识别 / 全文导读 / Markdown 编辑器",
@@ -6298,6 +6301,7 @@
       "error": {
         "type": "请选择 PDF、PNG、JPEG 或 WebP 文件。",
         "size": "文件为空或超过 24 MB。",
+        "pdf-excel-size": "PDF 文件为空或超过 50 MiB 上限。",
         "pages": "最多支持 40 页 PDF。",
         "password": "请先用 PDF 解密工具解密此文件。",
         "dimensions": "页面或图片尺寸超过处理范围。",
@@ -6305,6 +6309,8 @@
         "failed": "处理失败。请检查文件，并重试。",
         "grid": "未找到规则网格。请框选一个表格，确保完整保留外框和清晰的行列边线。",
         "grid-size": "当前表格超过 1,200 个单元格或 50 列，请分区处理。",
+        "cell-size": "单元格超过 Excel 的 32,767 字符限制，请拆分内容后再导出。",
+        "ocr-unavailable": "此页面没有可提取文字。扫描件识别需要可用的本地 OCR。",
         "ocr-result": "本地 OCR 返回了无效结果，请重试。",
         "not-installed": "请先安装本地 OCR 模型。",
         "output-size": "脱敏副本超过 64 MB，请先拆分原文档。",
@@ -6370,6 +6376,23 @@
         "saved": "已导出识别过的页面，每页对应一个工作表。",
         "sheet": "第 {page} 页",
         "desktop": "请在桌面版使用本地 OCR 识别表格。"
+      },
+      "pdfExcel": {
+        "title": "PDF 转 Excel",
+        "intro": "读取 PDF 页面文字或识别扫描表格，逐格校对后导出工作簿。",
+        "empty": "打开含有表格的 PDF。文字型页面可直接提取，扫描页可使用本地 OCR。",
+        "cropHint": "扫描页可框选单个表格，并保留完整外框。文字型 PDF 会按文字位置提取整页内容。",
+        "recognize": "提取本页",
+        "recognizeAgain": "重新提取本页",
+        "reading": "正在提取本页文字或识别表格…",
+        "result": "本页工作表",
+        "gridEmpty": "提取后可在这里校对单元格。逐页提取所需内容后导出 Excel。",
+        "size": "{rows} 行 × {columns} 列",
+        "recognized": "已提取本页内容。请核对单元格。",
+        "save": "导出 Excel",
+        "exporting": "正在生成 Excel 工作簿…",
+        "saved": "已导出所提取页面，每页对应一个工作表。",
+        "sheet": "第 {page} 页"
       }
     },
     "pdfObjectRemove": {

@@ -257,6 +257,8 @@ assert.equal(LAZY_TOOL_SPECS['image-color-replace']?.overlayId, 'imageColorRepla
 assert.match(LAZY_TOOL_SPECS['image-color-replace'].load.toString(), /\.\/image-color-replace\/tool\.js/, 'Image Color Replace must load its feature entry directly');
 assert.equal(LAZY_TOOL_SPECS['excel-to-pdf']?.overlayId, 'excelToPdfOverlay', 'Excel to PDF must be lazy-registered');
 assert.match(LAZY_TOOL_SPECS['excel-to-pdf'].load.toString(), /\.\/excel-to-pdf\/tool\.js/, 'Excel to PDF must load its feature entry directly');
+assert.equal(LAZY_TOOL_SPECS['pdf-to-excel']?.overlayId, 'pdfToExcelOverlay', 'PDF to Excel must be lazy-registered');
+assert.match(LAZY_TOOL_SPECS['pdf-to-excel'].load.toString(), /\.\/pdf-to-excel\/tool\.js/, 'PDF to Excel must load its feature entry directly');
 assert.equal(LAZY_TOOL_SPECS['markdown-editor']?.overlayId, 'markdownEditorOverlay', 'Markdown Editor must be lazy-registered');
 assert.match(LAZY_TOOL_SPECS['markdown-editor'].load.toString(), /\.\/markdown-editor\/tool\.js/, 'Markdown Editor must load its feature entry directly');
 assert.equal(LAZY_TOOL_SPECS['image-crop']?.overlayId, 'imageCropOverlay', 'Image Crop must be lazy-registered');

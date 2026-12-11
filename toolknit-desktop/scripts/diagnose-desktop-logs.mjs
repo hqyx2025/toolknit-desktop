@@ -10,10 +10,12 @@ const value = option => {
   if (!args[index + 1] || args[index + 1].startsWith('--')) throw Error(`Missing value for ${option}`);
   return args[index + 1];
 };
-const folder = path.resolve(value('--log-dir') || (process.platform === 'win32'
-  ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData/Local'), 'com.toolknit.desktop/logs')
-  : process.platform === 'darwin' ? path.join(os.homedir(), 'Library/Logs/com.toolknit.desktop')
-    : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'com.toolknit.desktop/logs')));
+const appDataRoot = process.platform === 'win32'
+  ? process.env.APPDATA || path.join(os.homedir(), 'AppData/Roaming')
+  : process.platform === 'darwin'
+    ? path.join(os.homedir(), 'Library/Application Support')
+    : process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share');
+const folder = path.resolve(value('--log-dir') || path.join(appDataRoot, 'ToolKnit/logs'));
 const incidentId = value('--incident');
 const language = value('--lang') || 'zh';
 if (!['zh', 'en'].includes(language)) throw Error('--lang must be zh or en');

@@ -1,4 +1,5 @@
 import { captureError, makeCanvas, pixelBox, releaseCanvas } from './media.js';
+import { extractOcrTextTable } from './ocr-table.js';
 
 const maxCells = 1200;
 
@@ -109,7 +110,20 @@ export async function readTable(source, crop, ocr, operation, progress) {
   try {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(source, area.x, area.y, area.width, area.height, 0, 0, area.width, area.height);
-    const grid = detectTableGrid(ctx.getImageData(0, 0, area.width, area.height));
+    let grid;
+    try {
+      grid = detectTableGrid(ctx.getImageData(0, 0, area.width, area.height));
+    } catch (error) {
+      if (error?.message !== 'capture:grid') throw error;
+      await ocr.ensure(operation.abort.signal);
+      operation.check();
+      progress(15);
+      const result = await ocr.recognize(canvas.toDataURL('image/png'), operation.abort.signal);
+      operation.check();
+      const table = extractOcrTextTable(result);
+      if (table.values.some(row => row.some(Boolean))) return table;
+      throw error;
+    }
     const rows = intervals(grid.rows);
     const columns = intervals(grid.columns);
     const cells = rows.map(() => columns.map(() => []));

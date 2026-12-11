@@ -40,6 +40,17 @@ pub fn run() {
     app_update::maintain_staging();
     system_cleanup::await_previous_instance_for_elevated_relaunch();
     let mut context = tauri::generate_context!();
+    // Keep desktop app data, local data (including WebView2), and logs under
+    // the same ToolKnit data root. The bundle identifier remains the
+    // installation identity, but no longer selects these paths.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    if std::env::var_os("TOOLKNIT_QA_APP_DATA_DIR").is_none() {
+        let root = dirs::data_dir()
+            .expect("Cannot find roaming AppData folder")
+            .join("ToolKnit");
+        context.config_mut().app.app_directories_override =
+            Some(tauri::utils::config::AppDirectoriesOverride::Root(root));
+    }
     #[cfg(feature = "qa-devtools")]
     if let Some(directory) = qa_app_data_dir_from_env().expect("invalid QA temporary data directory") {
         // Set this before Builder creates any WebViews or plugins. Both

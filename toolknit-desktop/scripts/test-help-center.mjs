@@ -112,6 +112,7 @@ const toolToHelp = new Map([
   ['pdf-to-ppt', 'pdf-to-ppt'],
   ['pdf-to-scan', 'pdf-to-scan'],
   ['pdf-to-word', 'pdf-to-word'],
+  ['pdf-to-excel', 'pdf-to-excel'],
   ['pdf-text-markdown', 'pdf-text-markdown'],
   ['pdf-ai-markdown', 'pdf-ai-markdown'],
   ['quick-screenshot', 'quick-screenshot'],

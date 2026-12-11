@@ -31,6 +31,7 @@ const NEW_FEATURE_VERSIONS = new Map([
   ['file-search', '3.3'],
   ['word-to-pdf', '3.3'],
   ['pdf-to-word', '3.2'],
+  ['pdf-to-excel', PLANNED_FEATURE_VERSION],
   ['image-to-pdf', '3.2'],
   ['pdf-to-scan', '3.2'],
   ['quick-screenshot', '3.2'],

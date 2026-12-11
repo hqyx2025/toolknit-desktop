@@ -5495,6 +5495,9 @@
       "pdfWord": "PDF to Word",
       "pdfWordDesc": "Native or scanned PDF to editable Word",
       "pdfWordMeta": "Local layout / Optional AI / DOCX",
+      "pdfToExcel": "PDF to Excel",
+      "pdfToExcelDesc": "Extract PDF tables into an editable workbook",
+      "pdfToExcelMeta": "Text extraction / Scan OCR / One sheet per page",
       "pdfAiMarkdown": "AI PDF to Markdown",
       "pdfAiMarkdownDesc": "Recognize scanned pages, tables and complex layouts",
       "pdfAiMarkdownMeta": "Vision / Reading guide / Markdown editor",
@@ -6298,6 +6301,7 @@
       "error": {
         "type": "Choose a PDF, PNG, JPEG, or WebP file.",
         "size": "The file is empty or exceeds 24 MB.",
+        "pdf-excel-size": "The PDF is empty or exceeds the 50 MiB limit.",
         "pages": "PDFs can contain up to 40 pages.",
         "password": "Decrypt this file using the PDF decryption tool first.",
         "dimensions": "The page or image exceeds the supported dimensions.",
@@ -6305,6 +6309,8 @@
         "failed": "Processing failed. Check the file and try again.",
         "grid": "No regular grid found. Select a single table with a complete outside border and clear row and column lines.",
         "grid-size": "The table exceeds 1,200 cells or 50 columns. Select a smaller area.",
+        "cell-size": "A cell exceeds Excel's 32,767-character limit. Split the content before exporting.",
+        "ocr-unavailable": "This page has no extractable text. Scanned pages require local OCR.",
         "ocr-result": "Local OCR returned an invalid result. Try again.",
         "not-installed": "Install the local OCR model first.",
         "output-size": "The redacted copy exceeds 64 MB. Split the source document first.",
@@ -6370,6 +6376,23 @@
         "saved": "Exported recognized pages. Each page is a separate worksheet.",
         "sheet": "Page {page}",
         "desktop": "Use the desktop app for local table OCR."
+      },
+      "pdfExcel": {
+        "title": "PDF to Excel",
+        "intro": "Read PDF text or recognize scanned tables, review the cells, and export a workbook.",
+        "empty": "Open a PDF with tables. Text pages can be extracted directly, and scans can use local OCR.",
+        "cropHint": "For a scan, select one table including its outside border. Text PDFs use positioned text from the full page.",
+        "recognize": "Extract this page",
+        "recognizeAgain": "Extract this page again",
+        "reading": "Extracting page text or recognizing the table…",
+        "result": "Page worksheet",
+        "gridEmpty": "Review the extracted cells here. Extract the pages you need before exporting Excel.",
+        "size": "{rows} rows × {columns} columns",
+        "recognized": "Page extracted. Review the cells.",
+        "save": "Export Excel",
+        "exporting": "Creating the Excel workbook…",
+        "saved": "Exported extracted pages, with one worksheet per page.",
+        "sheet": "Page {page}"
       }
     },
     "pdfObjectRemove": {
