@@ -9,13 +9,24 @@ const MIN_SCAN_HEIGHT = 24;
 function textFragments(items) {
   return items.flatMap(item => {
     if (typeof item?.str !== 'string' || !item.str.trim() || !Array.isArray(item.transform)) return [];
-    const x = Number(item.transform[4]);
-    const y = Number(item.transform[5]);
-    const height = Math.abs(Number(item.transform[3])) || Number(item.height) || 10;
+    const [a, b, c, d, x, y] = item.transform;
+    const angle = Math.atan2(b, a);
+    const height = Math.hypot(c, d) || Number(item.height) || 10;
     const width = Number(item.width);
-    if (![x, y, height, width].every(Number.isFinite) || height <= 0 || width < 0) return [];
-    return [{ text: item.str.trim(), x, y, height, width }];
+    if (![x, y, angle, height, width].every(Number.isFinite) || height <= 0 || width < 0) return [];
+    return [{ text: item.str.trim(), x, y, angle, height, width }];
   });
+}
+
+function rowRotation(fragments) {
+  const turns = [0, 0, 0, 0];
+  for (const { angle } of fragments) {
+    const quarterTurn = Math.round(angle / (Math.PI / 2));
+    if (Math.abs(angle - quarterTurn * Math.PI / 2) < Math.PI / 36) {
+      turns[(quarterTurn + turns.length) % turns.length]++;
+    }
+  }
+  return turns.indexOf(Math.max(...turns));
 }
 
 function groupRows(fragments) {
@@ -76,8 +87,18 @@ function hasNativeCells(rows) {
   });
 }
 
-function pdfRows(items) {
-  return groupRows(textFragments(items)).map(row => ({ ...row, cells: splitCells(row) }));
+function pdfRows(items, viewport) {
+  const fragments = textFragments(items);
+  const turn = rowRotation(fragments);
+  for (const fragment of fragments) {
+    const { x, y } = fragment;
+    if (viewport) fragment.box = fragmentBox(viewport, fragment);
+    // Keep the reading direction of the text, independent of the PDF's coordinate system.
+    if (turn === 1) Object.assign(fragment, { x: y, y: -x });
+    if (turn === 2) Object.assign(fragment, { x: -x, y: -y });
+    if (turn === 3) Object.assign(fragment, { x: -y, y: x });
+  }
+  return groupRows(fragments).map(row => ({ ...row, cells: splitCells(row) }));
 }
 
 function extractRows(rows) {
@@ -105,10 +126,14 @@ export function extractPdfTextTable(items) {
   return extractRows(pdfRows(items));
 }
 
-function fragmentBox(viewport, { x, y, width, height }) {
-  const [x1, y1] = viewport.convertToViewportPoint(x, y - height * 0.25);
-  const [x2, y2] = viewport.convertToViewportPoint(x + width, y + height);
-  return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+function fragmentBox(viewport, { x, y, width, height, angle }) {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const corners = [0, width].flatMap(dx => [-height * 0.25, height].map(dy =>
+    viewport.convertToViewportPoint(x + cos * dx - sin * dy, y + sin * dx + cos * dy)));
+  const xs = corners.map(point => point[0]);
+  const ys = corners.map(point => point[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
 function normalizeBox([left, top, right, bottom], viewport) {
@@ -155,7 +180,7 @@ function marginFragments(rows, viewport) {
   }
   return new Set(blocks.flatMap(block => {
     const fragments = block.flatMap(row => row.fragments);
-    const boxes = fragments.map(fragment => fragmentBox(viewport, fragment));
+    const boxes = fragments.map(fragment => fragment.box);
     const edge = viewport.height * 0.25;
     return boxes.every(box => box[3] <= edge) || boxes.every(box => box[1] >= viewport.height - edge)
       ? fragments : [];
@@ -164,7 +189,7 @@ function marginFragments(rows, viewport) {
 
 function pageSections(rows, scans, viewport) {
   const margins = marginFragments(rows, viewport);
-  const decorations = [...margins].map(fragment => fragmentBox(viewport, fragment));
+  const decorations = [...margins].map(fragment => fragment.box);
   const sections = scans.map(bounds => ({
     y: bounds[1], x: bounds[0], crop: normalizeBox(bounds, viewport),
     masks: decorations.filter(box => box[0] < bounds[2] && box[2] > bounds[0]
@@ -173,7 +198,7 @@ function pageSections(rows, scans, viewport) {
   const native = [];
   for (const [rowIndex, row] of rows.entries()) {
     const outside = row.fragments.filter(fragment => {
-      const [left, top, right, bottom] = fragmentBox(viewport, fragment);
+      const [left, top, right, bottom] = fragment.box;
       const x = (left + right) / 2;
       const y = (top + bottom) / 2;
       return !scans.some(box => x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3]);
@@ -184,7 +209,7 @@ function pageSections(rows, scans, viewport) {
     const isolated = !(above && areNeighboringRows(above, row)) && !(below && areNeighboringRows(row, below));
     if (isolated && outside.length === 1 && margins.has(outside[0])
       && /^(?:page\s+\d+(?:\s+of\s+\d+)?|第\s*\d+\s*页)$/iu.test(outside[0].text)) continue;
-    const [x, y] = fragmentBox(viewport, outside[0]);
+    const [x, y] = outside[0].box;
     const nativeRow = { ...row, cells: splitCells({ ...row, fragments: outside }) };
     const previous = native.at(-1);
     if (!previous || scans.some(box => box[1] >= previous.lastY && box[3] <= y)) {
@@ -199,7 +224,7 @@ function pageSections(rows, scans, viewport) {
 }
 
 export function planPdfTableSections(items, viewport, imageBoxes = []) {
-  const rows = pdfRows(items);
+  const rows = pdfRows(items, viewport);
   const images = joinedImageBounds(imageBoxes);
   // A page number alone cannot rule out a small scanned table.
   const hasNativeTable = hasNativeCells(rows);

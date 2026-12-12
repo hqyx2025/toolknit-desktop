@@ -5,7 +5,10 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
-import { PDFDocument, StandardFonts, clip, endPath, popGraphicsState, pushGraphicsState, rectangle } from 'pdf-lib';
+import {
+  PDFDocument, StandardFonts, clip, concatTransformationMatrix, degrees, drawObject, endPath,
+  popGraphicsState, pushGraphicsState, rectangle
+} from 'pdf-lib';
 import { createServer } from 'vite';
 
 const require = createRequire(import.meta.url);
@@ -61,12 +64,26 @@ function makeScan({ width, height }, firstRow) {
 const logo = createCanvas(30, 20);
 logo.getContext('2d').fillRect(0, 0, logo.width, logo.height);
 
-async function writePdf(name, { items = [], scan, secondScan, firstRow, withLogo = false, clippedLogo = false } = {}) {
+async function writePdf(name, {
+  items = [], scan, secondScan, firstRow, withLogo = false, clippedLogo = false, rotate = 0, repeatedScans = []
+} = {}) {
   const doc = await PDFDocument.create();
-  const page = doc.addPage([pageWidth, pageHeight]);
+  const page = doc.addPage(rotate === 90 ? [pageHeight, pageWidth] : [pageWidth, pageHeight]);
+  page.setRotation(degrees(rotate));
   const font = await doc.embedFont(StandardFonts.Helvetica);
-  for (const image of [scan, secondScan].filter(Boolean)) {
-    page.drawImage(await doc.embedPng(makeScan(image, firstRow)), image);
+  if (repeatedScans.length) {
+    const image = await doc.embedPng(makeScan(scan, firstRow));
+    const key = page.node.newXObject('Scan', image.ref);
+    for (const y of repeatedScans) {
+      page.pushOperators(pushGraphicsState(), concatTransformationMatrix(scan.width, 0, 0, scan.height, scan.x, y),
+        drawObject(key), popGraphicsState());
+    }
+  } else {
+    for (const image of [scan, secondScan].filter(Boolean)) {
+      const placement = rotate === 90
+        ? { ...image, x: pageHeight - image.y, y: image.x, rotate: degrees(rotate) } : image;
+      page.drawImage(await doc.embedPng(makeScan(image, firstRow)), placement);
+    }
   }
   if (withLogo) page.drawImage(await doc.embedPng(logo.toBuffer('image/png')), { x: 500, y: 220, width: 30, height: 20 });
   if (clippedLogo) {
@@ -74,7 +91,10 @@ async function writePdf(name, { items = [], scan, secondScan, firstRow, withLogo
     page.drawImage(await doc.embedPng(logo.toBuffer('image/png')), fullScan);
     page.pushOperators(popGraphicsState());
   }
-  for (const [text, x, y] of items) page.drawText(text, { x, y, font, size: 10 });
+  for (const [text, x, y] of items) {
+    const [left, baseline] = rotate === 90 ? [pageHeight - y, x] : [x, y];
+    page.drawText(text, { x: left, y: baseline, font, size: 10, rotate: degrees(rotate) });
+  }
   const filename = path.join(output, name + '.pdf');
   await writeFile(filename, await doc.save());
   return filename;
@@ -124,7 +144,7 @@ function containsInk(ctx, x, y, width, height) {
 try {
   const context = await browser.newContext({ acceptDownloads: true });
   await context.route(/\/src\/locales\/(?:zh|en)\.json(?:\?|$)/, route =>
-    route.request().headers()['sec-fetch-dest'] === 'json' ? route.fulfill({
+    route.request().headers().accept?.includes('application/json') ? route.fulfill({
       contentType: 'application/json',
       path: path.join('src/locales', path.basename(new URL(route.request().url()).pathname))
     }) : route.continue());
@@ -162,7 +182,7 @@ try {
       'OCR uses the raster region within the renderer’s bounding-box precision');
     const sx = canvas.width / scan.width;
     const sy = canvas.height / scan.height;
-    for (const [label, x, y] of active.overlap ? [] : active.items ?? []) {
+    for (const [label, x, y] of active.overlap || active.repeatedScans ? [] : active.items ?? []) {
       if (x < scan.x || x >= scan.x + scan.width || y < scan.y || y + 10 > scan.y + scan.height) continue;
       assert(!containsInk(ctx, (x - scan.x) * sx, (scan.y + scan.height - y - 10) * sy, 14 * sx, 11 * sy),
         'OCR input still contains native margin text: ' + label);
@@ -200,11 +220,12 @@ try {
     await part('recognize').click();
     await page.waitForFunction(() => !window.__pdfExcel.busy);
     const calls = recognitionCalls - before;
+    const scanCount = options.repeatedScans?.length ?? (options.secondScan ? 2 : 1);
     const detail = name + ' (' + await part('status').textContent() + ')';
     if (!options.scan || options.unavailable) assert.equal(calls, 0, detail);
     else if (modelRunner && !options.fail && !options.pageNumberOnly && !options.failSecond && !options.pause) {
-      assert(calls >= (options.secondScan ? 2 : 1), detail);
-    } else assert.equal(calls, options.secondScan ? 2 : 1, detail);
+      assert(calls >= scanCount, detail);
+    } else assert.equal(calls, scanCount, detail);
   }
 
   async function assertWorkbook(name, expected) {
@@ -225,6 +246,7 @@ try {
 
   for (const [name, options, expected] of [
     ['native-edge-table', { items: nativeTable }, table],
+    ['native-table-on-rotated-page', { items: nativeTable, rotate: 90 }, table],
     ['native-edge-table-logo', { items: nativeTable, withLogo: true }, table],
     ['native-table-with-clipped-decoration', { items: nativeTable, clippedLogo: true }, table],
     ['native-page-number', { items: [['Page 2', 480, 10]] }, [['Page 2']]],
@@ -238,14 +260,27 @@ try {
       [['Item', 'Qty'], ['Paper', 5], ...table]],
     ['native-table-beside-scan', { scan: scanBesideNativeTable, items: mixedNativeItems },
       [['Item', 'Qty'], ['Paper', 5], ...table]],
+    ['native-table-and-scan-on-rotated-page', { scan: scanBelowNativeTable, items: mixedNativeItems, rotate: 90 },
+      [['Item', 'Qty'], ['Paper', 5], ...table]],
     ['native-total-below-scan', { scan: smallScan, items: [['Total 120', 40, 12]] },
       [...table, ['Total 120', '']]],
     ['two-scanned-regions', { scan: smallScan, secondScan: { ...smallScan, y: 10 } }, [...table, ...table]],
+    ['repeated-placements-of-one-scan-image', { scan: { ...smallScan, height: 55 }, repeatedScans: [192, 130, 68, 6],
+      items: [['Subtotal', 40, 123], ['19', 230, 123]] }, [...table, ...table, ['Subtotal', 19], ...table, ...table]],
     ['small-scanned-table-with-page-number', { scan: smallScan, items: [['Page 1', 480, 10]] }, table]
   ]) {
     await recognize(name, options);
     await assertWorkbook(name, expected);
   }
+
+  await recognize('blank-pdf-page', {});
+  assert.equal(await cells.count(), 0);
+  assert.equal(await part('save').isEnabled(), false);
+  assert.equal(await part('tableLabel').isHidden(), true);
+  assert.equal(await part('status').evaluate(node => node.classList.contains('is-error')), false);
+  assert.equal(await part('status').textContent(), '本页未找到可导出的表格内容。');
+  await page.evaluate(async () => (await import('/src/i18n.js')).setLangWithoutFade('en'));
+  assert.equal(await part('status').textContent(), 'No table content was found on this page.');
 
   const pause = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
   const cancelled = recognize('cancel-during-second-scan', { scan: smallScan, secondScan: { ...smallScan, y: 10 }, pause });

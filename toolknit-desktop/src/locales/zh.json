@@ -6393,6 +6393,7 @@
         "gridEmpty": "提取后可在这里校对单元格。逐页提取所需内容后导出 Excel。",
         "size": "{rows} 行 × {columns} 列",
         "recognized": "已提取本页内容。请核对单元格。",
+        "noText": "本页未找到可导出的表格内容。",
         "save": "导出 Excel",
         "exporting": "正在生成 Excel 工作簿…",
         "saved": "已导出所提取页面，每页对应一个工作表。",

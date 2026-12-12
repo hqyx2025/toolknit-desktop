@@ -15,9 +15,46 @@ function boundsAt(bounds, index) {
   return [bounds.minX(index), bounds.minY(index), Math.min(1, bounds.maxX(index)), Math.min(1, bounds.maxY(index))];
 }
 
-async function render(page, canvas, viewport, operation, options) {
+function groupedImageTransforms(code, args, ops) {
+  if (code === ops.paintInlineImageXObjectGroup) return args[1].map(entry => entry.transform);
+  if (code === ops.paintImageMaskXObjectGroup) return args[0].map(entry => entry.transform);
+  if (code !== ops.paintImageXObjectRepeat && code !== ops.paintImageMaskXObjectRepeat) return null;
+  const [scaleX, skewX, skewY, scaleY, positions] = code === ops.paintImageXObjectRepeat
+    ? [args[1], 0, 0, args[2], args[3]]
+    : args.slice(1);
+  const transforms = [];
+  for (let i = 0; i < positions.length; i += 2) {
+    transforms.push([scaleX, skewX, skewY, scaleY, positions[i], positions[i + 1]]);
+  }
+  return transforms;
+}
+
+function groupedImageBounds(renderTask, index, canvas, ops, util, groups) {
+  const { operatorList, gfx } = renderTask;
+  const transforms = groupedImageTransforms(operatorList.fnArray[index], operatorList.argsArray[index], ops);
+  if (!transforms) return;
+  // Isolated transparency groups draw onto temporary canvases with local origins.
+  const matrix = [...gfx.groupStack.filter(Boolean), gfx.ctx].reduce((parent, context) => {
+    const { a, b, c, d, e, f } = context.getTransform();
+    return util.transform(parent, [a, b, c, d, e, f]);
+  }, [1, 0, 0, 1, 0, 0]);
+  const clip = gfx.dependencyTracker.clipBox;
+  groups.set(index, transforms.map(transform => {
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    util.axialAlignedBoundingBox([0, 0, 1, 1], util.transform(matrix, transform), box);
+    return [Math.max(box[0], clip[0]) / canvas.width, Math.max(box[1], clip[1]) / canvas.height,
+      Math.min(box[2], clip[2]) / canvas.width, Math.min(box[3], clip[3]) / canvas.height];
+  }));
+}
+
+async function render(page, canvas, viewport, operation, options, inspect) {
   const task = page.render({
-    canvasContext: canvas.getContext('2d'), viewport, background: '#ffffff', annotationMode: 0, ...options
+    canvasContext: canvas.getContext('2d'), viewport, background: '#ffffff', annotationMode: 0,
+    operationsFilter: inspect ? index => {
+      inspect(task._internalRenderTask, index);
+      return true;
+    } : null,
+    ...options
   });
   operation.renderTask = task;
   try {
@@ -63,7 +100,7 @@ export async function withPdfTableSections(pdf, pageNumber, operation, readSecti
   let canvas;
   try {
     operation.check();
-    const [{ items }, { OPS }, rawList] = await Promise.all([
+    const [{ items }, { OPS, Util }, rawList] = await Promise.all([
       page.getTextContent(), import('pdfjs-dist/legacy/build/pdf.mjs'), page.getOperatorList({ annotationMode: 0 })
     ]);
     operation.check();
@@ -76,14 +113,25 @@ export async function withPdfTableSections(pdf, pageNumber, operation, readSecti
     canvas = makeCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
     // Cleanup can rebuild the display list with different operator indexes on retry.
     page.recordedBBoxes = null;
-    const list = await render(page, canvas, viewport, operation, { recordOperations: true });
+    const groups = new Map();
+    // PDF.js records a union for grouped draws, which can include unrelated page content.
+    const list = await render(page, canvas, viewport, operation, { recordOperations: true },
+      (task, index) => groupedImageBounds(task, index, canvas, OPS, Util, groups));
     const bounds = page.recordedBBoxes;
     if (!bounds || bounds.length < list.fnArray.length) throw captureError('failed');
     const boxes = list.fnArray.flatMap((code, index) => {
       if (!images.has(code)) return [];
       const box = boundsAt(bounds, index);
-      return box && box[2] > box[0] && box[3] > box[1]
-        ? [[box[0] * base.width, box[1] * base.height, box[2] * base.width, box[3] * base.height]] : [];
+      if (!box) return [];
+      const members = groups.get(index);
+      return (members ?? [box]).flatMap(([x1, y1, x2, y2]) => {
+        const left = Math.max(x1, box[0]);
+        const top = Math.max(y1, box[1]);
+        const right = Math.min(x2, box[2]);
+        const bottom = Math.min(y2, box[3]);
+        return right > left && bottom > top
+          ? [[left * base.width, top * base.height, right * base.width, bottom * base.height]] : [];
+      });
     });
     const sections = planPdfTableSections(items, base, boxes);
     const masks = sections.flatMap(section => section.masks ?? []);

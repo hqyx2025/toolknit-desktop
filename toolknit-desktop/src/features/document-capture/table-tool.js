@@ -78,7 +78,7 @@ export function initTableScanTool(context, { toolId = 'table-scan', extractPdfTe
         const results = [];
         for (const [index, section] of sections.entries()) {
           operation.check();
-          if (section.table?.values.length) {
+          if (section.table) {
             results.push(section.table);
             continue;
           }
@@ -106,6 +106,10 @@ export function initTableScanTool(context, { toolId = 'table-scan', extractPdfTe
           ? await recognizePdf(page, operation, progress)
           : await readTable(state.view.canvas, crop, ocr, operation, progress);
         operation.check();
+        if (!result.values.length) {
+          notice('pdfExcel.noText');
+          return;
+        }
         if (result.values.some(row => row.some(value => value.length > MAX_TABLE_CELL_LENGTH))) {
           throw new Error('capture:cell-size');
         }

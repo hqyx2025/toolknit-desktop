@@ -6393,6 +6393,7 @@
         "gridEmpty": "Review the extracted cells here. Extract the pages you need before exporting Excel.",
         "size": "{rows} rows × {columns} columns",
         "recognized": "Page extracted. Review the cells.",
+        "noText": "No table content was found on this page.",
         "save": "Export Excel",
         "exporting": "Creating the Excel workbook…",
         "saved": "Exported extracted pages, with one worksheet per page.",
