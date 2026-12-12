@@ -133,6 +133,13 @@ pub(super) fn cloud_directory(path: &Path) -> bool {
 pub(super) fn cloud_tag(attributes: u32, tag: u32) -> bool {
     attributes & 0x10 != 0 && tag & 0xffff0fff == 0x9000001a
 }
+fn log_cache_error(stage: &'static str, error: &rusqlite::Error) {
+    match error {
+        rusqlite::Error::SqliteFailure(code, _) => log::warn!(target: "toolknit::file-search", "error_id=TK-FILE-001 stage={stage} reason=sqlite sqlite={:?} extended={}", code.code, code.extended_code),
+        _ => log::warn!(target: "toolknit::file-search", "error_id=TK-FILE-001 stage={stage} reason=database-protocol"),
+    }
+}
+
 impl Store {
     pub fn value<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>, String> {
         use rusqlite::OptionalExtension;
@@ -166,7 +173,10 @@ impl Store {
             if std::fs::symlink_metadata(parent).is_ok_and(|m| reparse(&m)) {
                 return Err("file-search:storage".into());
             }
-            std::fs::create_dir_all(parent).map_err(|_| "file-search:storage")?;
+            std::fs::create_dir_all(parent).map_err(|error| {
+                log::warn!(target: "toolknit::file-search", "error_id=TK-FILE-001 stage=cache-directory reason=io io_kind={:?} os_code={:?}", error.kind(), error.raw_os_error());
+                "file-search:storage"
+            })?;
             #[cfg(windows)]
             super::accelerator::protect_cache_directory(parent)?;
         }
@@ -185,19 +195,23 @@ impl Store {
                 return Err("file-search:storage".into());
             }
         }
-        let db = Connection::open(path).map_err(|_| "file-search:cache")?;
+        let db = Connection::open(path).map_err(|error| {
+            log_cache_error("cache-open", &error);
+            "file-search:cache"
+        })?;
         db.busy_timeout(std::time::Duration::from_secs(3))
-            .map_err(|_| "file-search:cache")?;
+            .map_err(|error| { log_cache_error("cache-timeout-policy", &error); "file-search:cache" })?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
           CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT,path BLOB NOT NULL UNIQUE,size INTEGER,modified INTEGER,seen INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-          INSERT OR IGNORE INTO metadata VALUES('schema','1');").map_err(|_|"file-search:cache")?;
+          INSERT OR IGNORE INTO metadata VALUES('schema','1');").map_err(|error| { log_cache_error("cache-schema", &error); "file-search:cache" })?;
         let schema: String = db
             .query_row("SELECT value FROM metadata WHERE key='schema'", [], |r| {
                 r.get(0)
             })
             .map_err(|_| "file-search:cache")?;
         if schema != "1" {
+            log::warn!(target: "toolknit::file-search", "error_id=TK-FILE-001 stage=cache-schema reason=unsupported-version expected=1");
             return Err("file-search:cache-version".into());
         }
         Ok(Self {
@@ -354,12 +368,12 @@ impl Store {
     pub fn transaction(&self) -> Result<(), String> {
         self.db
             .execute_batch("BEGIN IMMEDIATE")
-            .map_err(|_| "file-search:storage".into())
+            .map_err(|error| { log_cache_error("cache-transaction-begin", &error); "file-search:storage".into() })
     }
     pub fn commit(&self) -> Result<(), String> {
         self.db
             .execute_batch("COMMIT")
-            .map_err(|_| "file-search:storage".into())
+            .map_err(|error| { log_cache_error("cache-transaction-commit", &error); "file-search:storage".into() })
     }
     pub fn rollback(&self) {
         let _ = self.db.execute_batch("ROLLBACK");
@@ -370,7 +384,7 @@ mod tests {
     use super::*;
     #[test]
     fn streamed_cache_preserves_scope_and_stops_on_cancel_or_consumer_failure() {
-        let base=std::env::temp_dir().join(format!("toolknit-stream-cache-{}",std::process::id()));
+        let base=crate::test_temp_dir().join(format!("toolknit-stream-cache-{}",std::process::id()));
         std::fs::create_dir(&base).unwrap();let source=base.join("source");std::fs::create_dir(&source).unwrap();
         let store=Store::open(&base.join("cache/index.sqlite")).unwrap();
         for n in 0..12 {let file=source.join(format!("file{n}.txt"));std::fs::write(&file,b"source unchanged").unwrap();store.upsert(&mut entry(&file,0).unwrap(),1).unwrap();}
@@ -387,7 +401,7 @@ mod tests {
     }
     #[test]
     fn batched_deletion_rolls_back_on_error_without_touching_source_files() {
-        let base = std::env::temp_dir().join(format!("toolknit-delete-batch-{}",std::process::id()));
+        let base = crate::test_temp_dir().join(format!("toolknit-delete-batch-{}",std::process::id()));
         std::fs::create_dir(&base).unwrap();
         let source = base.join("source");std::fs::create_dir(&source).unwrap();
         let a=source.join("a.txt");let b=source.join("b.txt");
@@ -406,7 +420,7 @@ mod tests {
     #[test]
     fn policy_upgrade_and_reused_volume_remove_only_cached_metadata() {
         use super::super::scope_policy::{Policy, Spec, VERSION};
-        let base = std::env::temp_dir().join(format!("toolknit-policy-cache-{}", std::process::id()));
+        let base = crate::test_temp_dir().join(format!("toolknit-policy-cache-{}", std::process::id()));
         let root = base.join("source"); let noise = root.join("node_modules");
         std::fs::create_dir_all(&noise).unwrap();
         let doc = root.join("合同.pdf"); let dep = noise.join("index.js");
@@ -429,7 +443,7 @@ mod tests {
     }
     #[test]
     fn metadata_cache_keeps_ids_scope_and_original_file() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::test_temp_dir().join(format!(
             "toolknit-fsearch-store-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

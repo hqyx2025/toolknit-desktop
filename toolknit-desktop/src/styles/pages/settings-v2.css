@@ -422,6 +422,64 @@ html:root[data-theme] .settings-overlay.v2-settings .settings-v2-path {
 html:root[data-theme] .settings-overlay.v2-settings .settings-v2-storage-card .settings-v2-path { flex-basis: 100%; }
 html:root[data-theme] .settings-overlay.v2-settings .settings-v2-card .settings-v2-hint { margin-top: 8px; }
 
+.settings-developer-actions {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.settings-developer-results {
+  margin: 12px 0 0;
+  padding-inline-start: 1.25rem;
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.settings-developer-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+  margin-block-start: 12px;
+}
+
+.settings-developer-filters label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settings-developer-id { flex: 1 1 180px; }
+.settings-developer-id input { width: 100%; min-width: 0; box-sizing: border-box; }
+
+.settings-developer-filters :is(input, select) {
+  min-height: 36px;
+  max-width: 100%;
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--settings-light-control-radius, 8px);
+  background: var(--tk-surface-hover);
+  color: inherit;
+  font: inherit;
+}
+
+.settings-developer-filters input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.settings-developer-filters p {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+#desktopDiagnosticLookupStatus:empty { display: none; }
+
+.settings-developer-results[hidden],
+.settings-developer-filters[hidden] {
+  display: none;
+}
+
 html:root[data-theme] .settings-overlay.v2-settings .settings-v2-choice-row { margin-top: 0; }
 html:root[data-theme] .settings-overlay.v2-settings .settings-v2-choice-row.settings-row { padding: 0; border: 0; }
 html:root[data-theme] .settings-overlay.v2-settings .lang-options .settings-v2-choice { flex: 1 1 0; min-width: 0; }
@@ -569,16 +627,41 @@ html:root[data-theme] .settings-overlay.v2-settings .settings-v2-background-impo
   html:root[data-theme] .settings-overlay.v2-settings .settings-v2-card :is(button, input),
   html:root[data-theme] .settings-overlay.v2-settings .settings-v2-switch::before { transition: none; }
 }
+html:root[data-theme] .settings-overlay.v2-settings .settings-v2-layout[hidden] {
+  display: none;
+}
+
+html:root[data-theme] .settings-overlay.v2-settings .settings-shortcut-sidebar h1 {
+  margin: 0 0 18px;
+  font-size: clamp(22px, 2.5vw, 28px);
+}
+
+@media (min-width: 901px) {
+  html:root[data-theme] .settings-overlay.v2-settings .settings-shortcut-sidebar nav button {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
+html:root[data-theme] .settings-overlay.v2-settings .settings-shortcut-sidebar button[aria-pressed="true"],
+html:root[data-theme] .settings-overlay.v2-settings .settings-shortcuts [data-shortcut-toggle][aria-pressed="true"] {
+  background: var(--tk-accent);
+  color: var(--tk-on-accent);
+}
+
 .settings-shortcut-section-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin: 14px 0 4px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0 0 10px;
 }
 
-.settings-shortcut-section-title h4 {
+.settings-shortcut-section-title h2 {
   margin: 0;
+  font-size: 18px;
+  line-height: 1.4;
 }
 
 .settings-shortcut-row {
@@ -624,6 +707,17 @@ html:root[data-theme] .settings-overlay.v2-settings .settings-v2-background-impo
   padding-inline: 10px;
 }
 
+.settings-shortcut-fixed-scope,
+.settings-shortcut-actions [data-shortcut-toggle] {
+  min-inline-size: 4.5rem;
+  text-align: center;
+}
+
+.settings-shortcut-fixed-scope {
+  color: var(--tk-muted);
+  font-size: 12px;
+}
+
 .settings-shortcut-actions button[aria-pressed="true"] {
   border-color: var(--tk-accent);
 }
@@ -645,16 +739,6 @@ html:root[data-theme] .settings-overlay.v2-settings .settings-v2-background-impo
 
 .settings-shortcut-status[data-warning="true"], .settings-shortcut-message[data-warning="true"] {
   color: var(--tk-danger);
-}
-
-.settings-focus-shortcuts {
-  padding-top: 12px;
-  border-top: 1px solid var(--tk-border);
-}
-
-.settings-focus-shortcuts summary {
-  font-weight: 600;
-  cursor: pointer;
 }
 
 @media (max-width: 1080px) {

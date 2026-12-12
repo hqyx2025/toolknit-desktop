@@ -152,7 +152,7 @@ const currentReleaseNotes = releaseNotes.split(/\r?\n---\s*\r?\n/, 1)[0];
 const releasedToolCount = Number(captureExactlyOnce(currentReleaseNotes,
   /^- \d+ 个分类、(\d+) 项工具/m, 'Published desktop catalog'));
 const publishedSeriesVersion = captureExactlyOnce(currentReleaseNotes,
-  /^## (V\d+\.\d+) 正式版记录/m, 'Published release series');
+  /^## (V\d+\.\d+) (?:正式版|候选版)记录/m, 'Documented release series');
 assert.equal(publishedSeriesVersion, `V${publishedVersion.split('.').slice(0, 2).join('.')}`);
 assert.ok(releasedToolCount > 0 && releasedToolCount <= desktopToolCount,
   'Published catalog must be valid and no larger than the current catalog');

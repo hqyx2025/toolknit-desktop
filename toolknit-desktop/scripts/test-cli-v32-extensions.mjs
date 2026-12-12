@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, readdir, rm, mkdir, symlink, link } from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
+import { testTempDir } from './lib/test-workspace.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { PDFDocument, StandardFonts, degrees } from 'pdf-lib';
@@ -11,7 +11,7 @@ import { listTools, executeTool } from '../cli/lib/tool-registry.mjs';
 import { readInputFile, writeOutputFile } from '../cli/lib/safe-files.mjs';
 import { EXTENDED_OPERATIONS } from '../cli/lib/extended-tools.mjs';
 
-const root = await mkdtemp(path.join(os.tmpdir(), 'toolknit-v32-cli-'));
+const root = await mkdtemp(path.join(testTempDir(), 'toolknit-v32-cli-'));
 const call = (name, args, options = {}) => executeTool(`toolknit_${name}`, args, options);
 const denied = (work, code) => assert.rejects(work, error => error.code === code);
 try {

@@ -1,6 +1,5 @@
 use super::*;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use sha2::{Digest, Sha256};
 mod word_zip;
 pub(crate) use word_zip::*;
@@ -31,7 +30,6 @@ const WORD_SCRIPTS: &[(&str, &str)] = &[
 ];
 const WORD_MAX_BYTES: u64 = 50 * 1024 * 1024;
 const WORD_MAX_OUTPUT_BYTES: u64 = 150 * 1024 * 1024;
-static WORD_JOB: Mutex<Option<String>> = Mutex::new(None);
 static WORD_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -91,24 +89,71 @@ impl Drop for WordWork {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-struct WordJobGuard;
-impl Drop for WordJobGuard {
-    fn drop(&mut self) {
-        *WORD_JOB.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
+fn word_io_error(code: &'static str, error: &std::io::Error) -> &'static str {
+    let error_id = super::super::core_runtime::incidents::word_error_id(code).unwrap_or("TK-OFFICE-000");
+    log::warn!(
+        target: "toolknit::word",
+        "error_id={error_id} stage=word-io code={code} reason=io io_kind={:?} os_code={:?}",
+        error.kind(),
+        error.raw_os_error()
+    );
+    code
 }
 
-fn word_work_dir(parent: &Path, prefix: &str) -> Result<PathBuf, String> {
+fn word_work_dir(parent: &Path, prefix: &str, code: &'static str) -> Result<PathBuf, String> {
     for _ in 0..1000 {
         let sequence = WORD_SEQUENCE.fetch_add(1, Ordering::SeqCst);
         let path = parent.join(format!("{}-{}-{}", prefix, std::process::id(), sequence));
         match std::fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return Err("word-render:output-path".into()),
+            Err(error) => return Err(word_io_error(code, &error).into()),
         }
     }
-    Err("word-render:output-path".into())
+    let error_id = super::super::core_runtime::incidents::word_error_id(code).unwrap_or("TK-OFFICE-000");
+    log::warn!(target: "toolknit::word", "error_id={error_id} stage=word-directory code={code} reason=directory-name-exhausted attempts=1000");
+    Err(code.into())
+}
+
+fn publish_word_pdf(output: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let destination = word_work_dir(output, "Word-PDF", "word-render:output-dir-create")?;
+    let target = destination.join(word_output_name(name));
+    let partial = destination.join(".result.part");
+    let result = std::fs::write(&partial, bytes)
+        .map_err(|error| word_io_error("word-render:output-write", &error))
+        .and_then(|_| std::fs::rename(&partial, &target)
+            .map_err(|error| word_io_error("word-render:output-publish", &error)));
+    if let Err(code) = result {
+        if let Err(error) = std::fs::remove_dir_all(&destination) {
+            word_io_error("word-render:output-cleanup", &error);
+        }
+        return Err(code.into());
+    }
+    Ok(target)
+}
+
+fn read_word_pdf(pdf: &Path, protected_pages: Option<usize>) -> Result<(Vec<u8>, usize), String> {
+    use std::io::Read;
+    let file = std::fs::File::open(pdf)
+        .map_err(|error| word_io_error("word-render:temp-pdf-read", &error))?;
+    let mut bytes = Vec::new();
+    file.take(WORD_MAX_OUTPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| word_io_error("word-render:temp-pdf-read", &error))?;
+    if bytes.len() as u64 > WORD_MAX_OUTPUT_BYTES {
+        return Err("word-render:output-too-large".into());
+    }
+    if bytes.len() < 128 {
+        return Err("word-render:empty-output".into());
+    }
+    let page_count = protected_pages.unwrap_or_else(|| count_pdf_pages_rough(&bytes));
+    if !bytes.starts_with(b"%PDF-")
+        || !bytes.windows(5).rev().take(1024).any(|w| w == b"%%EOF")
+        || page_count == 0
+    {
+        return Err("word-render:output-invalid".into());
+    }
+    Ok((bytes, page_count))
 }
 
 fn inspect_word_path(value: &str) -> Result<PathBuf, String> {
@@ -188,6 +233,61 @@ struct WordBatchStatus {
     files: Vec<WordBatchStatusItem>,
 }
 
+fn word_python(runtime: &LibreOfficeRuntimeInfo) -> Option<PathBuf> {
+    Some(Path::new(runtime.command.as_deref()?).parent()?
+        .join(if cfg!(windows) { "python.exe" } else { "python3" }))
+}
+
+pub(crate) fn word_uno_diagnosis(runtime: &LibreOfficeRuntimeInfo) -> &'static str {
+    let Some(python) = word_python(runtime).filter(|path| path.is_file()) else {
+        return "python-missing";
+    };
+    let mut command = std::process::Command::new(&python);
+    command.args(["-c", "import uno, unohelper; uno.getComponentContext()"])
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if let Some(directory) = python.parent() {
+        command.current_dir(directory);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            word_io_error("word-render:python-launch", &error);
+            return "python-launch";
+        }
+    };
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return "ok",
+            Ok(Some(status)) => {
+                log::warn!(target: "toolknit::word", "error_id=TK-OFFICE-002 stage=uno-probe reason=process-exit exit_code={:?}", status.code());
+                return "uno-unavailable";
+            }
+            Ok(None) if start.elapsed().as_secs() < 5 => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(None) => {
+                log::warn!(target: "toolknit::word", "error_id=TK-OFFICE-002 stage=uno-probe reason=timeout timeout_ms=5000");
+                stop_office_child(&mut child);
+                return "uno-timeout";
+            }
+            Err(error) => {
+                stop_office_child(&mut child);
+                word_io_error("word-render:python-launch", &error);
+                return "python-launch";
+            }
+        }
+    }
+}
+
 fn run_word_renderer_batch(
     runtime: &LibreOfficeRuntimeInfo,
     manifest: &Path,
@@ -198,16 +298,14 @@ fn run_word_renderer_batch(
         .command
         .as_deref()
         .ok_or("word-render:runtime-missing")?;
-    let python = Path::new(soffice)
-        .parent()
-        .ok_or("word-render:runtime-missing")?
-        .join(if cfg!(windows) { "python.exe" } else { "python3" });
+    let python = word_python(runtime).ok_or("word-render:runtime-missing")?;
     if !python.is_file() {
         return Err("word-render:python-missing".into());
     }
     let script = work.join("word-to-pdf.py");
     for (name, source) in WORD_SCRIPTS {
-        std::fs::write(work.join(name), source).map_err(|_| "word-render:output-path")?;
+        std::fs::write(work.join(name), source)
+            .map_err(|error| word_io_error("word-render:temp-script-write", &error))?;
     }
     let status_path = work.join("status.json");
     let mut command = std::process::Command::new(&python);
@@ -232,11 +330,15 @@ fn run_word_renderer_batch(
     }
     let mut child = command
         .spawn()
-        .map_err(|_| "word-render:runtime-start-failed")?;
+        .map_err(|error| word_io_error("word-render:runtime-start-failed", &error))?;
+    let _process = track_conversion_child(Some(child.id()));
     let started = std::time::Instant::now();
     let mut reported = std::collections::BTreeSet::new();
     loop {
         if CANCEL_FLAG.load(Ordering::SeqCst) || started.elapsed().as_secs() >= 180 {
+            if !CANCEL_FLAG.load(Ordering::SeqCst) {
+                log::warn!(target: "toolknit::word", "error_id=TK-OFFICE-003 stage=word-render reason=timeout timeout_ms=180000");
+            }
             stop_office_child(&mut child);
             return Err(if CANCEL_FLAG.load(Ordering::SeqCst) {
                 "word-render:cancelled"
@@ -245,6 +347,14 @@ fn run_word_renderer_batch(
             }
             .into());
         }
+        let exit_status = match child.try_wait() {
+            Ok(status) => status,
+            Err(error) => {
+                stop_office_child(&mut child);
+                return Err(word_io_error("word-render:runtime-response-invalid", &error).into());
+            }
+        };
+        // Read once more after observing exit so the final atomic status update is included.
         if let Ok(bytes) = std::fs::read(&status_path) {
             if let Ok(status) = serde_json::from_slice::<WordBatchStatus>(&bytes) {
                 for item in status.files {
@@ -267,19 +377,22 @@ fn run_word_renderer_batch(
                 }
             }
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if status.success() {
-                    return Ok(());
-                }
-                return Err("word-render:render-failed".into());
+        if let Some(status) = exit_status {
+            if status.success() {
+                return Ok(());
             }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(60)),
-            Err(_) => {
-                stop_office_child(&mut child);
-                return Err("word-render:render-failed".into());
-            }
+            let code = match status.code() {
+                Some(10) => "word-render:python-missing",
+                Some(11) => "word-render:runtime-start-failed",
+                Some(12) => "word-render:temp-profile-write",
+                Some(13) => "word-render:temp-status-write",
+                _ => "word-render:render-failed",
+            };
+            let error_id = super::super::core_runtime::incidents::word_error_id(code).unwrap_or("TK-OFFICE-000");
+            log::warn!(target: "toolknit::word", "error_id={error_id} stage=word-render code={code} reason=process-exit exit_code={:?}", status.code());
+            return Err(code.into());
         }
+        std::thread::sleep(std::time::Duration::from_millis(60));
     }
 }
 
@@ -326,19 +439,34 @@ fn convert_word_batch_with_options(
         }
     }
     let mut archive_cache = word_zip::ArchiveCache::default();
-    let output_parent =
-        validate_image_output_dir(&output_dir).map_err(|_| "word-render:output-path")?;
+    use crate::native_runtime::image_commands::basic::{check_output_directory, OutputDirectoryError};
+    let output_parent = check_output_directory(&output_dir).map_err(|error| {
+        let code = match &error {
+            OutputDirectoryError::Invalid => "word-render:output-dir-invalid",
+            OutputDirectoryError::Rejected(_) => "word-render:output-dir-rejected",
+            OutputDirectoryError::Create(_) => "word-render:output-dir-create",
+            OutputDirectoryError::Resolve(_) => "word-render:output-dir-resolve",
+        };
+        if let Some(cause) = error.io_error() {
+            word_io_error(code, cause);
+        } else {
+            log::warn!(target: "toolknit::word", "error_id=TK-OFFICE-004 stage=word-directory code={code} reason=directory-validation");
+        }
+        code
+    })?;
     let runtime = resolve_libreoffice_runtime();
     if !runtime.available {
         return Err("word-render:runtime-missing".into());
     }
-    let work = WordWork(word_work_dir(&std::env::temp_dir(), "tk-word-batch")?);
+    let work = WordWork(word_work_dir(&std::env::temp_dir(), "tk-word-batch", "word-render:temp-dir-create")?);
     let watermark = watermark.map(|value| watermark::PreparedWatermark::prepare(value, &work.0)).transpose()?;
     let encryption = encryption.map(encryption::PreparedEncryption::prepare).transpose()?;
     let inputs_dir = work.0.join("inputs");
     let outputs_dir = work.0.join("outputs");
-    std::fs::create_dir_all(&inputs_dir).map_err(|_| "word-render:output-path")?;
-    std::fs::create_dir_all(&outputs_dir).map_err(|_| "word-render:output-path")?;
+    for directory in [&inputs_dir, &outputs_dir] {
+        std::fs::create_dir(directory)
+            .map_err(|error| word_io_error("word-render:temp-dir-create", &error))?;
+    }
     let mut files = Vec::new();
     let mut manifest_items = Vec::new();
     let mut prepared = std::collections::BTreeSet::new();
@@ -378,10 +506,10 @@ fn convert_word_batch_with_options(
                 let source = inspect_word_path(input)?;
                 let mut data = Vec::new();
                 std::fs::File::open(source)
-                .map_err(|_| "word-render:invalid-input")?
+                .map_err(|error| word_io_error("word-render:input-read", &error))?
                 .take(WORD_MAX_BYTES + 1)
                 .read_to_end(&mut data)
-                .map_err(|_| "word-render:invalid-input")?;
+                .map_err(|error| word_io_error("word-render:input-read", &error))?;
                 data
             };
             if data.len() as u64 > WORD_MAX_BYTES {
@@ -397,7 +525,8 @@ fn convert_word_batch_with_options(
                 .to_ascii_lowercase();
             let source_copy = inputs_dir.join(format!("{}.{}", index, extension));
             let output_copy = outputs_dir.join(format!("{}.pdf", index));
-            std::fs::write(&source_copy, data).map_err(|_| "word-render:output-path")?;
+            std::fs::write(&source_copy, data)
+                .map_err(|error| word_io_error("word-render:temp-input-write", &error))?;
             manifest_items.push(serde_json::json!({
                 "index": index,
                 "source": source_copy,
@@ -426,9 +555,9 @@ fn convert_word_batch_with_options(
         std::fs::write(
             &manifest,
             serde_json::to_vec(&serde_json::json!({ "items": manifest_items }))
-                .map_err(|_| "word-render:output-path")?,
+                .map_err(|_| "word-render:temp-manifest-write")?,
         )
-        .map_err(|_| "word-render:output-path")?;
+        .map_err(|error| word_io_error("word-render:temp-manifest-write", &error))?;
         let batch_result = run_word_renderer_batch(&runtime, &manifest, &work.0, |index, result| {
             if !prepared.contains(&index) || index >= files.len() {
                 return;
@@ -455,44 +584,23 @@ fn convert_word_batch_with_options(
                     row.font_notices = notices;
                     row.field_update = summary;
                     let pdf = outputs_dir.join(format!("{}.pdf", index));
-                    let metadata = std::fs::metadata(&pdf).ok();
-                    let bytes = if metadata
-                        .as_ref()
-                        .is_some_and(|meta| meta.len() <= WORD_MAX_OUTPUT_BYTES)
-                    {
-                        std::fs::read(&pdf).unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                    let page_count = protected_pages.unwrap_or_else(|| count_pdf_pages_rough(&bytes));
-                    if bytes.len() < 128
-                        || !bytes.starts_with(b"%PDF-")
-                        || !bytes.windows(5).rev().take(1024).any(|w| w == b"%%EOF")
-                        || page_count == 0
-                    {
-                        row.status = "failed".into();
-                        row.error = Some("word-render:empty-output".into());
-                    } else if let Ok(destination) = word_work_dir(&output_parent, "Word-PDF") {
-                        let target = destination.join(word_output_name(&row.source_name));
-                        let partial = destination.join(".result.part");
-                        if std::fs::write(&partial, &bytes)
-                            .and_then(|_| std::fs::rename(&partial, &target))
-                            .is_ok()
-                        {
+                    let published = read_word_pdf(&pdf, protected_pages).and_then(|(bytes, page_count)| {
+                        let target = publish_word_pdf(&output_parent, &row.source_name, &bytes)?;
+                        Ok((target, bytes, page_count))
+                    });
+                    match published {
+                        Ok((target, bytes, page_count)) => {
                             row.output_path = Some(cleanup_display_path(&target));
                             row.output_bytes = bytes.len() as u64;
                             row.page_count = page_count;
                             row.status = "success".into();
                             row.encrypted = protected_pages.is_some();
                             row.output_hash = Some(format!("{:x}", Sha256::digest(&bytes)));
-                        } else {
-                            let _ = std::fs::remove_dir_all(destination);
-                            row.status = "failed".into();
-                            row.error = Some("word-render:output-path".into());
                         }
-                    } else {
-                        row.status = "failed".into();
-                        row.error = Some("word-render:output-path".into());
+                        Err(error) => {
+                            row.status = "failed".into();
+                            row.error = Some(error);
+                        }
                     }
                 }
                 Err(error) => {
@@ -509,13 +617,20 @@ fn convert_word_batch_with_options(
                 "file": row,
             }));
         });
-        if let Err(error) = batch_result {
-            if error != "word-render:cancelled" {
-                for (index, row) in files.iter_mut().enumerate() {
-                    if prepared.contains(&index) && row.status == "pending" {
-                        row.status = "failed".into();
-                        row.error = Some(error.clone());
-                    }
+        if !CANCEL_FLAG.load(Ordering::SeqCst) {
+            for (index, row) in files.iter_mut().enumerate() {
+                if prepared.contains(&index) && row.status == "pending" {
+                    let code = batch_result.as_ref().err().map(String::as_str)
+                        .unwrap_or("word-render:runtime-response-invalid");
+                    row.status = "failed".into();
+                    row.error = Some(code.into());
+                    progress(serde_json::json!({
+                        "jobId": job_id,
+                        "index": index,
+                        "total": input_paths.len(),
+                        "phase": "done",
+                        "file": row,
+                    }));
                 }
             }
         }
@@ -569,13 +684,10 @@ pub(crate) async fn convert_word_to_pdf(
     {
         return Err("word-render:invalid-options".into());
     }
-    let _conversion = begin_conversion().map_err(|_| "word-render:busy")?;
-    *WORD_JOB.lock().unwrap_or_else(|p| p.into_inner()) = Some(job_id.clone());
-    let _job = WordJobGuard;
+    let conversion = begin_owned_conversion(ConversionOwner::Word(job_id.as_str().into()))
+        .map_err(|_| "word-render:busy")?;
     tauri::async_runtime::spawn_blocking(move || {
-        // The worker owns both guards even if the waiting webview disappears.
-        let _conversion = _conversion;
-        let _job = _job;
+        let _conversion = conversion;
         convert_word_batch_with_options(input_paths, archive_inputs.unwrap_or_default(), refresh_fields.unwrap_or(false), watermark, encryption, expected_hashes.unwrap_or_default(), output_dir, job_id, |event| {
             let _ = app_handle.emit("word-to-pdf-progress", event);
         })
@@ -586,15 +698,7 @@ pub(crate) async fn convert_word_to_pdf(
 
 #[tauri::command]
 pub(crate) fn cancel_word_to_pdf(job_id: String) -> bool {
-    let active = WORD_JOB.lock().unwrap_or_else(|p| p.into_inner());
-    if active.as_ref() == Some(&job_id) {
-        CANCEL_FLAG.store(true, Ordering::SeqCst);
-        let pid = CURRENT_CHILD_ID.load(Ordering::SeqCst);
-        if pid != 0 { terminate_conversion_process(pid); }
-        true
-    } else {
-        false
-    }
+    cancel_owned_conversion(ConversionOwner::Word(job_id.into()))
 }
 
 #[cfg(test)]
@@ -610,6 +714,20 @@ mod tests {
         assert!(inspect_word_path("local.docx").is_err());
         assert!(inspect_word_path("C:/file.pdf").is_err());
         assert!(!cancel_word_to_pdf("unrelated".into()));
+    }
+    #[test]
+    fn word_output_reports_io_and_invalid_data_separately() {
+        let root = word_work_dir(&crate::test_temp_dir(), "tk-word-diagnostics", "test:directory").unwrap();
+        let work = WordWork(root);
+        let pdf = work.0.join("sample.pdf");
+        assert_eq!(read_word_pdf(&pdf, None).unwrap_err(), "word-render:temp-pdf-read");
+        std::fs::write(&pdf, []).unwrap();
+        assert_eq!(read_word_pdf(&pdf, None).unwrap_err(), "word-render:empty-output");
+        std::fs::write(&pdf, [b'x'; 128]).unwrap();
+        assert_eq!(read_word_pdf(&pdf, None).unwrap_err(), "word-render:output-invalid");
+        assert_eq!(publish_word_pdf(&pdf, "new.docx", b"pdf").unwrap_err(), "word-render:output-dir-create");
+        let published = publish_word_pdf(&work.0, "new.docx", b"pdf").unwrap();
+        assert_eq!(std::fs::read(published).unwrap(), b"pdf");
     }
     #[test]
     #[ignore = "real LibreOffice internal TOC/field QA; use generated DOCX and explicit output directory"]
@@ -656,8 +774,8 @@ mod tests {
         .unwrap();
         let cancel_output = Path::new(&output).join("cancelled-batch");
         std::fs::create_dir(&cancel_output).unwrap();
-        *WORD_JOB.lock().unwrap() = Some("native-cancel-qa".into());
-        let _job = WordJobGuard;
+        drop(_guard);
+        let _guard = begin_owned_conversion(ConversionOwner::Word("native-cancel-qa".into())).unwrap();
         let cancelled = convert_word_batch(
             vec![first_input.clone(), first_input],
             cancel_output.to_string_lossy().into_owned(),

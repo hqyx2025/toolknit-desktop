@@ -87,16 +87,15 @@ mod tests {
     #[test]
     fn word_encryption_cancel_stops_only_its_active_process() {
         use std::os::windows::process::CommandExt;
-        let _lock = test_conversion_lock(); let _guard = begin_conversion().unwrap();
-        *WORD_JOB.lock().unwrap() = Some("encryption-cancel-probe".into()); let _job = WordJobGuard;
+        let _lock = test_conversion_lock();
+        let _guard = begin_owned_conversion(ConversionOwner::Word("encryption-cancel-probe".into())).unwrap();
         let mut child = std::process::Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"])
             .creation_flags(0x08000000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
-        CURRENT_CHILD_ID.store(child.id(), Ordering::SeqCst);
+        let _process = track_conversion_child(Some(child.id()));
         assert!(!cancel_word_to_pdf("different-job".into())); assert!(child.try_wait().unwrap().is_none());
         let started = std::time::Instant::now(); assert!(cancel_word_to_pdf("encryption-cancel-probe".into()));
         assert!(!child.wait().unwrap().success()); assert!(started.elapsed().as_secs() < 5);
-        CURRENT_CHILD_ID.store(0, Ordering::SeqCst);
     }
     #[test]
     #[ignore = "real Word/qpdf AES-256 QA; requires generated fixtures and an ephemeral test password"]

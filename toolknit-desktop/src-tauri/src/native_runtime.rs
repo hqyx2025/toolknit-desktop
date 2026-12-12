@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use tauri::{
@@ -42,6 +42,7 @@ use system_runtime::*;
 mod office;
 use office::LibreOfficeRuntimeInfo;
 mod quick_screenshot;
+mod screen_recording;
 mod shortcuts;
 mod file_search;
 mod appearance;
@@ -50,10 +51,16 @@ mod disk_space;
 mod taskbar_appearance;
 mod system_settings;
 mod workbench;
+mod conversion_history;
 pub(crate) use quick_screenshot::open_clipboard_image;
 mod local_translation;
 #[path = "native_runtime/ocr/mod.rs"]
 mod local_ocr;
+#[cfg(windows)]
+mod webview2_startup;
+#[cfg(windows)]
+mod uninstall;
+mod app_update;
 mod runner;
 pub use runner::run;
 use runner::{minimize_main_window, show_main_window};

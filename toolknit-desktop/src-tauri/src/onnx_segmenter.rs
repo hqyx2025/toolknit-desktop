@@ -723,7 +723,7 @@ pub async fn download_matting_model(
 
     let partial = target.with_extension("onnx.part");
     let client = reqwest::Client::builder()
-        .user_agent("ToolKnit/3.4.0 matting-model-manager")
+        .user_agent("ToolKnit/3.5.0 matting-model-manager")
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(12))
@@ -734,7 +734,7 @@ pub async fn download_matting_model(
         .trim()
         .to_ascii_lowercase();
     let candidates = match requested.as_str() {
-        "china" | "official" | "auto" | "auto-china" | "auto-official" | "7caiyun" => [dependency_download::MATTING_URL],
+        "china" | "official" | "auto" | "auto-china" | "auto-official" | "7caiyun" => vec![dependency_download::MATTING_URL, dependency_download::MATTING_MIRROR_URL],
         _ => return Err("matting:unknown-source".into()),
     };
     let mut last_error = String::from("matting:download-failed");
@@ -770,7 +770,7 @@ pub async fn download_matting_model(
                     if MATTING_DOWNLOAD_CANCEL.load(Ordering::SeqCst) {
                         return Err("dependency-download:cancelled".into());
                     }
-                    last_error = error;
+                    last_error = format!("matting:download-connect:{error}");
                     continue;
                 }
             };

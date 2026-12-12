@@ -44,7 +44,7 @@ mod tests {
     fn bundled_runtime_rejects_changed_binary_and_manifest() {
         struct Temp(PathBuf);
         impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-        let temp = Temp(std::env::temp_dir().join(format!("toolknit-bundle-{}-{}",
+        let temp = Temp(crate::test_temp_dir().join(format!("toolknit-bundle-{}-{}",
             std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
         std::fs::create_dir(&temp.0).unwrap();
         let root = &temp.0;

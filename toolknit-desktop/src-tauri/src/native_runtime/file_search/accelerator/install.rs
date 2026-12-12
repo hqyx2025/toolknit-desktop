@@ -506,7 +506,7 @@ mod tests {
     }
     #[test]
     fn cleanup_only_claims_the_exact_owning_installation() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::test_temp_dir().join(format!(
             "toolknit-service-owner-test-{}",
             std::process::id()
         ));

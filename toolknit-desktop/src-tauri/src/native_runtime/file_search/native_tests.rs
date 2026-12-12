@@ -130,7 +130,7 @@ async fn exercise(app: &tauri::AppHandle) -> Result<(), String> {
     let main=app.get_webview_window("main").ok_or("missing main")?;
     assert_eq!(file_search(app.clone(),main.clone(),json!({"action":"search","query":{"text":"合同"}})).await.unwrap_err(),"file-search:cancelled","main IPC is blocked while capsule mode is enabled");
     let fixture =
-        std::env::temp_dir().join(format!("toolknit-search-views-{}", std::process::id()));
+        crate::test_temp_dir().join(format!("toolknit-search-views-{}", std::process::id()));
     std::fs::create_dir(&fixture).map_err(|_| "fixture")?;
     let source = fixture.join("source");
     let other = fixture.join("other");
@@ -262,7 +262,7 @@ async fn exercise(app: &tauri::AppHandle) -> Result<(), String> {
     }
     if std::env::var_os("TOOLKNIT_FILE_SEARCH_VISUAL").is_some() {
         let root =
-            std::env::temp_dir().join(format!("toolknit-search-visual-{}", std::process::id()));
+            crate::test_temp_dir().join(format!("toolknit-search-visual-{}", std::process::id()));
         std::fs::create_dir(&root).map_err(|_| "visual fixture")?;
         for i in 1..=60 {
             std::fs::write(
