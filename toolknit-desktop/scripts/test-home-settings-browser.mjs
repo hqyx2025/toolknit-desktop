@@ -298,24 +298,28 @@ try {
     const doufu = page.locator('.home-provider-doufu');
     const niuniu = page.locator('.hero-support-note .home-provider-niuniu');
     const niuniuInline = page.locator('.home-provider-niuniu-inline');
-    assert.equal(await niuniu.getAttribute('href'), 'https://s2acf.fucksb.com/register?aff=28G79Z33FT63');
+    assert.equal(await niuniu.getAttribute('href'), 'https://cf.cowxapi.com/register?aff=28G79Z33FT63');
     assert.equal(await niuniu.innerText(), (await page.locator('html').getAttribute('lang'))?.startsWith('en')
       ? "NiuNiu API (GPT at full capability, wallet-friendly) · Author's pick"
       : '牛牛API（GPT专用不降智，不烧心）· 作者推荐');
     assert.equal(await niuniuInline.innerText(), (await page.locator('html').getAttribute('lang'))?.startsWith('en') ? 'NiuNiu AI' : '牛牛AI');
-    assert.equal(await niuniuInline.getAttribute('href'), 'https://s2acf.fucksb.com/register?aff=28G79Z33FT63');
+    assert.equal(await niuniuInline.getAttribute('href'), 'https://cf.cowxapi.com/register?aff=28G79Z33FT63');
     assert.equal(await malian.getAttribute('href'), 'https://www.mlai.online/register?aff=5Q2VVMD7YJVB');
     assert.equal(await doufu.getAttribute('href'), 'https://doufuapi.com/register?aff=TWKCBH9RGLN3');
     assert.notEqual(await malian.evaluate(n => getComputedStyle(n).color), await doufu.evaluate(n => getComputedStyle(n).color));
+    await niuniu.click();
     await niuniu.focus(); await page.keyboard.press('Enter');
+    await niuniuInline.click();
+    await niuniuInline.focus(); await page.keyboard.press('Enter');
     await doufu.focus(); await page.keyboard.press('Enter');
     await malian.click();
-    await niuniuInline.click();
     assert.deepEqual(await page.evaluate(() => window.__links), [
-      'https://s2acf.fucksb.com/register?aff=28G79Z33FT63',
+      'https://cf.cowxapi.com/register?aff=28G79Z33FT63',
+      'https://cf.cowxapi.com/register?aff=28G79Z33FT63',
+      'https://cf.cowxapi.com/register?aff=28G79Z33FT63',
+      'https://cf.cowxapi.com/register?aff=28G79Z33FT63',
       'https://doufuapi.com/register?aff=TWKCBH9RGLN3',
       'https://www.mlai.online/register?aff=5Q2VVMD7YJVB',
-      'https://s2acf.fucksb.com/register?aff=28G79Z33FT63'
     ], 'all sponsor links preserve their affiliate URL and use one shared opener');
     await checkSponsorLayout();
     for (const selector of ['.hero-actions [data-home-link="website"]', '.home-weaving-link']) {
@@ -385,7 +389,7 @@ try {
   await page.locator('#homeCustomTools').click();
   assert.equal(await page.locator('#customToolsTitle').innerText(), 'Tools tailored to your work');
   await page.keyboard.press('Escape');
-    assert.equal(await page.evaluate(() => window.__links.length), 4, 'provider links use the shared opener');
+    assert.equal(await page.evaluate(() => window.__links.length), 6, 'provider links use the shared opener');
   await checkSupport('.app', '.app > .home-v2-topbar [data-open-support]');
   assert.deepEqual(errors, [], 'no uncaught application errors');
   console.log('PASS English and external-link dispatch');

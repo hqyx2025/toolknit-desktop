@@ -163,7 +163,7 @@ links.dispose();
 // homepage links, including native failures and listener cleanup.
 for (const [linkKey, expectedUrl] of [
   ['ffmpegSource', 'https://github.com/ZihangDong/toolknit-ffmpeg-sources'],
-  ['niuniu', 'https://s2acf.fucksb.com/register?aff=28G79Z33FT63'],
+  ['niuniu', 'https://cf.cowxapi.com/register?aff=28G79Z33FT63'],
   ['doufu', 'https://doufuapi.com/register?aff=TWKCBH9RGLN3'],
   ['malian', 'https://www.mlai.online/register?aff=5Q2VVMD7YJVB']
 ]) {
