@@ -189,6 +189,8 @@ struct Recording {
     interruptions: Vec<String>,
     #[cfg(windows)]
     pending_save_id: Option<String>,
+    #[cfg(windows)]
+    pending_fingerprint: Option<history::Fingerprint>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -1316,7 +1318,7 @@ pub(crate) async fn screen_recording(
             }
             let pending_id = pending_save::matches(&id).then(|| id.clone());
             let recovery = RecoveryGuard { app: app.clone(), _task: task };
-            let ((path, operation_id, history_failed), _recovery) = recovery_blocking(recovery, move || {
+            let ((path, operation_id, history_failed, partial), _recovery) = recovery_blocking(recovery, move || {
                 if pending_save::matches(&id) {
                     let job = pending_save::load(&id)?;
                     let operation_id = job.operation_id.clone().filter(|id| trace::valid(id));
@@ -1330,35 +1332,38 @@ pub(crate) async fn screen_recording(
                         ).is_err();
                         clear_pending_save(&id);
                         trace::stage("recording", "recover-pending-save", "ok");
-                        Ok((output.path, None, history_failed))
+                        Ok((output.path, None, history_failed, false))
                     });
                 }
                 let operation_id = media::recovery_operation(&id);
-                let path = trace::worker(operation_id.clone(), || {
+                let (path, partial) = trace::worker(operation_id.clone(), || {
                     let output = media::recover(&id, path.as_deref())?;
                     let duration = media::duration(&output.path).unwrap_or_default();
                     let _ = history::record_published(&output.path.to_string_lossy(), duration, &[], output.fingerprint);
-                    Ok::<_, &'static str>(output.path)
+                    Ok::<_, &'static str>((output.path, output.partial))
                 })?;
-                Ok((path, operation_id, false))
+                Ok((path, operation_id, false, partial))
             })
             .await?;
             {
                 let mut recording = state.lock();
                 if pending_id.is_some() && recording.pending_save_id == pending_id {
                     recording.pending_save_id = None;
+                    recording.pending_fingerprint = None;
                     recording.path = Some(path.to_string_lossy().into_owned());
-                    recording.error = None;
+                    recording.error = if partial { Some("recoveryPartial") } else { None };
                     recording.history_write_failed = history_failed;
                 }
             }
-            if let Some(id) = operation_id { let _ = acknowledge_interruption(&state, &id); }
+            if !partial {
+                if let Some(id) = operation_id { let _ = acknowledge_interruption(&state, &id); }
+            }
             return Ok(serde_json::json!(path));
         }
         #[cfg(windows)]
         RecordingRequest::RetrySave { path } => {
             let task = ActiveFileTask::begin()?;
-            let (source, operation_id, markers, elapsed, pending_id) = {
+            let (source, fingerprint, operation_id, markers, elapsed, pending_id) = {
                 let mut recording = state.lock();
                 if recording.stop.is_some() || recording.recovering {
                     return Err("busy");
@@ -1367,15 +1372,16 @@ pub(crate) async fn screen_recording(
                     return Err("recoveryUnavailable");
                 }
                 let source = std::path::PathBuf::from(recording.path.as_deref().ok_or("recoveryUnavailable")?);
+                let fingerprint = recording.pending_fingerprint.ok_or("recoveryUnavailable")?;
                 let elapsed = recording.timeline.lock().elapsed(Instant::now()).as_millis() as u64;
                 recording.recovering = true;
-                (source, recording.operation_id.clone(), recording.markers.clone(), elapsed, recording.pending_save_id.clone())
+                (source, fingerprint, recording.operation_id.clone(), recording.markers.clone(), elapsed, recording.pending_save_id.clone())
             };
             let recovery = RecoveryGuard { app: app.clone(), _task: task };
             let ((path, history_failed), _recovery) = recovery_blocking(recovery, move || trace::worker(operation_id, || {
                 trace::stage("recording", "retry-save", "started");
                 let result = (|| -> Result<_, &'static str> {
-                    let output = pending_save::save_copy(&source, &path)?;
+                    let output = pending_save::save_copy(&source, &fingerprint, &path)?;
                     let history_failed = history::record_published(&path, elapsed, &markers, output.fingerprint).is_err();
                     if let Some(id) = pending_id.as_deref() {
                         clear_pending_save(id);
@@ -1390,6 +1396,7 @@ pub(crate) async fn screen_recording(
             })).await?;
             let mut recording = state.lock();
             recording.pending_save_id = None;
+            recording.pending_fingerprint = None;
             recording.path = Some(path);
             recording.error = None;
             recording.history_write_failed = history_failed;
@@ -1470,6 +1477,7 @@ pub(crate) async fn screen_recording(
                 #[cfg(windows)]
                 {
                     recording.pending_save_id = None;
+                    recording.pending_fingerprint = None;
                 }
             }
             return Ok(serde_json::json!({ "fileDeleted": file_deleted }));
@@ -1564,6 +1572,7 @@ fn begin(
         recording.timeline = Arc::new(RecordingTimeline::default());
         recording.path = None;
         recording.pending_save_id = None;
+        recording.pending_fingerprint = None;
         recording.error = None;
         recording.history_write_failed = false;
         recording.toolbar_exclusion_failed = false;
@@ -1614,7 +1623,7 @@ fn begin(
                     let path = output.path.to_string_lossy().into_owned();
                     let duration = to.saturating_sub(from);
                     let failed = history::record_published(&path, duration, &markers, output.fingerprint).is_err();
-                    *latest.lock().unwrap_or_else(|error| error.into_inner()) = Some((path, markers, duration));
+                    *latest.lock().unwrap_or_else(|error| error.into_inner()) = Some((path, markers, duration, output.fingerprint));
                     let mut recording = state.lock();
                     recording.volume_count += 1;
                     recording.history_write_failed |= failed;
@@ -1650,9 +1659,10 @@ fn begin(
             Err(error) => Some(error),
         };
         let last = published.lock().unwrap_or_else(|error| error.into_inner()).take();
-        let pending_id = last.as_ref().filter(|_| error == Some("savedTemporary"))
-            .and_then(|(output, markers, duration)| {
-                pending_save::remember(std::path::Path::new(output), std::path::Path::new(&path), *duration, markers)
+        let pending_id = last.as_ref().filter(|(_, _, _, fingerprint)| error == Some("savedTemporary") && fingerprint.is_some())
+            .and_then(|(output, markers, duration, fingerprint)| {
+                let fingerprint = fingerprint.as_ref()?;
+                pending_save::remember(std::path::Path::new(output), std::path::Path::new(&path), *duration, markers, *fingerprint)
                     .inspect_err(|code| trace::warning("TK-REC-006", "pending-save-write", code))
                     .ok()
             });
@@ -1666,7 +1676,8 @@ fn begin(
             recording.controls = None;
             recording.error = error;
             recording.pending_save_id = pending_id;
-            if let Some((path, markers, _)) = last {
+            recording.pending_fingerprint = last.as_ref().and_then(|(_, _, _, fingerprint)| *fingerprint);
+            if let Some((path, markers, _, _)) = last {
                 recording.path = Some(path);
                 recording.markers = markers;
                 recording.phase = Phase::Saved;

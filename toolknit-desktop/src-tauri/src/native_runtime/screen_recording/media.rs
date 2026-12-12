@@ -895,7 +895,7 @@ impl Session {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else { continue; };
             let Some((key, extension)) = name.split_once('.') else { continue; };
-            if extension == "mp4"
+            if matches!(extension, "mp4" | "mp4.partial.mp4")
                 && key.len() == 6
                 && key.bytes().all(|x| x.is_ascii_digit())
             {
@@ -916,17 +916,24 @@ impl Session {
 
     pub(super) fn discard_if_empty(&self) {
         if self.parts().is_ok_and(|parts| parts.is_empty()) {
-            self.cleanup();
+            self.cleanup(&[]);
         }
     }
 
-    fn cleanup(&self) {
+    fn cleanup(&self, published: &[String]) {
         let Ok(directory) = self.directory() else {
             return;
         };
-        if let Ok(files) = fs::read_dir(&directory) {
-            for file in files.flatten() {
-                let _ = fs::remove_file(file.path());
+        for name in published {
+            let _ = fs::remove_file(directory.join(name));
+        }
+        if !self.parts().is_ok_and(|remaining| remaining.is_empty()) {
+            return;
+        }
+        let _ = fs::remove_file(directory.join("parts.ffconcat"));
+        if self.stems {
+            for name in ["system.pcm", "mic.pcm"] {
+                let _ = fs::remove_file(directory.join(name));
             }
         }
         let _ = fs::remove_dir(directory);
@@ -936,7 +943,7 @@ impl Session {
     }
 
     pub(super) fn publish(&self, target: PathBuf) -> Result<PublishedRecording, &'static str> {
-        self.publish_with(target, |_| {})
+        self.publish_parts(target, true, |_| {})
     }
 
     pub(super) fn publish_with(
@@ -944,33 +951,56 @@ impl Session {
         target: PathBuf,
         on_published: impl FnOnce(&PublishedRecording),
     ) -> Result<PublishedRecording, &'static str> {
+        self.publish_parts(target, false, on_published)
+    }
+
+    fn publish_parts(
+        &self,
+        target: PathBuf,
+        recovering: bool,
+        on_published: impl FnOnce(&PublishedRecording),
+    ) -> Result<PublishedRecording, &'static str> {
         let _guard = FILE_OPERATION.lock().map_err(|_| "recoveryFailed")?;
-        let parts = self.available_parts()?;
+        let mut parts = self.available_parts()?;
         if parts.is_empty() {
             return Err("noFrames");
         }
         let directory = self.directory()?;
         let mut expected_frames = 0_u64;
+        let mut partial = false;
         for (index, name) in parts.iter().enumerate() {
-            if *name != format!("{index:06}.mp4") {
-                return Err(report("recoveryFailed", "recording contains a missing segment"));
+            let temporary = recovering && *name == format!("{index:06}.mp4.partial.mp4");
+            if !temporary && *name != format!("{index:06}.mp4") {
+                return Err(report("recoveryFailed", "recording contains a missing or duplicate segment"));
             }
-            let frames = recovery_frame_count(&directory.join(name))?;
+            let frames = match recovery_frame_count(&directory.join(name)) {
+                Ok(frames) => frames,
+                Err("recoveryFailed") if temporary && index > 0 && index + 1 == parts.len() => {
+                    partial = true;
+                    break;
+                }
+                Err(code) => return Err(code),
+            };
             expected_frames = expected_frames.checked_add(frames).ok_or("recoveryFailed")?;
+        }
+        if partial {
+            // Publish a copy of the valid prefix. Retain the entire sequence for retry.
+            parts.pop();
         }
         // A single native MP4 can be moved without a second copy when space is tight.
         if parts.len() == 1 && !self.stems && self.format.native() {
             let part = directory.join(&parts[0]);
-            let output = if target.parent() == self.target.parent() {
+            let mut output = if !partial && target.parent() == self.target.parent() {
                 let fingerprint = history::fingerprint(&part);
                 windows_capture::move_without_replace(&part, &target)
                     .map_err(|error| report("recoveryFailed", error))?;
-                PublishedRecording { path: target, fingerprint }
+                PublishedRecording { path: target, fingerprint, partial: false }
             } else {
                 windows_capture::copy_recording(&part, &target)?
             };
+            output.partial = partial;
             on_published(&output);
-            self.cleanup();
+            if !partial { self.cleanup(&parts); }
             return Ok(output);
         }
         let list = directory.join("parts.ffconcat");
@@ -1045,14 +1075,15 @@ impl Session {
         if recovery_frame_count(&temporary.path)? != expected_frames {
             return Err(report("recoveryFailed", "merged recording does not contain every segment frame"));
         }
-        let (published, warning) = temporary.publish_identified(target);
+        let (mut published, warning) = temporary.publish_identified(target);
         if warning.is_some() {
             // Leave the source parts available for another attempt.
             let _ = fs::remove_file(&published.path);
             return Err("saveFailed");
         }
+        published.partial = partial;
         on_published(&published);
-        self.cleanup();
+        if !partial { self.cleanup(&parts); }
         Ok(published)
     }
 }
@@ -1142,6 +1173,8 @@ pub(super) fn recover(id: &str, path: Option<&str>) -> Result<PublishedRecording
     })();
     if let Err(code) = &result {
         super::trace::failure("TK-REC-006", "recovery", code);
+    } else if result.as_ref().is_ok_and(|output| output.partial) {
+        super::trace::warning("TK-REC-006", "recovery", "recoveryPartial");
     } else {
         super::trace::stage("recording", "recovery", "ok");
         log::info!("event=recording-recovery stage=complete outcome=ok");
@@ -1192,12 +1225,49 @@ mod recording_recovery_tests {
         assert_eq!(session.publish(output.clone()).unwrap_err(), "recoveryFailed");
         assert!(journal.exists());
         make_part(1, "green");
-        let published = session.publish(output.clone()).unwrap();
-        assert_eq!(published.path, output);
+        let published = recover(&session.id, None).unwrap();
+        assert!(!published.partial);
+        assert_eq!(published.path.file_name(), output.file_name());
         assert_eq!(recovery_frame_count(&published.path).unwrap(), 60);
         assert!(duration(&published.path).unwrap().abs_diff(6000) <= 100);
         assert!(!part_dir.exists());
         assert!(!journal.exists());
+        for (name, complete, damaged) in [("tail", 2, false), ("damaged", 2, true), ("only", 0, false)] {
+            let target = root.join(format!("{name}.mp4"));
+            let job = Session::new(&target, AudioOptions::default(), false, VideoOutput::default()).unwrap();
+            let directory = job.directory().unwrap();
+            let journal = super::root().unwrap().join(format!("{}.json", job.id));
+            for index in 0..complete {
+                let raw = job.working_part(index).unwrap();
+                fs::write(raw, &original_parts[0]).unwrap();
+                job.finish_part(index).unwrap();
+            }
+            let tail = job.working_part(complete).unwrap();
+            fs::write(&tail, &original_parts[2]).unwrap();
+            if damaged {
+                OpenOptions::new().write(true).open(&tail).unwrap().set_len(100).unwrap();
+            }
+            let before = fs::read(&tail).unwrap();
+            let found = recoveries().unwrap().into_iter().find(|item| item.id == job.id).unwrap();
+            assert_eq!(found.parts, complete as usize + 1);
+            let published = recover(&job.id, None).unwrap();
+            assert_eq!(published.partial, damaged);
+            let seconds = if damaged { 4 } else { (complete as u64 + 1) * 2 };
+            assert_eq!(recovery_frame_count(&published.path).unwrap(), seconds * 10);
+            assert!(duration(&published.path).unwrap().abs_diff(seconds * 1000) <= 100);
+            assert_eq!(journal.exists(), damaged);
+            assert_eq!(directory.exists(), damaged);
+            if damaged {
+                assert_eq!(fs::read(&tail).unwrap(), before);
+                assert_eq!(job.parts().unwrap().len(), 3);
+                assert!(recoveries().unwrap().iter().any(|item| item.id == job.id));
+                fs::write(&tail, &original_parts[2]).unwrap();
+                let retried = recover(&job.id, None).unwrap();
+                assert!(!retried.partial);
+                assert_eq!(recovery_frame_count(&retried.path).unwrap(), 60);
+                assert!(!journal.exists());
+            }
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

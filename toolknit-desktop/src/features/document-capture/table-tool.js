@@ -1,6 +1,7 @@
 import { createCaptureWorkspace, appendBox } from './workspace.js';
 import { buildTableWorkbook, columnName, readTable } from './table.js';
 import { MAX_TABLE_CELL_LENGTH } from './table-limits.js';
+import { makeCanvas, releaseCanvas } from './media.js';
 import { PDF_TO_EXCEL_MAX_INPUT_BYTES } from '../pdf-to-excel/limits.js';
 import './capture.css';
 
@@ -67,6 +68,22 @@ export function initTableScanTool(context, { toolId = 'table-scan', extractPdfTe
       root.append(table);
       controls();
     }
+    function withoutPageEdgeText(canvas, fragments) {
+      if (!fragments?.length) return canvas;
+      const masked = makeCanvas(canvas.width, canvas.height);
+      const context = masked.getContext('2d');
+      context.drawImage(canvas, 0, 0);
+      context.fillStyle = '#fff';
+      for (const fragment of fragments) {
+        context.fillRect(
+          fragment.x * canvas.width - 2,
+          fragment.y * canvas.height - 2,
+          fragment.width * canvas.width + 4,
+          fragment.height * canvas.height + 4
+        );
+      }
+      return masked;
+    }
     function recognize() {
       if (!state.view || !(hasOcr || (extractPdfText && state.source?.pdf))) return;
       const page = state.page;
@@ -78,21 +95,26 @@ export function initTableScanTool(context, { toolId = 'table-scan', extractPdfTe
           const { readPdfTable } = await import('./pdf-table.js');
           result = await readPdfTable(state.source.pdf, page + 1, operation);
         }
-        const hasStructuredPdfText = result?.values?.length > 1 && result.values[0]?.length > 1;
-        const hasUnstructuredScannedText = extractPdfText && state.source?.pdf && !crops.has(page)
-          && !hasStructuredPdfText && result?.hasRasterImages;
-        if (!result?.values?.length || hasUnstructuredScannedText) {
+        const hasRasterScan = extractPdfText && state.source?.pdf && !crops.has(page)
+          && result?.hasRasterImages;
+        if (!result?.values?.length || hasRasterScan) {
           if (!hasOcr) {
-            if (!result?.values?.length) throw new Error('capture:ocr-unavailable');
+            if (hasRasterScan || !result?.values?.length) throw new Error('capture:ocr-unavailable');
           } else {
+            const sourceCanvas = hasRasterScan
+              ? withoutPageEdgeText(state.view.canvas, result.edgeText)
+              : state.view.canvas;
+            let ocrResult;
             try {
-              const ocrResult = await readTable(state.view.canvas, crops.get(page), ocr, operation, progress);
-              operation.check();
-              if (!result?.values?.length || ocrResult.values.some(row => row.some(Boolean))) result = ocrResult;
-            } catch (error) {
-              operation.check();
-              if (!result?.values?.length) throw error;
+              ocrResult = await readTable(sourceCanvas, crops.get(page), ocr, operation, progress);
+            } finally {
+              if (sourceCanvas !== state.view.canvas) releaseCanvas(sourceCanvas);
             }
+            operation.check();
+            if (hasRasterScan && ocrResult.values.flat().filter(value => value.trim()).length < 2) {
+              throw new Error('capture:table-recognition-incomplete');
+            }
+            if (!result?.values?.length || hasRasterScan || ocrResult.values.some(row => row.some(Boolean))) result = ocrResult;
           }
         }
         operation.check();

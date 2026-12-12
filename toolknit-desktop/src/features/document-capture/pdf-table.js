@@ -32,7 +32,7 @@ function groupRows(fragments) {
 
 function splitCells(row) {
   const cells = [];
-  for (const fragment of row.fragments) {
+  for (const fragment of row.fragments.sort((left, right) => left.x - right.x)) {
     const previous = cells.at(-1);
     const gap = previous ? fragment.x - (previous.x + previous.width) : Infinity;
     if (!previous || gap > Math.max(12, row.height * 1.6)) {
@@ -50,7 +50,7 @@ function columnAnchors(rows) {
   const clusters = [];
   for (const x of positions) {
     const nearest = clusters.at(-1);
-    if (nearest && x - nearest.last <= 18) {
+    if (nearest && x - nearest.last <= 8) {
       nearest.total += x;
       nearest.count += 1;
       nearest.last = x;
@@ -58,11 +58,7 @@ function columnAnchors(rows) {
       clusters.push({ x, last: x, total: x, count: 1 });
     }
   }
-  const repeated = clusters.filter(cluster => cluster.count >= 2);
-  const selected = repeated.length
-    ? repeated
-    : (rows.length === 1 ? clusters : []);
-  return selected.map(cluster => cluster.total / cluster.count);
+  return clusters.map(cluster => cluster.total / cluster.count);
 }
 
 export function extractPdfTextTable(items) {
@@ -77,8 +73,7 @@ export function extractPdfTextTable(items) {
   const values = rows.map(row => {
     const cells = Array.from({ length: columns.length }, () => '');
     for (const cell of row.cells) {
-      let column = columns.findIndex(anchor => Math.abs(cell.x - anchor) <= 32);
-      if (column < 0) column = columns.reduce((best, anchor, index) =>
+      const column = columns.reduce((best, anchor, index) =>
         Math.abs(cell.x - anchor) < Math.abs(cell.x - columns[best]) ? index : best, 0);
       cells[column] = cells[column] ? `${cells[column]} ${cell.text}` : cell.text;
     }
@@ -95,8 +90,26 @@ export async function readPdfTable(pdf, pageNumber, operation) {
     const content = await page.getTextContent();
     operation.check();
     const table = extractPdfTextTable(content.items);
-    if (table.values.length > 1 && table.values[0]?.length > 1) return table;
-
+    const [left, bottom, right, top] = page.view;
+    const pageWidth = right - left;
+    const pageHeight = top - bottom;
+    const edgeText = content.items.flatMap(item => {
+      if (typeof item?.str !== 'string' || !item.str.trim() || !Array.isArray(item.transform)) return [];
+      const x = Number(item.transform[4]);
+      const y = Number(item.transform[5]);
+      const width = Number(item.width);
+      const height = Math.abs(Number(item.transform[3])) || Number(item.height) || 10;
+      const topRatio = (top - y) / pageHeight;
+      const bottomRatio = (top - y + height) / pageHeight;
+      if (![x, y, width, height].every(Number.isFinite) || width <= 0
+        || (topRatio > 0.1 && bottomRatio < 0.9)) return [];
+      return [{
+        x: Math.max(0, (x - left) / pageWidth),
+        y: Math.max(0, (top - y - height) / pageHeight),
+        width: Math.min(1, width / pageWidth),
+        height: Math.min(1, height / pageHeight)
+      }];
+    });
     const [{ OPS }, operatorList] = await Promise.all([
       import('pdfjs-dist/legacy/build/pdf.mjs'), page.getOperatorList()
     ]);
@@ -105,7 +118,7 @@ export async function readPdfTable(pdf, pageNumber, operation) {
       .filter(name => name.startsWith('paint') && name.toLowerCase().includes('image'))
       .map(name => OPS[name]));
     const hasRasterImages = operatorList.fnArray.some(operation => imageOperations.has(operation));
-    return Object.assign(table, { hasRasterImages });
+    return Object.assign(table, { hasRasterImages, edgeText });
   } finally {
     page.cleanup?.();
   }

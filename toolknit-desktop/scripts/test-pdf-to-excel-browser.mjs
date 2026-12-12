@@ -93,10 +93,9 @@ try {
   }
   await page.locator('#pdfToExcelOverlay [data-part="file"]').setInputFiles(fixturePath);
   await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="status"]')?.textContent === '已加载页面。');
-  const previousStatus = await page.locator('#pdfToExcelOverlay [data-part="status"]').textContent();
   await page.locator('#pdfToExcelOverlay [data-part="recognize"]').click();
-  await page.waitForFunction(previous => document.querySelector('#pdfToExcelOverlay [data-part="grid"] textarea')
-    || document.querySelector('#pdfToExcelOverlay [data-part="status"]')?.textContent !== previous, previousStatus);
+  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="grid"] textarea')
+    || document.querySelector('#pdfToExcelOverlay [data-part="progress"]')?.hidden);
   const status = await page.locator('#pdfToExcelOverlay [data-part="status"]').textContent();
   if (!await page.locator('#pdfToExcelOverlay [data-part="grid"] textarea').count()) {
     throw new Error(`PDF extraction did not create cells. Status: ${status}; errors: ${errors.join(' | ')}`);

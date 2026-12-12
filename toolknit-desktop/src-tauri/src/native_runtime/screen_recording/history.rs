@@ -19,6 +19,16 @@ pub(super) fn fingerprint(path: &Path) -> Option<Fingerprint> {
     file_identity::fingerprint(&file).ok()
 }
 
+#[cfg(windows)]
+pub(super) fn open_verified(path: &Path, expected: &Fingerprint) -> Result<fs::File, &'static str> {
+    let file = file_identity::open_for_read(path).map_err(|_| "recoverySourceUnavailable")?;
+    let actual = file_identity::fingerprint(&file).map_err(|_| "recoverySourceUnavailable")?;
+    if &actual != expected {
+        return Err("recoverySourceUnavailable");
+    }
+    Ok(file)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Entry {

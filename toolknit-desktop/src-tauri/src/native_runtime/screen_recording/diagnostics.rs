@@ -60,7 +60,7 @@ pub(super) fn recording_id(code: &str) -> &'static str {
     match code {
         "audioFailed" | "audioInterrupted" | "applicationAudioFailed" | "systemSoundFailed" | "microphoneFailed" => "TK-REC-003",
         "saveFailed" | "invalidPath" | "fileExists" | "diskSpaceFailed" | "lowSpaceStopped" | "savedTemporary" => "TK-REC-004",
-        "recoveryUnavailable" | "recoveryFailed" | "recoverySourceUnavailable" => "TK-REC-006",
+        "recoveryUnavailable" | "recoveryFailed" | "recoverySourceUnavailable" | "recoveryPartial" => "TK-REC-006",
         "needsFfmpeg" | "videoEncoderUnavailable" | "nativeEncoderUnavailable"
         | "nativeEncoderStartFailed" | "nativeEncoderInterrupted" | "exportFailed" | "sizeExportFailed"
         | "editFailed" | "subtitleFailed" | "burnSubtitlesFailed" | "trimFailed"

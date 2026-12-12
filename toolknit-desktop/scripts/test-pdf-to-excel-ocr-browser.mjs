@@ -14,6 +14,7 @@ const ExcelJS = require('exceljs');
 const runExecutable = promisify(execFile);
 const modelRunner = process.env.TOOLKNIT_TEST_OCR_RUNNER;
 assert(modelRunner, 'Set TOOLKNIT_TEST_OCR_RUNNER to run the real OCR browser acceptance.');
+let failRecognition = false;
 const testRoot = path.resolve('tmp/test-runs');
 await mkdir(testRoot, { recursive: true });
 const output = await mkdtemp(path.join(testRoot, 'pdf-to-excel-ocr-'));
@@ -88,8 +89,11 @@ try {
   const context = await browser.newContext({ acceptDownloads: true });
   const page = await context.newPage();
   const errors = [];
+  let recognitionCalls = 0;
   page.on('pageerror', error => errors.push(error.message));
   await page.exposeFunction('__recognizePdfExcelFixture', async imageData => {
+    recognitionCalls += 1;
+    if (failRecognition) throw new Error('ocr:inference');
     const inputImage = path.join(output, 'model-input.png');
     await writeFile(inputImage, Buffer.from(imageData.split(',')[1], 'base64'));
     await runExecutable(modelRunner, ['ocr_native_model_matrix', '--ignored', '--nocapture'], {
@@ -157,6 +161,70 @@ try {
     assert(exportedText.includes(value), `the exported XLSX should contain ${value}`);
   }
 
+  const mixedPdf = await PDFDocument.create();
+  const mixedImage = await mixedPdf.embedPng(canvas.toBuffer('image/png'));
+  const mixedPage = mixedPdf.addPage([420, 165]);
+  mixedPage.drawImage(mixedImage, { x: 0, y: 0, width: 420, height: 165 });
+  const nativeFont = await mixedPdf.embedFont(StandardFonts.Helvetica);
+  mixedPage.drawText('Inventory', { x: 20, y: 155, size: 8, font: nativeFont });
+  mixedPage.drawText('2026', { x: 380, y: 155, size: 8, font: nativeFont });
+  mixedPage.drawText('Internal', { x: 20, y: 3, size: 8, font: nativeFont });
+  mixedPage.drawText('Page 1', { x: 380, y: 3, size: 8, font: nativeFont });
+  const mixedInput = path.join(output, 'mixed-scan-and-page-text.pdf');
+  await writeFile(mixedInput, await mixedPdf.save());
+  const callsBeforeMixedPage = recognitionCalls;
+  await page.locator('#pdfToExcelOverlay [data-part="file"]').setInputFiles(mixedInput);
+  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="fileName"]')
+    ?.textContent.includes('mixed-scan-and-page-text'));
+  await page.locator('#pdfToExcelOverlay [data-part="recognize"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('#pdfToExcelOverlay [data-part="grid"] textarea').length >= 6);
+  assert(recognitionCalls > callsBeforeMixedPage, 'a mixed page with a raster table must invoke OCR');
+  const mixedCalls = recognitionCalls - callsBeforeMixedPage;
+  assert(mixedCalls >= 1, 'the mixed page OCR call count should be recorded');
+  const mixedCells = await page.locator('#pdfToExcelOverlay [data-part="grid"] textarea')
+    .evaluateAll(fields => fields.map(field => field.value));
+  const mixedText = mixedCells.join('').replace(/\s+/g, '').toLowerCase();
+  for (const value of ['name', 'amount', 'books', '12', 'pens', '7']) {
+    assert(mixedText.includes(value), `mixed-page OCR should retain scanned table cell ${value}`);
+  }
+  assert(!mixedText.includes('inventory') && !mixedText.includes('page1'),
+    'page header and footer should not replace the scanned table body');
+
+  const mixedDownloadReady = page.waitForEvent('download', { timeout: 10000 });
+  await page.locator('#pdfToExcelOverlay [data-part="save"]').click();
+  const mixedDownload = await mixedDownloadReady;
+  const mixedWorkbookPath = path.join(output, mixedDownload.suggestedFilename());
+  await mixedDownload.saveAs(mixedWorkbookPath);
+  const mixedWorkbook = new ExcelJS.Workbook();
+  await mixedWorkbook.xlsx.readFile(mixedWorkbookPath);
+  const mixedSheet = mixedWorkbook.worksheets[0];
+  assert.equal(String(mixedSheet.getCell('A1').value).toLowerCase(), 'name');
+  assert.equal(String(mixedSheet.getCell('B1').value).toLowerCase(), 'amount');
+  assert.equal(String(mixedSheet.getCell('A2').value).toLowerCase(), 'books');
+  assert.equal(String(mixedSheet.getCell('B2').value), '12');
+  assert.equal(String(mixedSheet.getCell('A3').value).toLowerCase(), 'pens');
+  assert.equal(String(mixedSheet.getCell('B3').value), '7');
+
+  const failedPdf = await PDFDocument.create();
+  const failedImage = await failedPdf.embedPng(canvas.toBuffer('image/png'));
+  const failedPage = failedPdf.addPage([420, 165]);
+  failedPage.drawImage(failedImage, { x: 0, y: 0, width: 420, height: 165 });
+  const failedFont = await failedPdf.embedFont(StandardFonts.Helvetica);
+  failedPage.drawText('Page 1', { x: 380, y: 155, size: 8, font: failedFont });
+  const failedInput = path.join(output, 'scan-with-page-number.pdf');
+  await writeFile(failedInput, await failedPdf.save());
+  await page.locator('#pdfToExcelOverlay [data-part="file"]').setInputFiles(failedInput);
+  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="fileName"]')
+    ?.textContent.includes('scan-with-page-number'));
+  failRecognition = true;
+  await page.locator('#pdfToExcelOverlay [data-part="recognize"]').click();
+  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="progress"]')?.hidden);
+  assert.equal(await page.locator('#pdfToExcelOverlay [data-part="grid"] textarea').count(), 0,
+    'OCR failure must not report an isolated native page number as recognized table data');
+  const failedStatus = await page.locator('#pdfToExcelOverlay [data-part="status"]').textContent();
+  assert(!/recognized|已识别|识别完成/i.test(failedStatus), 'OCR failure must not show a success status');
+  failRecognition = false;
+
   await page.locator('#pdfToExcelOverlay [data-part="file"]').setInputFiles(textOnlyInput);
   await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="fileName"]')
     ?.textContent.includes('text-only-page'));
@@ -164,7 +232,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="grid"] textarea')?.value === 'Page 2');
   assert.equal(await page.locator('#pdfToExcelOverlay [data-part="grid"] textarea').inputValue(), 'Page 2');
   assert.deepEqual(errors, []);
-  console.log('PASS installed OCR model recognizes a borderless scan, exports a readable XLSX, and preserves sparse text-only pages');
+  console.log('PASS installed OCR model handles scanned and mixed-content pages, verifies XLSX cells, and preserves sparse text-only pages');
 } finally {
   await browser.close();
   await server.close();

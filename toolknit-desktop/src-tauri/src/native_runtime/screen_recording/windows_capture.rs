@@ -346,6 +346,7 @@ pub(super) struct TemporaryMp4 {
 pub(super) struct PublishedRecording {
     pub(super) path: PathBuf,
     pub(super) fingerprint: Option<super::history::Fingerprint>,
+    pub(super) partial: bool,
 }
 
 impl TemporaryMp4 {
@@ -381,7 +382,7 @@ impl TemporaryMp4 {
         // Read the encoder's closed output before exposing its public name.
         let fingerprint = super::history::fingerprint(&self.path);
         let (path, warning) = self.publish(destination);
-        (PublishedRecording { path, fingerprint }, warning)
+        (PublishedRecording { path, fingerprint, partial: false }, warning)
     }
 }
 
@@ -396,16 +397,23 @@ pub(super) fn move_without_replace(source: &Path, target: &Path) -> windows::cor
 }
 
 pub(super) fn copy_recording(source: &Path, target: &Path) -> Result<PublishedRecording, &'static str> {
+    let input = fs::File::open(source).map_err(|error| report("saveFailed", error))?;
+    copy_open_recording(input, target)
+}
+
+pub(super) fn copy_open_recording(mut input: fs::File, target: &Path) -> Result<PublishedRecording, &'static str> {
     let parent = target.parent().ok_or("invalidPath")?;
     let extension = target.extension().and_then(|value| value.to_str()).ok_or("invalidPath")?;
     let temp = TemporaryMp4::create_for(parent, extension)?;
-    fs::copy(source, &temp.path).map_err(|error| report("saveFailed", error))?;
     OpenOptions::new().write(true).open(&temp.path)
-        .and_then(|file| file.sync_all())
+        .and_then(|mut file| {
+            std::io::copy(&mut input, &mut file)?;
+            file.sync_all()
+        })
         .map_err(|error| report("saveFailed", error))?;
     let fingerprint = super::history::fingerprint(&temp.path);
     move_without_replace(&temp.path, target).map_err(|error| report("saveFailed", error))?;
-    Ok(PublishedRecording { path: target.to_owned(), fingerprint })
+    Ok(PublishedRecording { path: target.to_owned(), fingerprint, partial: false })
 }
 
 impl Drop for TemporaryMp4 {
@@ -2190,6 +2198,7 @@ mod split_tests {
             while start.elapsed() < Duration::from_secs(50) {
                 if media::recoveries().unwrap().iter().any(|job| {
                     media::recovery_operation(&job.id).as_deref() == Some(HEALTH_OPERATION)
+                        && original.join(format!(".toolknit-recording-{}", job.id)).join("000000.mp4").exists()
                 }) {
                     break;
                 }
@@ -2219,10 +2228,11 @@ mod split_tests {
             let output = work.join("alternate");
             fs::create_dir_all(&output).unwrap();
             let output = output.join("recovered.mp4");
-            let path = media::recover(&job.id, output.to_str()).unwrap().path;
+            let recovered = media::recover(&job.id, output.to_str()).unwrap();
+            let path = recovered.path;
             let duration = media::duration(&path).expect("recovered video is readable");
             assert!(duration >= 19_000, "checkpoint video was only {duration} ms");
-            assert!(media::recoveries().unwrap().is_empty());
+            assert_eq!(media::recoveries().unwrap().is_empty(), !recovered.partial);
             fs::remove_file(super::super::trace::markers().unwrap().join(HEALTH_OPERATION)).unwrap();
             println!("Recovered {duration} ms from a finalized checkpoint at {path:?}");
         }

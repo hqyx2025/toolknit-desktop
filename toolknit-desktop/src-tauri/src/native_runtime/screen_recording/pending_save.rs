@@ -1,4 +1,4 @@
-use super::{format::Container, media, trace, windows_capture};
+use super::{format::Container, history, media, trace, windows_capture};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -17,6 +17,7 @@ pub(super) struct PendingSave {
     pub(super) duration_ms: u64,
     pub(super) markers: Vec<u64>,
     pub(super) operation_id: Option<String>,
+    fingerprint: Option<Vec<u8>>,
 }
 
 pub(super) fn matches(id: &str) -> bool {
@@ -44,6 +45,7 @@ pub(super) fn remember(
     target: &Path,
     duration_ms: u64,
     markers: &[u64],
+    fingerprint: history::Fingerprint,
 ) -> Result<String, &'static str> {
     let source = source.to_path_buf();
     let id = source_id(&source).ok_or("recoveryFailed")?;
@@ -55,8 +57,10 @@ pub(super) fn remember(
         duration_ms,
         markers: markers.to_vec(),
         operation_id: trace::current(),
+        fingerprint: Some(fingerprint.to_vec()),
     };
-    if !metadata.is_file() || job.bytes == 0 || !job.valid_paths(&id) {
+    if !metadata.is_file() || job.bytes == 0 || !job.valid_paths(&id)
+        || history::open_verified(&job.source, &job.fingerprint()?).is_err() {
         return Err("recoveryFailed");
     }
     job.write(&media::root()?, &id)
@@ -89,6 +93,12 @@ pub(super) fn clear(id: &str) -> Result<(), &'static str> {
 }
 
 impl PendingSave {
+    fn fingerprint(&self) -> Result<history::Fingerprint, &'static str> {
+        self.fingerprint.as_deref()
+            .and_then(|value| value.try_into().ok())
+            .ok_or("recoverySourceUnavailable")
+    }
+
     fn valid_paths(&self, id: &str) -> bool {
         self.source.is_absolute()
             && self.target.is_absolute()
@@ -140,13 +150,16 @@ impl PendingSave {
     }
 
     fn source_exists(&self) -> Result<bool, &'static str> {
-        media::recovery_source(
+        let Some(metadata) = media::recovery_source(
             self.source.symlink_metadata(),
             self.source.parent(),
             self.operation_id.as_deref(),
-        ).map(|metadata| metadata.is_some_and(|metadata| {
-            metadata.is_file() && metadata.len() > 0 && metadata.len() == self.bytes
-        }))
+        )? else { return Ok(false); };
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() != self.bytes {
+            return Ok(false);
+        }
+        history::open_verified(&self.source, &self.fingerprint()?)?;
+        Ok(true)
     }
 
     pub(super) fn recovery(&self, id: &str) -> Option<media::Recovery> {
@@ -169,19 +182,25 @@ impl PendingSave {
         if !self.source_exists()? {
             return Err("recoveryUnavailable");
         }
+        let file = history::open_verified(&self.source, &self.fingerprint()?)?;
         let path = destination
             .or_else(|| self.target.to_str())
             .ok_or("invalidPath")?;
-        save_copy(&self.source, path)
+        save_open_copy(&self.source, file, path)
     }
 }
 
-pub(super) fn save_copy(source: &Path, destination: &str) -> Result<windows_capture::PublishedRecording, &'static str> {
+pub(super) fn save_copy(source: &Path, fingerprint: &history::Fingerprint, destination: &str) -> Result<windows_capture::PublishedRecording, &'static str> {
+    let file = history::open_verified(source, fingerprint)?;
+    save_open_copy(source, file, destination)
+}
+
+fn save_open_copy(source: &Path, file: File, destination: &str) -> Result<windows_capture::PublishedRecording, &'static str> {
     let target = windows_capture::destination(destination)?;
     if !same_extension(source, &target) {
         return Err("invalidVideoOutput");
     }
-    let mut output = windows_capture::copy_recording(source, &target)?;
+    let mut output = windows_capture::copy_open_recording(file, &target)?;
     output.path = PathBuf::from(destination);
     Ok(output)
 }
@@ -244,7 +263,7 @@ mod tests {
         let (source, warning) = temp.publish(target.clone());
         assert_eq!(warning, Some("savedTemporary"));
         trace::worker(Some(OPERATION.to_owned()), || {
-            remember(&source, &target, 2700, &[600, 1800]).unwrap();
+            remember(&source, &target, 2700, &[600, 1800], history::fingerprint(&source).unwrap()).unwrap();
         });
     }
 
@@ -278,6 +297,14 @@ mod tests {
         assert_eq!(job.save(alternate.to_str()).unwrap().path, alternate);
         assert_eq!(fs::read(alternate).unwrap(), VIDEO);
         assert_eq!(fs::read(&job.source).unwrap(), VIDEO);
+        fs::remove_file(&job.source).unwrap();
+        fs::write(&job.source, b"different recording").unwrap();
+        let replaced_destination = root.join("alternate").join("replaced.mp4");
+        assert_eq!(job.save(replaced_destination.to_str()).unwrap_err(), "recoverySourceUnavailable");
+        assert!(!replaced_destination.exists());
+        assert_eq!(save_copy(&job.source, &job.fingerprint().unwrap(), root.join("alternate").join("retry.mp4").to_str().unwrap()).unwrap_err(), "recoverySourceUnavailable");
+        assert!(!root.join("alternate").join("retry.mp4").exists());
+        assert_eq!(media::recoveries().unwrap().len(), 1);
         fs::remove_file(&job.source).unwrap();
         assert!(media::recoveries().unwrap().is_empty());
         assert_eq!(job.save(None).unwrap_err(), "recoveryUnavailable");

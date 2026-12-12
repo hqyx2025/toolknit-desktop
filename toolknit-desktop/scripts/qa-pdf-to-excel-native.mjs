@@ -67,6 +67,24 @@ scanDocument.addPage([420, 165]).drawImage(scanImage, { x: 0, y: 0, width: 420, 
 const scanInput = path.join(root, 'borderless-scan.pdf');
 await writeFile(scanInput, await scanDocument.save());
 
+const blurredCanvas = createCanvas(840, 330);
+const blurredContext = blurredCanvas.getContext('2d');
+blurredContext.fillStyle = '#fff';
+blurredContext.fillRect(0, 0, 840, 330);
+blurredContext.fillStyle = '#222';
+blurredContext.font = '24px Arial';
+blurredContext.filter = 'blur(2px)';
+for (const [text, x, y] of [
+  ['Name', 55, 75], ['Amount', 440, 75],
+  ['Books', 55, 165], ['12', 440, 165],
+  ['Pens', 55, 255], ['7', 440, 255]
+]) blurredContext.fillText(text, x, y);
+const blurredDocument = await PDFDocument.create();
+const blurredImage = await blurredDocument.embedPng(blurredCanvas.toBuffer('image/png'));
+blurredDocument.addPage([420, 165]).drawImage(blurredImage, { x: 0, y: 0, width: 420, height: 165 });
+const blurredInput = path.join(root, 'borderless-scan-blurred.pdf');
+await writeFile(blurredInput, await blurredDocument.save());
+
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const canonicalPath = value => path.resolve(String(value).replace(/^\\\\\?\\/, '')).toLowerCase();
 const browser = await (async () => {
@@ -235,6 +253,46 @@ try {
   const scanExportedText = scanWorkbook.worksheets[0].getSheetValues().flat().map(value => String(value ?? ''))
     .join('').replace(/\s+/g, '').toLowerCase();
   for (const value of ['name', 'amount', 'books', '12', 'pens', '7']) assert(scanExportedText.includes(value));
+
+  await chooseNativePath(blurredInput);
+  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="status"]')?.textContent === '已加载页面。');
+  await page.locator('#pdfToExcelOverlay [data-part="recognize"]').click();
+  try {
+    await page.waitForFunction(() => {
+      const fields = [...document.querySelectorAll('#pdfToExcelOverlay [data-part="grid"] textarea')];
+      const text = fields.map(field => field.value).join('').replace(/\s+/g, '').toLowerCase();
+      return fields.length >= 6 && ['name', 'amount', 'books', '12', 'pens', '7'].every(value => text.includes(value));
+    }, null, { timeout: 45000 });
+  } catch (error) {
+    await page.screenshot({ path: path.join(root, 'blurred-scan-failure.png') });
+    const diagnostics = await page.evaluate(() => ({
+      status: document.querySelector('#pdfToExcelOverlay [data-part="status"]')?.textContent,
+      cells: [...document.querySelectorAll('#pdfToExcelOverlay [data-part="grid"] textarea')].map(field => field.value),
+      renderedImage: document.querySelector('#pdfToExcelOverlay [data-part="canvas"]')?.toDataURL('image/png'),
+      busy: document.querySelector('#pdfToExcelOverlay [data-part="recognize"]')?.disabled
+    }));
+    if (diagnostics.renderedImage) {
+      await writeFile(path.join(root, 'blurred-rendered-page.png'), Buffer.from(diagnostics.renderedImage.split(',')[1], 'base64'));
+      delete diagnostics.renderedImage;
+    }
+    throw new Error(`Blurred scan recognition failed: ${JSON.stringify(diagnostics)}`, { cause: error });
+  }
+  const blurredCells = await page.locator('#pdfToExcelOverlay [data-part="grid"] textarea')
+    .evaluateAll(fields => fields.map(field => field.value));
+  const expectedBlurredCells = ['Name', 'Amount', 'Books', '12', 'Pens', '7'];
+  assert.deepEqual(blurredCells, expectedBlurredCells, 'the blurred scan should preserve the source table cell content and order');
+  const blurredOutputComplete = page.waitForFunction(() => {
+    const output = document.querySelector('#pdfToExcelOverlay [data-part="output"]');
+    return output && !output.hidden && output.textContent;
+  });
+  await page.locator('#pdfToExcelOverlay [data-part="save"]').click();
+  await blurredOutputComplete;
+  const blurredOutputPath = await page.locator('#pdfToExcelOverlay [data-part="output"]').textContent();
+  const blurredWorkbook = new ExcelJS.Workbook();
+  await blurredWorkbook.xlsx.readFile(blurredOutputPath);
+  assert.deepEqual(['A1', 'B1', 'A2', 'B2', 'A3', 'B3']
+    .map(cell => blurredWorkbook.worksheets[0].getCell(cell).value), ['Name', 'Amount', 'Books', 12, 'Pens', 7],
+    'the blurred scan XLSX should match the reviewed table cell-for-cell');
   assert.deepEqual(errors, []);
 
   await page.screenshot({ path: path.join(root, 'native-pdf-to-excel.png') });
@@ -248,7 +306,8 @@ try {
     worksheetCount: workbook.worksheets.length,
     cells: ['Item', 'Count', 'Books', '12', 'Pens', '7'],
     ocr: { engine: ocrStatus.engine, ready: ocrStatus.ready, recognizedCells: scanCells,
-      outputPath: scanOutputPath, worksheetCount: scanWorkbook.worksheets.length },
+      outputPath: scanOutputPath, worksheetCount: scanWorkbook.worksheets.length,
+      blurredScan: { recognizedCells: blurredCells, outputPath: blurredOutputPath, worksheetCount: blurredWorkbook.worksheets.length } },
     errors,
     passed: true
   };

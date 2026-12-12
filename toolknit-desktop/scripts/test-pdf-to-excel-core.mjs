@@ -29,6 +29,23 @@ const oneColumn = extractPdfTextTable([
   item('First line', 40, 120), item('Second line', 40, 100)
 ]);
 assert.deepEqual(oneColumn.values, [['First line'], ['Second line']]);
+const compactColumns = extractPdfTextTable([
+  item('A', 40, 150, 7), item('B', 70, 150, 7),
+  item('1', 40, 120, 7), item('2', 70, 120, 7)
+]);
+assert.deepEqual(compactColumns.values, [['A', 'B'], ['1', '2']]);
+
+const offsetRightCell = extractPdfTextTable([
+  item('A', 40, 150, 7), item('B', 230, 150, 7),
+  item('1', 40, 120, 7), item('2', 231, 121, 7),
+  item('3', 40, 90, 7), item('4', 230, 90, 7)
+]);
+assert.deepEqual(offsetRightCell.values, [['A', 'B'], ['1', '2'], ['3', '4']]);
+
+const sparseColumn = extractPdfTextTable([
+  item('A', 40, 150, 7), item('B', 230, 150, 7), item('1', 40, 120, 7)
+]);
+assert.deepEqual(sparseColumn.values, [['A', 'B'], ['1', '']]);
 assert.deepEqual(extractPdfTextTable([]).values, []);
 assert.throws(() => extractPdfTextTable([item('x'.repeat(MAX_TABLE_CELL_LENGTH + 1), 40, 120)]), /capture:cell-size/);
 
