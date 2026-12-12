@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { createCanvas } from '@napi-rs/canvas';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { createServer } from 'vite';
 
@@ -13,52 +13,66 @@ const { chromium } = require('playwright');
 const ExcelJS = require('exceljs');
 const runExecutable = promisify(execFile);
 const modelRunner = process.env.TOOLKNIT_TEST_OCR_RUNNER;
-assert(modelRunner, 'Set TOOLKNIT_TEST_OCR_RUNNER to run the real OCR browser acceptance.');
-let failRecognition = false;
 const testRoot = path.resolve('tmp/test-runs');
 await mkdir(testRoot, { recursive: true });
 const output = await mkdtemp(path.join(testRoot, 'pdf-to-excel-ocr-'));
-await mkdir(output, { recursive: true });
+const inference = path.join(output, 'inference');
+await mkdir(inference);
 
-const canvas = createCanvas(840, 330);
-const context = canvas.getContext('2d');
-context.fillStyle = '#fff';
-context.fillRect(0, 0, canvas.width, canvas.height);
-context.fillStyle = '#222';
-context.font = '24px Arial';
-for (const [text, x, y] of [
-  ['Name', 55, 75], ['Amount', 440, 75],
-  ['Books', 55, 165], ['12', 440, 165],
-  ['Pens', 55, 255], ['7', 440, 255]
-]) context.fillText(text, x, y);
+const pageWidth = 580;
+const pageHeight = 255;
+const table = [['Name', 'Amount'], ['Books', 12], ['Pens', 7]];
+const marginText = [
+  ['Inventory', 40, 220], ['2026', 430, 220],
+  ['Internal', 40, 45], ['Page 1', 430, 45]
+];
+const nativeTable = table.flatMap((row, i) =>
+  row.map((value, column) => [String(value), column === 0 ? 40 : 230, [241, 200, 165][i]]));
+const fullScan = { x: 0, y: 0, width: pageWidth, height: pageHeight };
+const smallScan = { x: 40, y: 90, width: 300, height: 70 };
+const scanLines = table.flatMap((row, i) => row.map((text, column) => ({
+  text: String(text),
+  x: column === 0 ? 0.07 : 0.53,
+  y: [0.29, 0.52, 0.74][i]
+})));
 
-const scannedPdf = await PDFDocument.create();
-const image = await scannedPdf.embedPng(canvas.toBuffer('image/png'));
-const imageFixture = path.join(output, 'scan-table.png');
-await writeFile(imageFixture, canvas.toBuffer('image/png'));
-const page = scannedPdf.addPage([420, 165]);
-page.drawImage(image, { x: 0, y: 0, width: 420, height: 165 });
-const input = path.join(output, 'scan-only.pdf');
-await writeFile(input, await scannedPdf.save());
-const textOnlyPdf = await PDFDocument.create();
-const textOnlyPage = textOnlyPdf.addPage([420, 165]);
-const textOnlyFont = await textOnlyPdf.embedFont(StandardFonts.Helvetica);
-textOnlyPage.drawText('Page 2', { x: 390, y: 154, size: 6, font: textOnlyFont });
-const textOnlyInput = path.join(output, 'text-only-page.pdf');
-await writeFile(textOnlyInput, await textOnlyPdf.save());
+function makeScan({ width, height }) {
+  const canvas = createCanvas(width * 2, height * 2);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#222';
+  ctx.font = (height < 100 ? 28 : 36) + 'px Arial';
+  for (const { text, x, y } of scanLines) ctx.fillText(text, x * canvas.width, y * canvas.height);
+  return canvas.toBuffer('image/png');
+}
+
+const logo = createCanvas(30, 20);
+logo.getContext('2d').fillRect(0, 0, logo.width, logo.height);
+
+async function writePdf(name, { items = [], scan, withLogo = false } = {}) {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([pageWidth, pageHeight]);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  if (scan) page.drawImage(await doc.embedPng(makeScan(scan)), scan);
+  if (withLogo) page.drawImage(await doc.embedPng(logo.toBuffer('image/png')), { x: 500, y: 220, width: 30, height: 20 });
+  for (const [text, x, y] of items) page.drawText(text, { x, y, font, size: 10 });
+  const filename = path.join(output, name + '.pdf');
+  await writeFile(filename, await doc.save());
+  return filename;
+}
 
 const fixture = path.join(output, 'fixture.html');
-await writeFile(fixture, `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/src/styles/index.css"></head><body><main class="app"></main><script type="module">
+await writeFile(fixture, `<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="/src/styles/index.css"></head><body><main class="app"></main><script type="module">
 import markup from '/src/features/pdf-to-excel/template.js';
 import { initPdfToExcelTool } from '/src/features/pdf-to-excel/tool.js';
-import { applyTranslations } from '/src/i18n.js';
 document.body.insertAdjacentHTML('beforeend', markup);
-applyTranslations(document);
 window.__pdfExcel = initPdfToExcelTool({
   overlay: document.getElementById('pdfToExcelOverlay'),
   isTauri: false,
   ocrRuntime: {
-    browserAvailable: true,
+    browserAvailable: !location.search,
     ensure: async () => {},
     recognize: async imageData => window.__recognizePdfExcelFixture(imageData)
   }
@@ -69,13 +83,9 @@ window.__pdfExcel.open();
 const server = await createServer({
   configFile: false,
   logLevel: 'error',
+  cacheDir: path.join(output, 'vite-cache'),
   optimizeDeps: { entries: [fixture], include: ['exceljs'], noDiscovery: true },
-  server: {
-    host: '127.0.0.1',
-    port: 0,
-    hmr: false,
-    watch: { ignored: ['**/tmp/**', '**/src-tauri/target/**', '**/.git/**'] }
-  }
+  server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }
 });
 await server.listen();
 const browser = await chromium.launch({
@@ -85,154 +95,131 @@ const browser = await chromium.launch({
     : { channel: 'msedge' })
 });
 
+function containsInk(ctx, x, y, width, height) {
+  const { data } = ctx.getImageData(Math.floor(x), Math.floor(y), Math.ceil(width), Math.ceil(height));
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i] < 100 && data[i + 1] < 100 && data[i + 2] < 100 && data[i + 3] > 200) return true;
+  }
+  return false;
+}
+
 try {
   const context = await browser.newContext({ acceptDownloads: true });
+  await context.route(/\/src\/locales\/(?:zh|en)\.json(?:\?|$)/, route =>
+    route.request().headers()['sec-fetch-dest'] === 'json' ? route.fulfill({
+      contentType: 'application/json',
+      path: path.join('src/locales', path.basename(new URL(route.request().url()).pathname))
+    }) : route.continue());
   const page = await context.newPage();
   const errors = [];
   let recognitionCalls = 0;
+  let active;
   page.on('pageerror', error => errors.push(error.message));
   await page.exposeFunction('__recognizePdfExcelFixture', async imageData => {
-    recognitionCalls += 1;
-    if (failRecognition) throw new Error('ocr:inference');
-    const inputImage = path.join(output, 'model-input.png');
-    await writeFile(inputImage, Buffer.from(imageData.split(',')[1], 'base64'));
+    recognitionCalls++;
+    if (active.fail) throw new Error('ocr:inference');
+    if (active.pageNumberOnly) return {
+      width: 600, height: 300,
+      lines: [{ text: 'Page 1', x: 500, y: 250, width: 50, height: 12, confidence: 1 }]
+    };
+    assert(active.scan, 'native pages must use their text layer');
+    const bytes = Buffer.from(imageData.split(',')[1], 'base64');
+    const inputImage = await loadImage(bytes);
+    const canvas = createCanvas(inputImage.width, inputImage.height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(inputImage, 0, 0);
+    const sx = canvas.width / pageWidth;
+    const sy = canvas.height / pageHeight;
+    for (const [label, x, y] of active.items ?? []) {
+      assert(!containsInk(ctx, x * sx, (pageHeight - y - 10) * sy, 14 * sx, 11 * sy),
+        'OCR input still contains native margin text: ' + label);
+    }
+    const scan = active.scan;
+    const lines = scanLines.map(({ text, x, y }) => ({
+      text, x: (scan.x + x * scan.width) * sx,
+      y: (pageHeight - scan.y - (1 - y) * scan.height) * sy - 20,
+      width: 70, height: 20, confidence: 1
+    }));
+    for (const line of lines) {
+      assert(containsInk(ctx, line.x, line.y - 10, line.width, 35),
+        'OCR input lost rasterized table cell: ' + line.text);
+    }
+    if (!modelRunner) return { width: canvas.width, height: canvas.height, lines };
+
+    const inputPath = path.join(inference, 'model-input.png');
+    await writeFile(inputPath, bytes);
     await runExecutable(modelRunner, ['ocr_native_model_matrix', '--ignored', '--nocapture'], {
       cwd: path.dirname(modelRunner),
-      env: { ...process.env, TOOLKNIT_OCR_FIXTURES: output }
+      env: { ...process.env, TOOLKNIT_OCR_FIXTURES: inference }
     });
-    return JSON.parse(await readFile(inputImage.replace(/\.png$/i, '.ocr.json'), 'utf8'));
+    return JSON.parse(await readFile(path.join(inference, 'model-input.ocr.json'), 'utf8'));
   });
-  const projectRoot = path.resolve('.').replaceAll('\\', '/') + '/';
-  const fixturePath = fixture.replaceAll('\\', '/').replace(projectRoot, '');
-  await page.goto(server.resolvedUrls.local[0] + fixturePath);
-  await page.locator('#pdfToExcelOverlay [data-part="file"]').setInputFiles(input);
-  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="fileName"]')
-    ?.textContent.includes('scan-only'));
-  await page.locator('#pdfToExcelOverlay [data-part="recognize"]').click();
-  try {
-    await page.waitForFunction(() => {
-      const status = document.querySelector('#pdfToExcelOverlay [data-part="status"]')?.textContent || '';
-      return document.querySelectorAll('#pdfToExcelOverlay [data-part="grid"] textarea').length >= 6
-        || /capture\.error|无法|failed|error/i.test(status);
-    }, null, { timeout: 5000 });
-  } catch {
-    throw new Error('OCR extraction stalled. Status: '
-      + await page.locator('#pdfToExcelOverlay [data-part="status"]').textContent()
-      + '; dialog: ' + await page.locator('#pdfToExcelOverlay').getAttribute('aria-hidden')
-      + '; grid: ' + await page.locator('#pdfToExcelOverlay [data-part="grid"]').innerHTML()
-      + '; OCR calls: ' + recognitionCalls + '; page errors: ' + errors.join(' | '));
+
+  const fixtureUrl = new URL(path.relative('.', fixture).replaceAll('\\', '/'), server.resolvedUrls.local[0]);
+  await page.goto(fixtureUrl.href);
+  await page.waitForFunction(() => window.__pdfExcel);
+  const part = key => page.locator('#pdfToExcelOverlay [data-part="' + key + '"]');
+  const cells = part('grid').locator('textarea');
+  async function recognize(name, options) {
+    active = options;
+    const before = recognitionCalls;
+    await part('file').setInputFiles(await writePdf(name, options));
+    await page.waitForFunction(name => document.querySelector('#pdfToExcelOverlay [data-part="fileName"]')
+      ?.textContent === name + '.pdf', name);
+    await part('recognize').click();
+    await page.waitForFunction(() => !window.__pdfExcel.busy);
+    const calls = recognitionCalls - before;
+    const detail = name + ' (' + await part('status').textContent() + ')';
+    if (!options.scan || options.unavailable) assert.equal(calls, 0, detail);
+    else if (modelRunner && !options.fail && !options.pageNumberOnly) assert(calls >= 1, detail);
+    else assert.equal(calls, 1, detail);
   }
-  const cellCount = await page.locator('#pdfToExcelOverlay [data-part="grid"] textarea').count();
-  if (cellCount < 6) {
-    throw new Error('OCR did not create the table. Status: '
-      + await page.locator('#pdfToExcelOverlay [data-part="status"]').textContent()
-      + '; page errors: ' + errors.join(' | '));
+
+  async function assertWorkbook(name, expected) {
+    assert.equal(await cells.count(), expected.flat().length, await part('status').textContent());
+    const downloadReady = page.waitForEvent('download', { timeout: 10000 });
+    await part('save').click();
+    const download = await downloadReady;
+    const workbookPath = path.join(output, download.suggestedFilename());
+    await download.saveAs(workbookPath);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(workbookPath);
+    assert.equal(workbook.worksheets.length, 1);
+    const [sheet] = workbook.worksheets;
+    assert.equal(sheet.rowCount, expected.length, name);
+    assert.equal(sheet.columnCount, expected[0].length, name);
+    assert.deepEqual(expected.map((row, i) => row.map((_, j) => sheet.getCell(i + 1, j + 1).value)), expected, name);
   }
-  const cells = await page.locator('#pdfToExcelOverlay [data-part="grid"] textarea')
-    .evaluateAll(fields => fields.map(field => field.value));
-  if (modelRunner) {
-    const recognized = cells.join('').replace(/\s+/g, '').toLowerCase();
-    assert(cells.length >= 6);
-    for (const value of ['name', 'amount', 'books', '12', 'pens', '7']) {
-      assert(recognized.includes(value), `the installed OCR model output should contain ${value}`);
+
+  for (const [name, options, expected] of [
+    ['native-edge-table', { items: nativeTable }, table],
+    ['native-edge-table-logo', { items: nativeTable, withLogo: true }, table],
+    ['native-page-number', { items: [['Page 2', 480, 10]] }, [['Page 2']]],
+    ['scan-only', { scan: fullScan }, table],
+    ['full-scan-with-inset-header-footer', { scan: fullScan, items: marginText }, table],
+    ['small-scanned-table-with-page-number', { scan: smallScan, items: [['Page 1', 480, 10]] }, table]
+  ]) {
+    await recognize(name, options);
+    await assertWorkbook(name, expected);
+  }
+
+  for (const [name, options] of [
+    ['small-scan-ocr-error', { fail: true }],
+    ['small-scan-ocr-page-number-only', { pageNumberOnly: true }],
+    ['small-scan-no-ocr-runtime', { unavailable: true }]
+  ]) {
+    if (options.unavailable) {
+      fixtureUrl.search = '?no-ocr';
+      await page.goto(fixtureUrl.href);
+      await page.waitForFunction(() => window.__pdfExcel);
     }
-  } else {
-    assert.deepEqual(cells, ['Name', 'Amount', 'Books', '12', 'Pens', '7']);
+    await recognize(name, { scan: smallScan, items: [['Page 1', 480, 10]], ...options });
+    assert.equal(await cells.count(), 0, name);
+    assert.equal(await part('save').isEnabled(), false, name);
+    assert.equal(await part('status').evaluate(node => node.classList.contains('is-error')), true, name);
   }
-
-  const saveButton = page.locator('#pdfToExcelOverlay [data-part="save"]');
-  assert.equal(await saveButton.isEnabled(), true, 'save is enabled after OCR populated cells');
-  const downloadReady = page.waitForEvent('download', { timeout: 10000 }).catch(error => error);
-  await saveButton.click();
-  const download = await downloadReady;
-  if (download instanceof Error) {
-    throw new Error('XLSX export did not start. Status: '
-      + await page.locator('#pdfToExcelOverlay [data-part="status"]').textContent()
-      + '; page errors: ' + errors.join(' | '));
-  }
-  const workbookPath = path.join(output, download.suggestedFilename());
-  await download.saveAs(workbookPath);
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(workbookPath);
-  assert.equal(workbook.worksheets.length, 1);
-  const exportedCells = workbook.worksheets[0].getSheetValues().flat().map(value => String(value ?? ''));
-  const exportedText = exportedCells.join('').replace(/\s+/g, '').toLowerCase();
-  for (const value of ['name', 'amount', 'books', '12', 'pens', '7']) {
-    assert(exportedText.includes(value), `the exported XLSX should contain ${value}`);
-  }
-
-  const mixedPdf = await PDFDocument.create();
-  const mixedImage = await mixedPdf.embedPng(canvas.toBuffer('image/png'));
-  const mixedPage = mixedPdf.addPage([420, 165]);
-  mixedPage.drawImage(mixedImage, { x: 0, y: 0, width: 420, height: 165 });
-  const nativeFont = await mixedPdf.embedFont(StandardFonts.Helvetica);
-  mixedPage.drawText('Inventory', { x: 20, y: 155, size: 8, font: nativeFont });
-  mixedPage.drawText('2026', { x: 380, y: 155, size: 8, font: nativeFont });
-  mixedPage.drawText('Internal', { x: 20, y: 3, size: 8, font: nativeFont });
-  mixedPage.drawText('Page 1', { x: 380, y: 3, size: 8, font: nativeFont });
-  const mixedInput = path.join(output, 'mixed-scan-and-page-text.pdf');
-  await writeFile(mixedInput, await mixedPdf.save());
-  const callsBeforeMixedPage = recognitionCalls;
-  await page.locator('#pdfToExcelOverlay [data-part="file"]').setInputFiles(mixedInput);
-  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="fileName"]')
-    ?.textContent.includes('mixed-scan-and-page-text'));
-  await page.locator('#pdfToExcelOverlay [data-part="recognize"]').click();
-  await page.waitForFunction(() => document.querySelectorAll('#pdfToExcelOverlay [data-part="grid"] textarea').length >= 6);
-  assert(recognitionCalls > callsBeforeMixedPage, 'a mixed page with a raster table must invoke OCR');
-  const mixedCalls = recognitionCalls - callsBeforeMixedPage;
-  assert(mixedCalls >= 1, 'the mixed page OCR call count should be recorded');
-  const mixedCells = await page.locator('#pdfToExcelOverlay [data-part="grid"] textarea')
-    .evaluateAll(fields => fields.map(field => field.value));
-  const mixedText = mixedCells.join('').replace(/\s+/g, '').toLowerCase();
-  for (const value of ['name', 'amount', 'books', '12', 'pens', '7']) {
-    assert(mixedText.includes(value), `mixed-page OCR should retain scanned table cell ${value}`);
-  }
-  assert(!mixedText.includes('inventory') && !mixedText.includes('page1'),
-    'page header and footer should not replace the scanned table body');
-
-  const mixedDownloadReady = page.waitForEvent('download', { timeout: 10000 });
-  await page.locator('#pdfToExcelOverlay [data-part="save"]').click();
-  const mixedDownload = await mixedDownloadReady;
-  const mixedWorkbookPath = path.join(output, mixedDownload.suggestedFilename());
-  await mixedDownload.saveAs(mixedWorkbookPath);
-  const mixedWorkbook = new ExcelJS.Workbook();
-  await mixedWorkbook.xlsx.readFile(mixedWorkbookPath);
-  const mixedSheet = mixedWorkbook.worksheets[0];
-  assert.equal(String(mixedSheet.getCell('A1').value).toLowerCase(), 'name');
-  assert.equal(String(mixedSheet.getCell('B1').value).toLowerCase(), 'amount');
-  assert.equal(String(mixedSheet.getCell('A2').value).toLowerCase(), 'books');
-  assert.equal(String(mixedSheet.getCell('B2').value), '12');
-  assert.equal(String(mixedSheet.getCell('A3').value).toLowerCase(), 'pens');
-  assert.equal(String(mixedSheet.getCell('B3').value), '7');
-
-  const failedPdf = await PDFDocument.create();
-  const failedImage = await failedPdf.embedPng(canvas.toBuffer('image/png'));
-  const failedPage = failedPdf.addPage([420, 165]);
-  failedPage.drawImage(failedImage, { x: 0, y: 0, width: 420, height: 165 });
-  const failedFont = await failedPdf.embedFont(StandardFonts.Helvetica);
-  failedPage.drawText('Page 1', { x: 380, y: 155, size: 8, font: failedFont });
-  const failedInput = path.join(output, 'scan-with-page-number.pdf');
-  await writeFile(failedInput, await failedPdf.save());
-  await page.locator('#pdfToExcelOverlay [data-part="file"]').setInputFiles(failedInput);
-  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="fileName"]')
-    ?.textContent.includes('scan-with-page-number'));
-  failRecognition = true;
-  await page.locator('#pdfToExcelOverlay [data-part="recognize"]').click();
-  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="progress"]')?.hidden);
-  assert.equal(await page.locator('#pdfToExcelOverlay [data-part="grid"] textarea').count(), 0,
-    'OCR failure must not report an isolated native page number as recognized table data');
-  const failedStatus = await page.locator('#pdfToExcelOverlay [data-part="status"]').textContent();
-  assert(!/recognized|已识别|识别完成/i.test(failedStatus), 'OCR failure must not show a success status');
-  failRecognition = false;
-
-  await page.locator('#pdfToExcelOverlay [data-part="file"]').setInputFiles(textOnlyInput);
-  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="fileName"]')
-    ?.textContent.includes('text-only-page'));
-  await page.locator('#pdfToExcelOverlay [data-part="recognize"]').click();
-  await page.waitForFunction(() => document.querySelector('#pdfToExcelOverlay [data-part="grid"] textarea')?.value === 'Page 2');
-  assert.equal(await page.locator('#pdfToExcelOverlay [data-part="grid"] textarea').inputValue(), 'Page 2');
   assert.deepEqual(errors, []);
-  console.log('PASS installed OCR model handles scanned and mixed-content pages, verifies XLSX cells, and preserves sparse text-only pages');
+  console.log('PASS native and scanned PDF routing, OCR error handling and XLSX cell readback (' + (modelRunner ? 'local OCR model' : 'simulated OCR') + ')');
 } finally {
   await browser.close();
   await server.close();

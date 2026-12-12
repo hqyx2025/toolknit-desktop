@@ -44,7 +44,7 @@
     "test:pdf-editor-exporter": "node scripts/test-pdf-editor-exporter.mjs",
     "test:pdf-to-word": "node scripts/test-pdf-to-word.mjs && node scripts/test-pdf-to-word-contract.mjs",
     "test:pdf-to-excel": "node scripts/test-pdf-to-excel-contract.mjs && node scripts/test-pdf-to-excel-core.mjs",
-    "test:pdf-to-excel-browser": "node scripts/test-pdf-to-excel-browser.mjs",
+    "test:pdf-to-excel-browser": "node scripts/test-pdf-to-excel-browser.mjs && node scripts/test-pdf-to-excel-ocr-browser.mjs",
     "qa:pdf-to-excel-native": "node scripts/qa-pdf-to-excel-native.mjs",
     "qa:pdf-to-excel-ocr-native": "node scripts/qa-pdf-to-excel-ocr-native.mjs",
     "test:pdf-to-word-browser": "node scripts/test-pdf-to-word-browser.mjs",

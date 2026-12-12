@@ -937,9 +937,12 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
         ...(job.operationId ? { operationId: job.operationId } : {}),
       });
       if (!isCurrent(owner)) return;
-      if (recovered?.partial) recoveryActionError = 'recoveryPartial';
-      recoveryReads.recoveries.items = recoveryReads.recoveries.items.filter(item => item.id !== job.id);
-      if (job.operationId) recoveryReads.interruptions.items = recoveryReads.interruptions.items.filter(id => id !== job.operationId);
+      if (recovered?.partial) {
+        recoveryActionError = 'recoveryPartial';
+      } else {
+        recoveryReads.recoveries.items = recoveryReads.recoveries.items.filter(item => item.id !== job.id);
+        if (job.operationId) recoveryReads.interruptions.items = recoveryReads.interruptions.items.filter(id => id !== job.operationId);
+      }
       await Promise.all([loadRecoveries(), history?.load()]);
     } catch (error) {
       if (isCurrent(owner)) {

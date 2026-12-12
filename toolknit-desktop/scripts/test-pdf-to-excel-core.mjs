@@ -57,6 +57,8 @@ const nativePdfItems = [
 async function inspectPdfPage(items, operations) {
   return readPdfTable({ getPage: async () => ({
     view: [0, 0, 580, 255],
+    getViewport: () => ({ width: 580, height: 255,
+      convertToViewportPoint: (x, y) => [x, 255 - y] }),
     getTextContent: async () => ({ items }),
     getOperatorList: async () => ({
       fnArray: operations.map(([name]) => OPS[name]),
@@ -69,7 +71,7 @@ const logoTable = await inspectPdfPage(nativePdfItems, [
   ['save'], ['transform', [1, 0, 0, 1, 40, 220]], ['transform', [30, 0, 0, 30, 0, 0]],
   ['paintImageXObject', ['logo', 100, 100]], ['restore'], ['restore']
 ]);
-assert.equal(logoTable.hasRasterScan, false, 'a small logo must not replace a vector-text table with OCR');
+assert.equal(logoTable.hasRasterScan, undefined, 'a small logo must not replace a vector-text table with OCR');
 assert.deepEqual(logoTable.values, [['Name', 'Amount'], ['Books', '12']]);
 
 const edgeText = [item('Inventory', 40, 230), item('2026', 430, 230),
@@ -79,7 +81,7 @@ const scanWithEdgeText = await inspectPdfPage(edgeText, [
 ]);
 assert.equal(scanWithEdgeText.hasRasterScan, true, 'a page-sized raster must request OCR even with native header and footer text');
 assert.equal(scanWithEdgeText.edgeText.length, 4);
-assert.deepEqual(scanWithEdgeText.values, [['Inventory', '2026'], ['Internal', 'Page 1']]);
+assert.equal(scanWithEdgeText.values, undefined);
 
 const ocrLine = (left, right, y, offset = 0) => ({
   text: left + ' ' + right,

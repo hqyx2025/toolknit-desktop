@@ -95,26 +95,19 @@ export function initTableScanTool(context, { toolId = 'table-scan', extractPdfTe
           const { readPdfTable } = await import('./pdf-table.js');
           result = await readPdfTable(state.source.pdf, page + 1, operation);
         }
-        const hasRasterScan = extractPdfText && state.source?.pdf && !crops.has(page)
-          && result?.hasRasterScan;
+        const hasRasterScan = result?.hasRasterScan;
         if (!result?.values?.length || hasRasterScan) {
-          if (!hasOcr) {
-            if (hasRasterScan || !result?.values?.length) throw new Error('capture:ocr-unavailable');
-          } else {
-            const sourceCanvas = hasRasterScan
-              ? withoutPageEdgeText(state.view.canvas, result.edgeText)
-              : state.view.canvas;
-            let ocrResult;
-            try {
-              ocrResult = await readTable(sourceCanvas, crops.get(page), ocr, operation, progress);
-            } finally {
-              if (sourceCanvas !== state.view.canvas) releaseCanvas(sourceCanvas);
-            }
-            operation.check();
-            if (hasRasterScan && ocrResult.values.flat().filter(value => value.trim()).length < 2) {
-              throw new Error('capture:table-recognition-incomplete');
-            }
-            if (!result?.values?.length || hasRasterScan || ocrResult.values.some(row => row.some(Boolean))) result = ocrResult;
+          if (!hasOcr) throw new Error('capture:ocr-unavailable');
+          const pageCanvas = state.view.canvas;
+          const sourceCanvas = withoutPageEdgeText(pageCanvas, result?.edgeText);
+          try {
+            result = await readTable(sourceCanvas, crops.get(page), ocr, operation, progress);
+          } finally {
+            if (sourceCanvas !== pageCanvas) releaseCanvas(sourceCanvas);
+          }
+          operation.check();
+          if (hasRasterScan && result.values.flat().filter(value => value.trim()).length < 2) {
+            throw new Error('capture:table-recognition-incomplete');
           }
         }
         operation.check();

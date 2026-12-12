@@ -26,10 +26,11 @@ async function fixture(lang) {
   page.on('pageerror', error => errors.push(error.message));
   // Native JSON imports require a JSON response. Vite's dev server otherwise
   // serves the transformed JavaScript module for the dynamic import URL.
-  await page.route('**/src/locales/*.json?import', route => route.fulfill({
-    contentType: 'application/json',
-    path: path.join('src/locales', path.basename(new URL(route.request().url()).pathname))
-  }));
+  await page.route(/\/src\/locales\/(?:zh|en)\.json(?:\?|$)/, route =>
+    route.request().headers()['sec-fetch-dest'] === 'json' ? route.fulfill({
+      contentType: 'application/json',
+      path: path.join('src/locales', path.basename(new URL(route.request().url()).pathname))
+    }) : route.continue());
   await page.route('**/setup-fixture', route => route.fulfill({ contentType: 'text/html',
     body: `<!doctype html><html data-tk-auxiliary><head><meta charset="utf-8">${styles}</head><body></body></html>` }));
   await page.goto(server.resolvedUrls.local[0] + 'setup-fixture');
@@ -86,7 +87,7 @@ async function fixture(lang) {
           defaultVideoPath: 'C:/Videos/default.mp4', diskSpace: { low: false },
           previewSource: { jpeg: '', width: 1920, height: 1080 },
           start: { phase: 'recording', elapsedMs: 0 }, pickRegion: qa.status,
-          recover: qa.recoverResult ?? fields.path ?? 'C:/Videos/recovered.mp4',
+          recover: { path: fields.path ?? 'C:/Videos/recovered.mp4', partial: false },
           retrySave: { phase: 'saved', path: fields.path, elapsedMs: 1000 },
           deleteHistory: { fileDeleted: true }, removeHistory: null
         };
@@ -147,18 +148,36 @@ const cases = [
     assert.deepEqual(recover, { action: 'recover', id: 'current', path: 'C:/Videos/chosen.mp4' });
     assert.equal(await page.evaluate(() => qa.calls.some(call => call.action === 'start')), false);
   }],
-  ['partial recovery reports that the source recovery entry remains available', async page => {
+  ['partial recovery keeps its retry actions when refreshing fails', async (page, lang) => {
+    const recording = page.locator('[data-rec-recovery-list] li').filter({ hasText: 'current-recovery.mp4' });
+    const recover = recording.locator('[data-recovery-id]').first();
     await page.evaluate(() => {
-      qa.recoveries = [{ id: 'partial', name: 'partial-recording.mp4', parts: 3 }];
-      qa.recoverResult = { path: 'C:/Videos/partial-recording.mp4', partial: true };
-      qa.tool.close();
-      qa.tool.open();
+      qa.hold('recover');
+      qa.hold('recoveries');
     });
-    const recording = page.locator('[data-rec-recovery-list] li').filter({ hasText: 'partial-recording.mp4' });
-    await recording.waitFor();
-    await recording.locator('[data-recovery-id]').first().click();
-    await page.locator('[data-rec-recovery-action-error]')
-      .filter({ hasText: /recoveryPartial|已恢复可验证|Verified recording segments/ }).waitFor();
+    await recover.click();
+    await page.waitForFunction(() => qa.pending('recover'));
+    await page.evaluate(() => qa.release('recover', { path: 'C:/Videos/recovered.mp4', partial: true }));
+    await page.waitForFunction(() => qa.pending('recoveries'));
+    await page.evaluate(() => qa.release('recoveries', 'recoveryFailed', true));
+    await page.locator('[data-rec-recoveries-error]').waitFor();
+    await settled(page);
+    const locale = JSON.parse(await readFile(path.join('src/locales', `${lang}.json`), 'utf8'));
+    const notice = page.locator('[data-rec-recovery-action-error]');
+    assert.equal(await notice.isVisible(), true);
+    assert.equal(await notice.textContent(), locale.home.screenRecording.recoveryPartial);
+    assert.equal(await recording.locator('[data-recovery-id]:enabled').count(), 2);
+
+    await page.evaluate(() => qa.hold('recover'));
+    await recover.click();
+    await page.waitForFunction(() => qa.pending('recover'));
+    await page.evaluate(() => {
+      qa.recoveries = [];
+      qa.release('recover', { path: 'C:/Videos/recovered-in-full.mp4', partial: false });
+    });
+    await recording.waitFor({ state: 'detached' });
+    await settled(page);
+    assert.equal(await notice.isHidden(), true);
   }],
   ['failed preflight blocks recording and opens the scoped diagnostic report', async page => {
     await page.evaluate(() => {
@@ -587,7 +606,7 @@ try {
   for (const lang of ['zh', 'en']) {
     for (const [name, run] of cases) {
       const page = await fixture(lang);
-      try { await run(page); results.push({ lang, name, passed: true }); }
+      try { await run(page, lang); results.push({ lang, name, passed: true }); }
       catch (error) { results.push({ lang, name, passed: false, error: error.message }); }
       await page.close();
     }
