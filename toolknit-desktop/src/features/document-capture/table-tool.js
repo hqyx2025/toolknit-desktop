@@ -68,7 +68,7 @@ export function initTableScanTool(context, { toolId = 'table-scan', extractPdfTe
       root.append(table);
       controls();
     }
-    function withoutPageEdgeText(canvas, fragments) {
+    function maskPageMargins(canvas, fragments) {
       if (!fragments?.length) return canvas;
       const masked = makeCanvas(canvas.width, canvas.height);
       const context = masked.getContext('2d');
@@ -84,32 +84,46 @@ export function initTableScanTool(context, { toolId = 'table-scan', extractPdfTe
       }
       return masked;
     }
+    async function recognizePdf(page, operation, progress) {
+      const { readPdfTableSections, combinePdfTables } = await import('./pdf-table.js');
+      operation.check();
+      const { pdf } = state.source;
+      const { canvas: pageCanvas } = state.view;
+      const sections = await readPdfTableSections(pdf, page + 1, operation);
+      const results = [];
+      for (const [index, section] of sections.entries()) {
+        operation.check();
+        if (section.table?.values.length) {
+          results.push(section.table);
+          continue;
+        }
+        if (!hasOcr) throw new Error('capture:ocr-unavailable');
+        const source = maskPageMargins(pageCanvas, section.masks);
+        try {
+          const table = await readTable(source, section.crop, ocr, operation,
+            value => progress((index * 100 + value) / sections.length));
+          if (section.crop && table.values.flat().filter(value => value.trim()).length < 2) {
+            throw new Error('capture:table-recognition-incomplete');
+          }
+          results.push(table);
+        } finally {
+          if (source !== pageCanvas) releaseCanvas(source);
+        }
+      }
+      return combinePdfTables(results);
+    }
     function recognize() {
       if (!state.view || !(hasOcr || (extractPdfText && state.source?.pdf))) return;
       const page = state.page;
       const table = tables.get(page);
       if (table?.edited && !window.confirm(tr('table.replaceEdits'))) return;
       return run(`${prefix}.reading`, async (operation, progress) => {
-        let result;
-        if (extractPdfText && state.source?.pdf && !crops.has(page)) {
-          const { readPdfTable } = await import('./pdf-table.js');
-          result = await readPdfTable(state.source.pdf, page + 1, operation);
-        }
-        const hasRasterScan = result?.hasRasterScan;
-        if (!result?.values?.length || hasRasterScan) {
-          if (!hasOcr) throw new Error('capture:ocr-unavailable');
-          const pageCanvas = state.view.canvas;
-          const sourceCanvas = withoutPageEdgeText(pageCanvas, result?.edgeText);
-          try {
-            result = await readTable(sourceCanvas, crops.get(page), ocr, operation, progress);
-          } finally {
-            if (sourceCanvas !== pageCanvas) releaseCanvas(sourceCanvas);
-          }
-          operation.check();
-          if (hasRasterScan && result.values.flat().filter(value => value.trim()).length < 2) {
-            throw new Error('capture:table-recognition-incomplete');
-          }
-        }
+        const crop = crops.get(page);
+        const usePdfText = extractPdfText && state.source?.pdf && !crop;
+        if (!hasOcr && !usePdfText) throw new Error('capture:ocr-unavailable');
+        const result = usePdfText
+          ? await recognizePdf(page, operation, progress)
+          : await readTable(state.view.canvas, crop, ocr, operation, progress);
         operation.check();
         if (result.values.some(row => row.some(value => value.length > MAX_TABLE_CELL_LENGTH))) {
           throw new Error('capture:cell-size');

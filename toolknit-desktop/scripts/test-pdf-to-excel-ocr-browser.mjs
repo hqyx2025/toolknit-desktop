@@ -30,6 +30,13 @@ const nativeTable = table.flatMap((row, i) =>
   row.map((value, column) => [String(value), column === 0 ? 40 : 230, [241, 200, 165][i]]));
 const fullScan = { x: 0, y: 0, width: pageWidth, height: pageHeight };
 const smallScan = { x: 40, y: 90, width: 300, height: 70 };
+const scanBelowNativeTable = { ...smallScan, y: 20 };
+const scanBesideNativeTable = { ...smallScan, x: 260, y: 135 };
+const alignedHeader = [
+  ['Inventory', 40, 242], ['2026', 430, 242],
+  ['Internal', 40, 226], ['Page 1', 430, 226]
+];
+const mixedNativeItems = [['Item', 40, 220], ['Qty', 230, 220], ['Paper', 40, 180], ['5', 230, 180]];
 const scanLines = table.flatMap((row, i) => row.map((text, column) => ({
   text: String(text),
   x: column === 0 ? 0.07 : 0.53,
@@ -128,16 +135,17 @@ try {
     const canvas = createCanvas(inputImage.width, inputImage.height);
     const ctx = canvas.getContext('2d');
     ctx.drawImage(inputImage, 0, 0);
-    const sx = canvas.width / pageWidth;
-    const sy = canvas.height / pageHeight;
+    const scan = active.scan;
+    assert(Math.abs(canvas.width / canvas.height - scan.width / scan.height) < 0.06, 'OCR uses the raster region');
+    const sx = canvas.width / scan.width;
+    const sy = canvas.height / scan.height;
     for (const [label, x, y] of active.items ?? []) {
-      assert(!containsInk(ctx, x * sx, (pageHeight - y - 10) * sy, 14 * sx, 11 * sy),
+      if (x < scan.x || x >= scan.x + scan.width || y < scan.y || y + 10 > scan.y + scan.height) continue;
+      assert(!containsInk(ctx, (x - scan.x) * sx, (scan.y + scan.height - y - 10) * sy, 14 * sx, 11 * sy),
         'OCR input still contains native margin text: ' + label);
     }
-    const scan = active.scan;
     const lines = scanLines.map(({ text, x, y }) => ({
-      text, x: (scan.x + x * scan.width) * sx,
-      y: (pageHeight - scan.y - (1 - y) * scan.height) * sy - 20,
+      text, x: x * canvas.width, y: y * canvas.height - 20,
       width: 70, height: 20, confidence: 1
     }));
     for (const line of lines) {
@@ -197,6 +205,11 @@ try {
     ['native-page-number', { items: [['Page 2', 480, 10]] }, [['Page 2']]],
     ['scan-only', { scan: fullScan }, table],
     ['full-scan-with-inset-header-footer', { scan: fullScan, items: marginText }, table],
+    ['full-scan-with-aligned-header', { scan: fullScan, items: alignedHeader }, table],
+    ['native-table-and-separate-scan', { scan: scanBelowNativeTable, items: mixedNativeItems },
+      [['Item', 'Qty'], ['Paper', 5], ...table]],
+    ['native-table-beside-scan', { scan: scanBesideNativeTable, items: mixedNativeItems },
+      [['Item', 'Qty'], ['Paper', 5], ...table]],
     ['small-scanned-table-with-page-number', { scan: smallScan, items: [['Page 1', 480, 10]] }, table]
   ]) {
     await recognize(name, options);
@@ -206,6 +219,7 @@ try {
   for (const [name, options] of [
     ['small-scan-ocr-error', { fail: true }],
     ['small-scan-ocr-page-number-only', { pageNumberOnly: true }],
+    ['mixed-page-ocr-error', { fail: true, scan: scanBelowNativeTable, items: mixedNativeItems }],
     ['small-scan-no-ocr-runtime', { unavailable: true }]
   ]) {
     if (options.unavailable) {
@@ -218,6 +232,10 @@ try {
     assert.equal(await part('save').isEnabled(), false, name);
     assert.equal(await part('status').evaluate(node => node.classList.contains('is-error')), true, name);
   }
+  await recognize('sparse-native-table-with-logo-no-ocr', {
+    items: nativeTable.slice(0, 3), withLogo: true, unavailable: true
+  });
+  await assertWorkbook('sparse native table with logo', [['Name', 'Amount'], ['Books', '']]);
   assert.deepEqual(errors, []);
   console.log('PASS native and scanned PDF routing, OCR error handling and XLSX cell readback (' + (modelRunner ? 'local OCR model' : 'simulated OCR') + ')');
 } finally {
