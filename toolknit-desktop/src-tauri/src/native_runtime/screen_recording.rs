@@ -1358,7 +1358,7 @@ pub(crate) async fn screen_recording(
             if !partial {
                 if let Some(id) = operation_id { let _ = acknowledge_interruption(&state, &id); }
             }
-            return Ok(serde_json::json!(path));
+            return Ok(serde_json::json!({ "path": path, "partial": partial }));
         }
         #[cfg(windows)]
         RecordingRequest::RetrySave { path } => {

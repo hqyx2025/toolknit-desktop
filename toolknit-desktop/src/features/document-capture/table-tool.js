@@ -96,7 +96,7 @@ export function initTableScanTool(context, { toolId = 'table-scan', extractPdfTe
           result = await readPdfTable(state.source.pdf, page + 1, operation);
         }
         const hasRasterScan = extractPdfText && state.source?.pdf && !crops.has(page)
-          && result?.hasRasterImages;
+          && result?.hasRasterScan;
         if (!result?.values?.length || hasRasterScan) {
           if (!hasOcr) {
             if (hasRasterScan || !result?.values?.length) throw new Error('capture:ocr-unavailable');

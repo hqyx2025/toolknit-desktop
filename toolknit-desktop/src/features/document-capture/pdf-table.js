@@ -61,6 +61,44 @@ function columnAnchors(rows) {
   return clusters.map(cluster => cluster.total / cluster.count);
 }
 
+function multiplyMatrices(left, right) {
+  return [
+    left[0] * right[0] + left[2] * right[1],
+    left[1] * right[0] + left[3] * right[1],
+    left[0] * right[2] + left[2] * right[3],
+    left[1] * right[2] + left[3] * right[3],
+    left[0] * right[4] + left[2] * right[5] + left[4],
+    left[1] * right[4] + left[3] * right[5] + left[5]
+  ];
+}
+
+function hasDominantRasterImage(operatorList, ops, bounds) {
+  const identity = [1, 0, 0, 1, 0, 0];
+  let transform = identity;
+  const savedTransforms = [];
+  let coveredArea = 0;
+  for (let index = 0; index < operatorList.fnArray.length; index++) {
+    const operation = operatorList.fnArray[index];
+    if (operation === ops.save) savedTransforms.push(transform);
+    else if (operation === ops.restore) transform = savedTransforms.pop() || identity;
+    else if (operation === ops.transform) {
+      transform = multiplyMatrices(transform, operatorList.argsArray[index]);
+    } else if (operation === ops.paintImageXObject || operation === ops.paintInlineImageXObject
+      || operation === ops.paintImageMaskXObject || operation === ops.paintInlineImageMaskXObject) {
+      const corners = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => [
+        transform[0] * x + transform[2] * y + transform[4],
+        transform[1] * x + transform[3] * y + transform[5]
+      ]);
+      const x = corners.map(point => point[0]);
+      const y = corners.map(point => point[1]);
+      const visibleWidth = Math.max(0, Math.min(bounds.right, Math.max(...x)) - Math.max(bounds.left, Math.min(...x)));
+      const visibleHeight = Math.max(0, Math.min(bounds.top, Math.max(...y)) - Math.max(bounds.bottom, Math.min(...y)));
+      coveredArea += visibleWidth * visibleHeight;
+    }
+  }
+  return coveredArea / bounds.area >= 0.2;
+}
+
 export function extractPdfTextTable(items) {
   const rows = groupRows(textFragments(items)).map(row => ({ ...row, cells: splitCells(row) }));
   if (!rows.length) return { values: [], rows: [], columns: [] };
@@ -114,11 +152,19 @@ export async function readPdfTable(pdf, pageNumber, operation) {
       import('pdfjs-dist/legacy/build/pdf.mjs'), page.getOperatorList()
     ]);
     operation.check();
-    const imageOperations = new Set(Object.keys(OPS)
-      .filter(name => name.startsWith('paint') && name.toLowerCase().includes('image'))
-      .map(name => OPS[name]));
-    const hasRasterImages = operatorList.fnArray.some(operation => imageOperations.has(operation));
-    return Object.assign(table, { hasRasterImages, edgeText });
+    const isPageEdgeText = item => {
+      const y = Number(item.transform?.[5]);
+      const height = Math.abs(Number(item.transform?.[3])) || Number(item.height) || 10;
+      const topRatio = (top - y) / pageHeight;
+      const bottomRatio = (top - y + height) / pageHeight;
+      return topRatio <= 0.1 || bottomRatio >= 0.9;
+    };
+    const bodyTable = extractPdfTextTable(content.items.filter(item => !isPageEdgeText(item)));
+    const hasNativeTable = bodyTable.values.length > 1 && bodyTable.values[0]?.length > 1;
+    const hasRasterScan = !hasNativeTable && hasDominantRasterImage(operatorList, OPS, {
+      left, bottom, right, top, area: pageWidth * pageHeight
+    });
+    return Object.assign(hasNativeTable ? bodyTable : table, { hasRasterScan, edgeText });
   } finally {
     page.cleanup?.();
   }

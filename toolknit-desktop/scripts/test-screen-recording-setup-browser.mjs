@@ -86,7 +86,7 @@ async function fixture(lang) {
           defaultVideoPath: 'C:/Videos/default.mp4', diskSpace: { low: false },
           previewSource: { jpeg: '', width: 1920, height: 1080 },
           start: { phase: 'recording', elapsedMs: 0 }, pickRegion: qa.status,
-          recover: fields.path ?? 'C:/Videos/recovered.mp4',
+          recover: qa.recoverResult ?? fields.path ?? 'C:/Videos/recovered.mp4',
           retrySave: { phase: 'saved', path: fields.path, elapsedMs: 1000 },
           deleteHistory: { fileDeleted: true }, removeHistory: null
         };
@@ -146,6 +146,19 @@ const cases = [
     assert.equal(resave.path, 'C:/Videos/chosen.mp4');
     assert.deepEqual(recover, { action: 'recover', id: 'current', path: 'C:/Videos/chosen.mp4' });
     assert.equal(await page.evaluate(() => qa.calls.some(call => call.action === 'start')), false);
+  }],
+  ['partial recovery reports that the source recovery entry remains available', async page => {
+    await page.evaluate(() => {
+      qa.recoveries = [{ id: 'partial', name: 'partial-recording.mp4', parts: 3 }];
+      qa.recoverResult = { path: 'C:/Videos/partial-recording.mp4', partial: true };
+      qa.tool.close();
+      qa.tool.open();
+    });
+    const recording = page.locator('[data-rec-recovery-list] li').filter({ hasText: 'partial-recording.mp4' });
+    await recording.waitFor();
+    await recording.locator('[data-recovery-id]').first().click();
+    await page.locator('[data-rec-recovery-action-error]')
+      .filter({ hasText: /recoveryPartial|已恢复可验证|Verified recording segments/ }).waitFor();
   }],
   ['failed preflight blocks recording and opens the scoped diagnostic report', async page => {
     await page.evaluate(() => {
@@ -579,6 +592,7 @@ try {
       await page.close();
     }
   }
+  await writeFile(path.join(output, 'results.json'), JSON.stringify({ results, errors }, null, 2));
   for (const [lang, theme, width] of [['zh', 'light', 1024], ['en', 'dark', 700]]) {
     const page = await fixture(lang);
     await page.setViewportSize({ width, height: 900 });

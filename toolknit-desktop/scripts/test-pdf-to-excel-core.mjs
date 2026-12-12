@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { extractPdfTextTable } from '../src/features/document-capture/pdf-table.js';
+import { extractPdfTextTable, readPdfTable } from '../src/features/document-capture/pdf-table.js';
+import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { extractOcrTextTable } from '../src/features/document-capture/ocr-table.js';
 import { MAX_TABLE_CELL_LENGTH } from '../src/features/document-capture/table-limits.js';
 import { PDF_TO_EXCEL_MAX_INPUT_BYTES } from '../src/features/pdf-to-excel/limits.js';
@@ -48,6 +49,37 @@ const sparseColumn = extractPdfTextTable([
 assert.deepEqual(sparseColumn.values, [['A', 'B'], ['1', '']]);
 assert.deepEqual(extractPdfTextTable([]).values, []);
 assert.throws(() => extractPdfTextTable([item('x'.repeat(MAX_TABLE_CELL_LENGTH + 1), 40, 120)]), /capture:cell-size/);
+
+const nativePdfItems = [
+  item('Name', 40, 150), item('Amount', 230, 150),
+  item('Books', 40, 120), item('12', 230, 120)
+];
+async function inspectPdfPage(items, operations) {
+  return readPdfTable({ getPage: async () => ({
+    view: [0, 0, 580, 255],
+    getTextContent: async () => ({ items }),
+    getOperatorList: async () => ({
+      fnArray: operations.map(([name]) => OPS[name]),
+      argsArray: operations.map(([, args]) => args)
+    }),
+    cleanup() {}
+  }) }, 1, { check() {} });
+}
+const logoTable = await inspectPdfPage(nativePdfItems, [
+  ['save'], ['transform', [1, 0, 0, 1, 40, 220]], ['transform', [30, 0, 0, 30, 0, 0]],
+  ['paintImageXObject', ['logo', 100, 100]], ['restore'], ['restore']
+]);
+assert.equal(logoTable.hasRasterScan, false, 'a small logo must not replace a vector-text table with OCR');
+assert.deepEqual(logoTable.values, [['Name', 'Amount'], ['Books', '12']]);
+
+const edgeText = [item('Inventory', 40, 230), item('2026', 430, 230),
+  item('Internal', 40, 10), item('Page 1', 430, 10)];
+const scanWithEdgeText = await inspectPdfPage(edgeText, [
+  ['save'], ['transform', [580, 0, 0, 255, 0, 0]], ['paintImageXObject', ['scan', 840, 330]], ['restore']
+]);
+assert.equal(scanWithEdgeText.hasRasterScan, true, 'a page-sized raster must request OCR even with native header and footer text');
+assert.equal(scanWithEdgeText.edgeText.length, 4);
+assert.deepEqual(scanWithEdgeText.values, [['Inventory', '2026'], ['Internal', 'Page 1']]);
 
 const ocrLine = (left, right, y, offset = 0) => ({
   text: left + ' ' + right,

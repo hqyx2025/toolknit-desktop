@@ -931,12 +931,13 @@ export function initScreenRecordingTool({ overlay, isTauri, t, getLang, onLangCh
     try {
       const destination = button.dataset.recoverySaveAs ? await alternateSavePath(owner, job.name, job.name) : null;
       if (!isCurrent(owner) || (button.dataset.recoverySaveAs && !destination)) return;
-      await call('recover', {
+      const recovered = await call('recover', {
         id: job.id,
         ...(destination ? { path: destination } : {}),
         ...(job.operationId ? { operationId: job.operationId } : {}),
       });
       if (!isCurrent(owner)) return;
+      if (recovered?.partial) recoveryActionError = 'recoveryPartial';
       recoveryReads.recoveries.items = recoveryReads.recoveries.items.filter(item => item.id !== job.id);
       if (job.operationId) recoveryReads.interruptions.items = recoveryReads.interruptions.items.filter(id => id !== job.operationId);
       await Promise.all([loadRecoveries(), history?.load()]);
