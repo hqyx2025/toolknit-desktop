@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { extractPdfTextTable, readPdfTableSections } from '../src/features/document-capture/pdf-table.js';
-import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { extractPdfTextTable, planPdfTableSections } from '../src/features/document-capture/pdf-table.js';
 import { extractOcrTextTable } from '../src/features/document-capture/ocr-table.js';
 import { MAX_TABLE_CELL_LENGTH } from '../src/features/document-capture/table-limits.js';
 import { PDF_TO_EXCEL_MAX_INPUT_BYTES } from '../src/features/pdf-to-excel/limits.js';
@@ -54,35 +53,27 @@ const nativePdfItems = [
   item('Name', 40, 150), item('Amount', 230, 150),
   item('Books', 40, 120), item('12', 230, 120)
 ];
-async function inspectPdfPage(items, operations) {
-  return readPdfTableSections({ getPage: async () => ({
-    view: [0, 0, 580, 255],
-    getViewport: () => ({ width: 580, height: 255, transform: [1, 0, 0, -1, 0, 255],
-      convertToViewportPoint: (x, y) => [x, 255 - y] }),
-    getTextContent: async () => ({ items }),
-    getOperatorList: async () => ({
-      fnArray: operations.map(([name]) => OPS[name]),
-      argsArray: operations.map(([, args]) => args)
-    }),
-    cleanup() {}
-  }) }, 1, { check() {} });
-}
-const logoTable = await inspectPdfPage(nativePdfItems, [
-  ['save'], ['transform', [1, 0, 0, 1, 40, 220]], ['transform', [30, 0, 0, 30, 0, 0]],
-  ['paintImageXObject', ['logo', 100, 100]], ['restore'], ['restore']
-]);
+const viewport = { width: 580, height: 255, convertToViewportPoint: (x, y) => [x, 255 - y] };
+const logoTable = planPdfTableSections(nativePdfItems, viewport, [[40, 15, 70, 45]]);
 assert.equal(logoTable.length, 1, 'a small logo must not replace a vector-text table with OCR');
 assert.deepEqual(logoTable[0].table.values, [['Name', 'Amount'], ['Books', '12']]);
 
 const edgeText = [item('Inventory', 40, 230), item('2026', 430, 230),
   item('Internal', 40, 10), item('Page 1', 430, 10)];
-const scanWithEdgeText = await inspectPdfPage(edgeText, [
-  ['save'], ['transform', [580, 0, 0, 255, 0, 0]], ['paintImageXObject', ['scan', 840, 330]], ['restore']
-]);
+const scanWithEdgeText = planPdfTableSections(edgeText, viewport, [[0, 0, 580, 255]]);
 assert.equal(scanWithEdgeText.length, 1);
 assert.deepEqual(scanWithEdgeText[0].crop, { x: 0, y: 0, width: 1, height: 1 },
   'a page-sized raster must request OCR even with native header and footer text');
 assert.equal(scanWithEdgeText[0].masks.length, 4);
+
+const cornerTiles = planPdfTableSections(nativePdfItems, viewport, [[0, 0, 200, 100], [200, 100, 400, 200]]);
+assert.equal(cornerTiles.filter(section => section.crop).length, 2);
+assert.deepEqual(cornerTiles.filter(section => section.table).flatMap(section => section.table.values),
+  [['Name'], ['Books']], 'native cells in the gap must survive even if images touch at a corner');
+
+const alignedTiles = planPdfTableSections([], viewport, [[0, 0, 290, 255], [290, 0, 580, 255]]);
+assert.equal(alignedTiles.length, 1);
+assert.deepEqual(alignedTiles[0].crop, { x: 0, y: 0, width: 1, height: 1 });
 
 const ocrLine = (left, right, y, offset = 0) => ({
   text: left + ' ' + right,

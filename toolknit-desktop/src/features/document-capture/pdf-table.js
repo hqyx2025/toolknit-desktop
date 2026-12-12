@@ -118,42 +118,8 @@ function normalizeBox([left, top, right, bottom], viewport) {
   };
 }
 
-function imageBounds({ fnArray, argsArray }, viewport, { OPS, Util }) {
-  const pageBounds = [0, 0, viewport.width, viewport.height];
-  let state = { matrix: viewport.transform, clip: pageBounds };
-  const stack = [];
-  const images = [];
-  const transformedBounds = (bounds, matrix) => {
-    const box = [Infinity, Infinity, -Infinity, -Infinity];
-    Util.axialAlignedBoundingBox(bounds, matrix, box);
-    return box;
-  };
-
-  for (let i = 0; i < fnArray.length; i++) {
-    const op = fnArray[i];
-    const args = argsArray[i];
-    if (op === OPS.save || op === OPS.paintFormXObjectBegin) {
-      stack.push(state);
-      if (op === OPS.paintFormXObjectBegin) {
-        const [formMatrix, formBounds] = args;
-        const matrix = formMatrix ? Util.transform(state.matrix, formMatrix) : state.matrix;
-        const clip = formBounds && state.clip
-          ? Util.intersect(state.clip, transformedBounds(formBounds, matrix))
-          : state.clip;
-        state = { matrix, clip };
-      }
-    } else if (op === OPS.restore || op === OPS.paintFormXObjectEnd) {
-      state = stack.pop() ?? state;
-    } else if (op === OPS.transform) {
-      state = { ...state, matrix: Util.transform(state.matrix, args) };
-    } else if (state.clip && (op === OPS.paintImageXObject || op === OPS.paintInlineImageXObject
-      || op === OPS.paintImageMaskXObject)) {
-      // This unoptimized operator list paints each image into a unit square.
-      const bounds = Util.intersect(state.clip, transformedBounds([0, 0, 1, 1], state.matrix));
-      if (bounds && bounds[2] > bounds[0] && bounds[3] > bounds[1]) images.push(bounds);
-    }
-  }
-  return images;
+function boxArea(box) {
+  return (box[2] - box[0]) * (box[3] - box[1]);
 }
 
 function joinedImageBounds(images) {
@@ -165,8 +131,13 @@ function joinedImageBounds(images) {
       const other = regions[i];
       if (bounds[0] > other[2] + 1 || bounds[1] > other[3] + 1
         || other[0] > bounds[2] + 1 || other[1] > bounds[3] + 1) continue;
-      bounds = [Math.min(bounds[0], other[0]), Math.min(bounds[1], other[1]),
+      const joined = [Math.min(bounds[0], other[0]), Math.min(bounds[1], other[1]),
         Math.max(bounds[2], other[2]), Math.max(bounds[3], other[3])];
+      const overlap = Math.max(0, Math.min(bounds[2], other[2]) - Math.max(bounds[0], other[0]))
+        * Math.max(0, Math.min(bounds[3], other[3]) - Math.max(bounds[1], other[1]));
+      // A bounding rectangle around diagonal images can swallow unrelated native cells.
+      if (boxArea(bounds) + boxArea(other) - overlap < boxArea(joined) * 0.9) continue;
+      bounds = joined;
       regions.splice(i, 1);
       i = regions.length;
     }
@@ -211,7 +182,8 @@ function pageSections(rows, scans, viewport) {
     const above = rows[rowIndex - 1];
     const below = rows[rowIndex + 1];
     const isolated = !(above && areNeighboringRows(above, row)) && !(below && areNeighboringRows(row, below));
-    if (isolated && outside.length === 1 && margins.has(outside[0])) continue;
+    if (isolated && outside.length === 1 && margins.has(outside[0])
+      && /^(?:page\s+\d+(?:\s+of\s+\d+)?|第\s*\d+\s*页)$/iu.test(outside[0].text)) continue;
     const [x, y] = fragmentBox(viewport, outside[0]);
     const nativeRow = { ...row, cells: splitCells({ ...row, fragments: outside }) };
     const previous = native.at(-1);
@@ -226,27 +198,15 @@ function pageSections(rows, scans, viewport) {
   return sections.sort((a, b) => a.y - b.y || a.x - b.x);
 }
 
-export async function readPdfTableSections(pdf, pageNumber, operation) {
-  operation.check();
-  const page = await pdf.getPage(pageNumber);
-  try {
-    operation.check();
-    const [content, pdfjs, operatorList] = await Promise.all([
-      page.getTextContent(), import('pdfjs-dist/legacy/build/pdf.mjs'), page.getOperatorList({ annotationMode: 0 })
-    ]);
-    operation.check();
-    const rows = pdfRows(content.items);
-    const viewport = page.getViewport({ scale: 1 });
-    const images = joinedImageBounds(imageBounds(operatorList, viewport, pdfjs));
-    // A page number alone cannot rule out a small scanned table.
-    const hasNativeTable = hasNativeCells(rows);
-    const scans = images.filter(box => !hasNativeTable
-      || (box[2] - box[0] >= MIN_SCAN_WIDTH && box[3] - box[1] >= MIN_SCAN_HEIGHT));
-    if (scans.length > MAX_COLUMNS) throw new Error('capture:grid-size');
-    return scans.length ? pageSections(rows, scans, viewport) : [{ table: extractRows(rows) }];
-  } finally {
-    page.cleanup?.();
-  }
+export function planPdfTableSections(items, viewport, imageBoxes = []) {
+  const rows = pdfRows(items);
+  const images = joinedImageBounds(imageBoxes);
+  // A page number alone cannot rule out a small scanned table.
+  const hasNativeTable = hasNativeCells(rows);
+  const scans = images.filter(box => !hasNativeTable
+    || (box[2] - box[0] >= MIN_SCAN_WIDTH && box[3] - box[1] >= MIN_SCAN_HEIGHT));
+  if (scans.length > MAX_COLUMNS) throw new Error('capture:grid-size');
+  return scans.length ? pageSections(rows, scans, viewport) : [{ table: extractRows(rows) }];
 }
 
 export function combinePdfTables(tables) {

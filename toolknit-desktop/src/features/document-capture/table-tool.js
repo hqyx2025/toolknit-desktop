@@ -1,7 +1,6 @@
 import { createCaptureWorkspace, appendBox } from './workspace.js';
 import { buildTableWorkbook, columnName, readTable } from './table.js';
 import { MAX_TABLE_CELL_LENGTH } from './table-limits.js';
-import { makeCanvas, releaseCanvas } from './media.js';
 import { PDF_TO_EXCEL_MAX_INPUT_BYTES } from '../pdf-to-excel/limits.js';
 import './capture.css';
 
@@ -68,49 +67,31 @@ export function initTableScanTool(context, { toolId = 'table-scan', extractPdfTe
       root.append(table);
       controls();
     }
-    function maskPageMargins(canvas, fragments) {
-      if (!fragments?.length) return canvas;
-      const masked = makeCanvas(canvas.width, canvas.height);
-      const context = masked.getContext('2d');
-      context.drawImage(canvas, 0, 0);
-      context.fillStyle = '#fff';
-      for (const fragment of fragments) {
-        context.fillRect(
-          fragment.x * canvas.width - 2,
-          fragment.y * canvas.height - 2,
-          fragment.width * canvas.width + 4,
-          fragment.height * canvas.height + 4
-        );
-      }
-      return masked;
-    }
     async function recognizePdf(page, operation, progress) {
-      const { readPdfTableSections, combinePdfTables } = await import('./pdf-table.js');
+      const [{ combinePdfTables }, { withPdfTableSections }] = await Promise.all([
+        import('./pdf-table.js'), import('./pdf-table-render.js')
+      ]);
       operation.check();
       const { pdf } = state.source;
-      const { canvas: pageCanvas } = state.view;
-      const sections = await readPdfTableSections(pdf, page + 1, operation);
-      const results = [];
-      for (const [index, section] of sections.entries()) {
-        operation.check();
-        if (section.table?.values.length) {
-          results.push(section.table);
-          continue;
-        }
-        if (!hasOcr) throw new Error('capture:ocr-unavailable');
-        const source = maskPageMargins(pageCanvas, section.masks);
-        try {
+      const { canvas: preview } = state.view;
+      return withPdfTableSections(pdf, page + 1, operation, async (sections, source = preview) => {
+        const results = [];
+        for (const [index, section] of sections.entries()) {
+          operation.check();
+          if (section.table?.values.length) {
+            results.push(section.table);
+            continue;
+          }
+          if (!hasOcr) throw new Error('capture:ocr-unavailable');
           const table = await readTable(source, section.crop, ocr, operation,
             value => progress((index * 100 + value) / sections.length));
           if (section.crop && table.values.flat().filter(value => value.trim()).length < 2) {
             throw new Error('capture:table-recognition-incomplete');
           }
           results.push(table);
-        } finally {
-          if (source !== pageCanvas) releaseCanvas(source);
         }
-      }
-      return combinePdfTables(results);
+        return combinePdfTables(results);
+      });
     }
     function recognize() {
       if (!state.view || !(hasOcr || (extractPdfText && state.source?.pdf))) return;

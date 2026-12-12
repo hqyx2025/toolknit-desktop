@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, StandardFonts, clip, endPath, popGraphicsState, pushGraphicsState, rectangle } from 'pdf-lib';
 import { createServer } from 'vite';
 
 const require = createRequire(import.meta.url);
@@ -43,26 +43,37 @@ const scanLines = table.flatMap((row, i) => row.map((text, column) => ({
   y: [0.29, 0.52, 0.74][i]
 })));
 
-function makeScan({ width, height }) {
+function positionedScanLines(firstRow) {
+  return firstRow ? scanLines.map((line, index) => index < 2 ? { ...line, y: firstRow } : line) : scanLines;
+}
+
+function makeScan({ width, height }, firstRow) {
   const canvas = createCanvas(width * 2, height * 2);
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = '#222';
   ctx.font = (height < 100 ? 28 : 36) + 'px Arial';
-  for (const { text, x, y } of scanLines) ctx.fillText(text, x * canvas.width, y * canvas.height);
+  for (const { text, x, y } of positionedScanLines(firstRow)) ctx.fillText(text, x * canvas.width, y * canvas.height);
   return canvas.toBuffer('image/png');
 }
 
 const logo = createCanvas(30, 20);
 logo.getContext('2d').fillRect(0, 0, logo.width, logo.height);
 
-async function writePdf(name, { items = [], scan, withLogo = false } = {}) {
+async function writePdf(name, { items = [], scan, secondScan, firstRow, withLogo = false, clippedLogo = false } = {}) {
   const doc = await PDFDocument.create();
   const page = doc.addPage([pageWidth, pageHeight]);
   const font = await doc.embedFont(StandardFonts.Helvetica);
-  if (scan) page.drawImage(await doc.embedPng(makeScan(scan)), scan);
+  for (const image of [scan, secondScan].filter(Boolean)) {
+    page.drawImage(await doc.embedPng(makeScan(image, firstRow)), image);
+  }
   if (withLogo) page.drawImage(await doc.embedPng(logo.toBuffer('image/png')), { x: 500, y: 220, width: 30, height: 20 });
+  if (clippedLogo) {
+    page.pushOperators(pushGraphicsState(), rectangle(500, 220, 30, 20), clip(), endPath());
+    page.drawImage(await doc.embedPng(logo.toBuffer('image/png')), fullScan);
+    page.pushOperators(popGraphicsState());
+  }
   for (const [text, x, y] of items) page.drawText(text, { x, y, font, size: 10 });
   const filename = path.join(output, name + '.pdf');
   await writeFile(filename, await doc.save());
@@ -120,10 +131,17 @@ try {
   const page = await context.newPage();
   const errors = [];
   let recognitionCalls = 0;
+  let unobstructedScan;
   let active;
   page.on('pageerror', error => errors.push(error.message));
   await page.exposeFunction('__recognizePdfExcelFixture', async imageData => {
     recognitionCalls++;
+    active.calls++;
+    if (active.pause && active.calls === 2) {
+      active.pause.entered.resolve();
+      await active.pause.release.promise;
+    }
+    if (active.failSecond && active.calls === 2) throw new Error('ocr:inference');
     if (active.fail) throw new Error('ocr:inference');
     if (active.pageNumberOnly) return {
       width: 600, height: 300,
@@ -131,20 +149,25 @@ try {
     };
     assert(active.scan, 'native pages must use their text layer');
     const bytes = Buffer.from(imageData.split(',')[1], 'base64');
+    if (active.rememberRaster && !unobstructedScan) unobstructedScan = bytes;
+    if (active.overlap && active.calls === 1) {
+      assert(unobstructedScan?.equals(bytes), 'removing overlay text must preserve the underlying raster pixels');
+    }
     const inputImage = await loadImage(bytes);
     const canvas = createCanvas(inputImage.width, inputImage.height);
     const ctx = canvas.getContext('2d');
     ctx.drawImage(inputImage, 0, 0);
     const scan = active.scan;
-    assert(Math.abs(canvas.width / canvas.height - scan.width / scan.height) < 0.06, 'OCR uses the raster region');
+    assert(Math.abs((canvas.width / canvas.height) / (scan.width / scan.height) - 1) < 0.04,
+      'OCR uses the raster region within the renderer’s bounding-box precision');
     const sx = canvas.width / scan.width;
     const sy = canvas.height / scan.height;
-    for (const [label, x, y] of active.items ?? []) {
+    for (const [label, x, y] of active.overlap ? [] : active.items ?? []) {
       if (x < scan.x || x >= scan.x + scan.width || y < scan.y || y + 10 > scan.y + scan.height) continue;
       assert(!containsInk(ctx, (x - scan.x) * sx, (scan.y + scan.height - y - 10) * sy, 14 * sx, 11 * sy),
         'OCR input still contains native margin text: ' + label);
     }
-    const lines = scanLines.map(({ text, x, y }) => ({
+    const lines = positionedScanLines(active.firstRow).map(({ text, x, y }) => ({
       text, x: x * canvas.width, y: y * canvas.height - 20,
       width: 70, height: 20, confidence: 1
     }));
@@ -152,7 +175,7 @@ try {
       assert(containsInk(ctx, line.x, line.y - 10, line.width, 35),
         'OCR input lost rasterized table cell: ' + line.text);
     }
-    if (!modelRunner) return { width: canvas.width, height: canvas.height, lines };
+    if (!modelRunner || active.failSecond || active.pause) return { width: canvas.width, height: canvas.height, lines };
 
     const inputPath = path.join(inference, 'model-input.png');
     await writeFile(inputPath, bytes);
@@ -169,7 +192,7 @@ try {
   const part = key => page.locator('#pdfToExcelOverlay [data-part="' + key + '"]');
   const cells = part('grid').locator('textarea');
   async function recognize(name, options) {
-    active = options;
+    active = { ...options, calls: 0 };
     const before = recognitionCalls;
     await part('file').setInputFiles(await writePdf(name, options));
     await page.waitForFunction(name => document.querySelector('#pdfToExcelOverlay [data-part="fileName"]')
@@ -179,12 +202,13 @@ try {
     const calls = recognitionCalls - before;
     const detail = name + ' (' + await part('status').textContent() + ')';
     if (!options.scan || options.unavailable) assert.equal(calls, 0, detail);
-    else if (modelRunner && !options.fail && !options.pageNumberOnly) assert(calls >= 1, detail);
-    else assert.equal(calls, 1, detail);
+    else if (modelRunner && !options.fail && !options.pageNumberOnly && !options.failSecond && !options.pause) {
+      assert(calls >= (options.secondScan ? 2 : 1), detail);
+    } else assert.equal(calls, options.secondScan ? 2 : 1, detail);
   }
 
   async function assertWorkbook(name, expected) {
-    assert.equal(await cells.count(), expected.flat().length, await part('status').textContent());
+    assert.equal(await cells.count(), expected.flat().length, name + ' (' + await part('status').textContent() + ')');
     const downloadReady = page.waitForEvent('download', { timeout: 10000 });
     await part('save').click();
     const download = await downloadReady;
@@ -202,24 +226,44 @@ try {
   for (const [name, options, expected] of [
     ['native-edge-table', { items: nativeTable }, table],
     ['native-edge-table-logo', { items: nativeTable, withLogo: true }, table],
+    ['native-table-with-clipped-decoration', { items: nativeTable, clippedLogo: true }, table],
     ['native-page-number', { items: [['Page 2', 480, 10]] }, [['Page 2']]],
     ['scan-only', { scan: fullScan }, table],
     ['full-scan-with-inset-header-footer', { scan: fullScan, items: marginText }, table],
     ['full-scan-with-aligned-header', { scan: fullScan, items: alignedHeader }, table],
+    ['scan-with-ink-near-edge', { scan: fullScan, firstRow: 0.14, rememberRaster: true }, table],
+    ['scan-with-native-text-over-ink', { scan: fullScan, firstRow: 0.14, overlap: true,
+      items: [['Inventory', 40, 219], ['Amounts', 306, 219]] }, table],
     ['native-table-and-separate-scan', { scan: scanBelowNativeTable, items: mixedNativeItems },
       [['Item', 'Qty'], ['Paper', 5], ...table]],
     ['native-table-beside-scan', { scan: scanBesideNativeTable, items: mixedNativeItems },
       [['Item', 'Qty'], ['Paper', 5], ...table]],
+    ['native-total-below-scan', { scan: smallScan, items: [['Total 120', 40, 12]] },
+      [...table, ['Total 120', '']]],
+    ['two-scanned-regions', { scan: smallScan, secondScan: { ...smallScan, y: 10 } }, [...table, ...table]],
     ['small-scanned-table-with-page-number', { scan: smallScan, items: [['Page 1', 480, 10]] }, table]
   ]) {
     await recognize(name, options);
     await assertWorkbook(name, expected);
   }
 
+  const pause = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+  const cancelled = recognize('cancel-during-second-scan', { scan: smallScan, secondScan: { ...smallScan, y: 10 }, pause });
+  try {
+    await Promise.race([pause.entered.promise, cancelled.then(() => assert.fail('OCR ended before the second region'))]);
+    await part('cancel').click();
+  } finally {
+    pause.release.resolve();
+  }
+  await cancelled;
+  assert.equal(await cells.count(), 0, 'cancellation must discard the first completed scan region');
+  assert.equal(await part('save').isEnabled(), false);
+
   for (const [name, options] of [
     ['small-scan-ocr-error', { fail: true }],
     ['small-scan-ocr-page-number-only', { pageNumberOnly: true }],
     ['mixed-page-ocr-error', { fail: true, scan: scanBelowNativeTable, items: mixedNativeItems }],
+    ['second-region-ocr-error', { failSecond: true, secondScan: { ...smallScan, y: 10 } }],
     ['small-scan-no-ocr-runtime', { unavailable: true }]
   ]) {
     if (options.unavailable) {
