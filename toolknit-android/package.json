@@ -1,0 +1,23 @@
+{
+  "name": "toolknit-android",
+  "version": "0.1.1",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "tauri": "tauri",
+    "android:init": "tauri android init",
+    "android:build": "tauri android build --debug --target aarch64 --apk"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.3",
+    "lucide": "0.469.0",
+    "pdf-lib": "1.17.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.11.2",
+    "vite": "8.3.5"
+  }
+}

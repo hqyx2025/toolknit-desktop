@@ -1,0 +1,8 @@
+/src-tauri/gen/android/.gradle/
+/src-tauri/gen/android/local.properties
+/src-tauri/gen/android/app/.cxx/
+/src-tauri/gen/android/app/src/main/jniLibs/
+/src-tauri/gen/android/app/src/main/assets/
+/src-tauri/gen/schemas/
+*.apk
+*.aab

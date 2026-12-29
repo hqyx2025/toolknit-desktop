@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "main",
+  "description": "ToolKnit prototype window",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:app:allow-exit"]
+}
