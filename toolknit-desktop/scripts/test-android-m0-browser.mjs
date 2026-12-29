@@ -11,7 +11,7 @@ const server = await preview({ root: resolve('../toolknit-android'), configFile:
 const browser = await chromium.launch({ headless: true });
 const errors = [];
 try {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true, timezoneId: 'UTC' });
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(server.resolvedUrls.local[0]);
   await page.getByRole('heading', { name: '你的日常工具箱' }).waitFor();
@@ -67,14 +67,92 @@ try {
   assert.equal(merged.getPageCount(), 3);
   assert.deepEqual(merged.getPages().map(page => page.getWidth()), [612, 420, 420]);
   await page.screenshot({ path: resolve(output, 'pdf-result.png') });
+
+  async function open(tool) {
+    await page.locator('[data-route="home"]').click();
+    await page.getByRole('heading', { name: '你的日常工具箱' }).waitFor();
+    await page.getByRole('searchbox').fill(tool);
+    await page.locator('#tools').getByRole('link', { name: new RegExp(tool) }).click();
+    await page.locator('#title').filter({ hasText: tool }).waitFor();
+  }
+
+  async function convert(tool, source, expected, action = '#format') {
+    await open(tool);
+    await page.locator('#convert-input').fill(source);
+    await page.locator(action).click();
+    assert.equal(await page.locator('#convert-output').inputValue(), expected);
+  }
+
+  await convert('Base64 编解码', '你好🙂', Buffer.from('你好🙂').toString('base64'));
+  await page.locator('#convert-input').fill(await page.locator('#convert-output').inputValue());
+  await page.locator('#minify').click();
+  assert.equal(await page.locator('#convert-output').inputValue(), '你好🙂');
+  await convert('URL 编解码', '%E4%BD%A0%E5%A5%BD%20%26', '你好 &', '#minify');
+  await page.locator('#convert-input').fill('%zz');
+  await page.locator('#minify').click();
+  await page.getByText(/URL 编码格式无效/).waitFor();
+  await convert('XML 格式化', '<root><value><![CDATA[a<b]]></value></root>', '<root>\n  <value><![CDATA[a<b]]></value>\n</root>');
+  await open('UUID 生成器');
+  await page.locator('#quantity').fill('4');
+  await page.getByRole('button', { name: '生成 UUID' }).click();
+  const ids = (await page.locator('#generated').inputValue()).split('\n');
+  assert.equal(new Set(ids).size, 4);
+  assert.ok(ids.every(id => /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/.test(id)));
+  await open('密码生成器');
+  await page.getByLabel('排除易混淆字符').check();
+  await page.getByRole('button', { name: '生成密码' }).click();
+  const password = await page.locator('#generated').inputValue();
+  assert.ok(password.length === 16 && /[A-Z]/.test(password) && /[a-z]/.test(password) && /\d/.test(password) && /[^a-z\d]/i.test(password) && !/[0O1lI]/.test(password));
+  await open('时间戳转换');
+  await page.locator('#epoch').fill('1700000000000');
+  await page.locator('#unit').selectOption('milliseconds');
+  await page.getByRole('button', { name: '转换为日期' }).click();
+  assert.match(await page.locator('#dates').textContent(), /UTC  2023-11-14 22:13:20/);
+  await page.locator('#local-date').fill('1970-01-01T00:00');
+  await page.getByRole('button', { name: '转换为时间戳' }).click();
+  assert.equal(await page.locator('#timestamps').textContent(), '秒  0\n毫秒  0');
+  await open('文本统计');
+  await page.locator('#stats-input').fill('你好 world\n第二行');
+  await page.getByRole('button', { name: '统计文本' }).click();
+  for (const [field, value] of [['chineseChars', '5'], ['englishWords', '1'], ['lines', '2']]) {
+    assert.equal(await page.locator(`[data-metric="${field}"]`).textContent(), value);
+  }
+  await page.screenshot({ path: resolve(output, 'text-stats.png') });
+
+  async function processPdf(tool, range, fileName, expectedStatus) {
+    await open(tool);
+    await page.locator('#file-input').setInputFiles(fixtures[0]);
+    await page.getByText('已选择文件').waitFor();
+    await page.locator('#pdf-range').fill('99');
+    await page.locator('#merge').click();
+    await page.getByText('页码应在 1 至 2 之间').waitFor();
+    assert.equal(await page.locator('#save').isDisabled(), true);
+    await page.locator('#pdf-range').fill(range);
+    await page.locator('#merge').click();
+    await page.getByText(expectedStatus).waitFor();
+    const download = page.waitForEvent('download');
+    await page.locator('#save').click();
+    const result = await download;
+    assert.equal(result.suggestedFilename(), fileName);
+    const path = resolve(output, fileName);
+    await result.saveAs(path);
+    await page.locator('#pdf-range').fill('1,2');
+    assert.equal(await page.locator('#save').isDisabled(), true);
+    return PDFDocument.load(await readFile(path));
+  }
+  const extracted = await processPdf('PDF 页面提取', '２', 'ToolKnit-pages.pdf', '提取完成，结果包含 1 页');
+  assert.equal(extracted.getPageCount(), 1);
+  const rotated = await processPdf('PDF 旋转', '2', 'ToolKnit-rotated.pdf', '旋转完成，结果包含 2 页');
+  assert.deepEqual(rotated.getPages().map(pdfPage => pdfPage.getRotation().angle), [0, 90]);
+
   await page.locator('[data-route="tasks"]').click();
-  await page.getByText('已完成 · 100%').waitFor();
+  await page.getByText('已完成 · 100%').first().waitFor();
   await page.reload();
-  await page.getByText('已完成 · 100%').waitFor();
+  await page.getByText('已完成 · 100%').first().waitFor();
   await page.locator('[data-route="settings"]').click();
   await page.getByText('运行环境：browser').waitFor();
   assert.deepEqual(errors, []);
-  console.log('Android browser checks passed: theme persistence, tool library and categories, search, favorites, JSON, PDF input/order/merge/download, durable task history, mobile navigation.');
+  console.log('Android browser checks passed: theme and navigation, text tools, generators, timestamp conversion, PDF merge/extract/rotate and durable task history.');
 } finally {
   await browser.close();
   await new Promise(resolve => server.httpServer.close(resolve));

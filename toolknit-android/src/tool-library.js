@@ -1,13 +1,24 @@
-import { ArrowDown, ArrowRight, Braces, ChevronDown, Code2, createElement, FileStack, FileText, Search, Star } from 'lucide';
+import { ArrowDown, ArrowRight, Binary, Braces, Calculator, ChevronDown, Clock3, Code2, createElement, FileStack, FileText, Fingerprint, KeyRound, Link, RotateCw, Scissors, Search, Star, Text, Type } from 'lucide';
 import spider from './assets/spider-wave.svg';
 
 export const tools = [
   { id: 'pdf-merge', title: 'PDF 合并', description: '按文件顺序合并多个 PDF', keywords: '文档 merge', category: 'pdf', icon: FileStack },
-  { id: 'json-tools', title: 'JSON 格式化', description: '校验、格式化和压缩 JSON', keywords: '文本 开发者 format', category: 'developer', icon: Braces }
+  { id: 'pdf-split', title: 'PDF 页面提取', description: '选取页面，保存为一份新 PDF', keywords: '拆分 分割 split', category: 'pdf', icon: Scissors },
+  { id: 'pdf-rotate', title: 'PDF 旋转', description: '旋转全部或指定页面', keywords: '方向 rotate', category: 'pdf', icon: RotateCw },
+  { id: 'text-stats', title: '文本统计', description: '统计字符、英文单词和行数', keywords: '字数 中文 words', category: 'text', icon: Text },
+  { id: 'timestamp-calc', title: '时间戳转换', description: 'Unix 秒、毫秒和本地日期互转', keywords: 'UTC Unix 时间戳 timestamp', category: 'utility', icon: Clock3 },
+  { id: 'password-gen', title: '密码生成器', description: '按长度和字符类型生成随机密码', keywords: '口令 password', category: 'utility', icon: KeyRound },
+  { id: 'json-tools', title: 'JSON 格式化', description: '校验、格式化和压缩 JSON', keywords: '文本 开发者 format', category: 'developer', icon: Braces },
+  { id: 'xml-tools', title: 'XML 格式化', description: '格式化和压缩 XML，保留混合文本', keywords: 'CDATA 校验 format', category: 'developer', icon: Code2 },
+  { id: 'base64', title: 'Base64 编解码', description: '双向转换 UTF-8 文本', keywords: '编码 解码 UTF-8', category: 'developer', icon: Binary },
+  { id: 'url-codec', title: 'URL 编解码', description: '转换 URL 参数或路径片段', keywords: '链接 URI 百分号', category: 'developer', icon: Link },
+  { id: 'uuid', title: 'UUID 生成器', description: '批量生成随机 UUID v4', keywords: 'GUID 唯一标识', category: 'developer', icon: Fingerprint }
 ];
 
 const categories = [
   { id: 'pdf', title: 'PDF 工具', icon: FileText },
+  { id: 'text', title: '文本工具', icon: Type },
+  { id: 'utility', title: '实用计算', icon: Calculator },
   { id: 'developer', title: '开发者工具', icon: Code2 }
 ];
 
@@ -36,7 +47,7 @@ export function renderLibrary(page, isFavorite, toggleFavorite) {
   const list = page.querySelector('#tools');
   const savedSection = page.querySelector('#saved-tools');
   const savedList = page.querySelector('#favorites');
-  const openCategories = new Set(categories.map(category => category.id));
+  const openCategories = new Set(['pdf', 'developer']);
 
   function makeCard(tool, compact = false) {
     const favorite = isFavorite(tool.id);

@@ -12,8 +12,8 @@ export function setSystemAppearance(light) {
   if (isNative) void invoke('set_system_appearance', { light }).catch(() => {});
 }
 
-export async function pickNativePdfs() {
-  const selected = await invoke('pick_pdf_inputs');
+export async function pickNativePdfs(multiple) {
+  const selected = await invoke('pick_pdf_inputs', { multiple });
   let remaining = MAX_PDF_BYTES;
   const inputs = [];
   for (const file of selected) {
@@ -37,7 +37,7 @@ export async function readBrowserPdfs(files) {
   return inputs;
 }
 
-export async function savePdf(bytes) {
+export async function savePdf(bytes, tool) {
   if (isNative) {
     const id = await invoke('begin_pdf_output', { totalBytes: bytes.byteLength });
     try {
@@ -50,7 +50,7 @@ export async function savePdf(bytes) {
         }
         await invoke('append_pdf_output', { id, offset, encoded: btoa(binary) });
       }
-      return await invoke('finish_pdf_output', { id });
+      return await invoke('finish_pdf_output', { id, tool });
     } finally {
       await invoke('abort_pdf_output', { id }).catch(() => {});
     }
@@ -58,7 +58,8 @@ export async function savePdf(bytes) {
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = 'ToolKnit-merged.pdf';
+  const names = { 'pdf-merge': 'merged', 'pdf-split': 'pages', 'pdf-rotate': 'rotated' };
+  anchor.download = `ToolKnit-${names[tool]}.pdf`;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return true;

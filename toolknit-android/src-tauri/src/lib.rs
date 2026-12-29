@@ -1,5 +1,5 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Seek, Write},
     sync::{
@@ -35,6 +35,24 @@ struct OutputState {
 struct SelectedInput {
     index: usize,
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum PdfTool {
+    PdfMerge,
+    PdfSplit,
+    PdfRotate,
+}
+
+impl PdfTool {
+    fn output_name(&self) -> &'static str {
+        match self {
+            Self::PdfMerge => "ToolKnit-merged.pdf",
+            Self::PdfSplit => "ToolKnit-pages.pdf",
+            Self::PdfRotate => "ToolKnit-rotated.pdf",
+        }
+    }
 }
 
 fn input_name(file: &FilePath, index: usize) -> String {
@@ -90,11 +108,18 @@ async fn set_system_appearance(app: AppHandle, light: bool) -> Result<(), String
 async fn pick_pdf_inputs(
     app: AppHandle,
     selection: State<'_, InputSelection>,
+    multiple: bool,
 ) -> Result<Vec<SelectedInput>, String> {
     let dialog = app.dialog().file().add_filter("PDF", &["pdf"]);
-    let files = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files())
-        .await
-        .map_err(|_| "无法打开文件选择器")?;
+    let files = tauri::async_runtime::spawn_blocking(move || {
+        if multiple {
+            dialog.blocking_pick_files()
+        } else {
+            dialog.blocking_pick_file().map(|file| vec![file])
+        }
+    })
+    .await
+    .map_err(|_| "无法打开文件选择器")?;
     let Some(files) = files else {
         return Ok(Vec::new());
     };
@@ -223,6 +248,7 @@ async fn finish_pdf_output(
     app: AppHandle,
     state: State<'_, OutputState>,
     id: u64,
+    tool: PdfTool,
 ) -> Result<bool, String> {
     let mut output = {
         let mut pending = state.pending.lock().map_err(|_| "结果缓存不可用")?;
@@ -240,7 +266,7 @@ async fn finish_pdf_output(
             .dialog()
             .file()
             .add_filter("PDF", &["pdf"])
-            .set_file_name("ToolKnit-merged.pdf")
+            .set_file_name(tool.output_name())
             .blocking_save_file();
         let Some(destination) = destination else {
             return Ok(false);

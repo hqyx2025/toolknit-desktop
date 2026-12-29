@@ -1,6 +1,6 @@
 # ToolKnit Android · M0 技术体验版
 
-按照 [安卓版实施方案](../docs/ANDROID_APP_IMPLEMENTATION.zh-CN.md) 建立的独立 Tauri 2 工程。应用 ID 为 `com.toolknit.android`，最低 Android 10（API 29），当前体验版本为 `0.1.1`。首批验证 JSON 格式化及 PDF 合并，复用桌面 3.5.0 的核心代码和任务中心。工具箱延续 [ToolKnit 中文网页版](https://toolknit.com/zh/) 手机端的黑白主题、搜索、收藏夹和分类结构。
+按照 [安卓版实施方案](../docs/ANDROID_APP_IMPLEMENTATION.zh-CN.md) 建立的独立 Tauri 2 工程。应用 ID 为 `com.toolknit.android`，最低 Android 10（API 29），当前体验版本为 `0.1.2`。工具箱延续 [ToolKnit 中文网页版](https://toolknit.com/zh/) 手机端的黑白主题、搜索、收藏夹和分类结构，复用桌面 3.5.0 的核心代码和任务中心。
 
 ## 本地构建
 
@@ -27,8 +27,8 @@ npm run android:build
 ## 当前试验范围
 
 - 首页工具库、工具搜索、收藏夹、深浅主题、导航、任务状态持久化及运行环境检测。
-- JSON 格式化、压缩、错误提示及复制，保留长数字的精度。
-- PDF 批量导入、按文件调整顺序、在 Worker 中合并、取消、保存结果。试验上限为 10 个文件、32 MiB 输入总量及输出大小、200 页。
+- 开发者工具支持 JSON 和 XML 格式化、Base64 和 URL 编解码，以及 UUID v4 批量生成。文本和实用工具支持字符与行数统计、时间戳转换与密码生成。
+- PDF 合并支持批量导入、调整文件顺序及导出。PDF 页面提取将指定页面保存为一份新 PDF，PDF 旋转可指定页码与角度。这三个工具均支持 Worker 处理、取消、系统保存及任务记录。试验上限为 10 个文件、32 MiB 输入总量及输出大小、200 页。
 - Android 文件选择后由原生层持有授权对象，前端只传选择序号。保存使用 512 KiB 分块传输至私有临时文件，系统交互选取目标文件后由原生层复制结果。
 
 M0 的外部分享 Intent、文件持久授权、输入缓存、系统恢复与正式发布签名等公共能力仍需继续开发。当前体验版任务记录仅保留状态元数据，重启中断的 PDF 合并需要重新选取文件。
@@ -43,4 +43,4 @@ node scripts/test-task-runtime.mjs
 node scripts/test-android-m0-browser.mjs
 ```
 
-最后一项从独立 Android 工程的 `dist` 提供生产静态页面，在手机尺寸的 Chromium 环境验证导入、计算、浏览器保存与任务历史。临时测试结果位于 `toolknit-desktop/tmp/test-runs/android-m0/`。Android SDK 工程内的本地 `tmp` 不进入版本管理。
+最后一项从独立 Android 工程的 `dist` 提供生产静态页面，在手机尺寸的 Chromium 环境验证移动布局、离线文字工具、PDF 页码校验、合并、提取、旋转与保存。可以用 `TOOLKNIT_ANDROID_TEST_OUTPUT` 指定 `tmp/test-runs/` 内的独立验收目录。
