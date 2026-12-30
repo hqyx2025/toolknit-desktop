@@ -1,7 +1,7 @@
 import { PDFDocument } from 'pdf-lib';
 import { mergePdfPages, assertPdfMergeSelection } from '@toolknit-desktop/pdf-merge-core.js';
 import { rotatePdfPages } from '@toolknit-desktop/pdf-rotate-core.js';
-import { selectPdfSplitRange } from '@toolknit-desktop/features/pdf-split/selection.js';
+import { pagesInRange } from './pdf-range.js';
 import { processImages } from './image-processing.js';
 
 const MAX_PAGES = 200;
@@ -25,17 +25,6 @@ async function readPages(inputs) {
   return pages;
 }
 
-function pagesInRange(pages, range) {
-  const text = range.normalize('NFKC').trim();
-  if (!text) return pages;
-  const selection = pages.map(page => ({ ...page, selected: false }));
-  const errors = { rangeEmpty: '页码之间请用逗号分隔', rangeFormat: '请输入页码或范围，例如 1,3-5', rangeBounds: `页码应在 1 至 ${pages.length} 之间`, rangeOrder: '页码范围应从小到大' };
-  try {
-    for (const part of text.split(/[,、]/)) selectPdfSplitRange(selection, part);
-  } catch (error) { throw new Error(errors[error.code] || '无法解析页码范围'); }
-  return selection.filter(page => page.selected);
-}
-
 self.onmessage = async ({ data: { tool, kind, inputs, options } }) => {
   try {
     const totalBytes = inputs.reduce((sum, item) => sum + item.bytes.byteLength, 0);
@@ -53,7 +42,27 @@ self.onmessage = async ({ data: { tool, kind, inputs, options } }) => {
     const selected = pagesInRange(pages, options.range || '');
     let bytes;
     let pageCount = selected.length;
-    if (tool === 'pdf-rotate') {
+    if (tool === 'pdf-crop') {
+      const { exportCroppedPdf } = await import('@toolknit-desktop/features/pdf-crop/core.js');
+      const [left, top, right, bottom] = ['left', 'top', 'right', 'bottom'].map(key => Number(options[key]) / 100);
+      if (left + right >= .95 || top + bottom >= .95) throw new Error('左右或上下裁边之和应小于 95%');
+      if (left + right + top + bottom === 0) throw new Error('请至少设置一侧裁边');
+      const selectedIndices = new Set(selected.map(page => page.pageIndex));
+      const rect = { x: left, y: top, width: 1 - left - right, height: 1 - top - bottom };
+      bytes = await exportCroppedPdf({ bytes: inputs[0].bytes,
+        crops: pages.map(page => ({ explicit: selectedIndices.has(page.pageIndex), rect })),
+        onProgress: ({ completed, total }) => self.postMessage({ progress: 35 + completed / total * 60 }) });
+      pageCount = pages.length;
+    } else if (tool === 'pdf-page-number') {
+      const { exportPdfWithPageNumbers } = await import('@toolknit-desktop/pdf-page-number-core.js');
+      bytes = await exportPdfWithPageNumbers({
+        sources: [{ id: 'input', bytes: inputs[0].bytes }],
+        pages: pages.map(page => ({ sourceId: 'input', sourcePageIndex: page.pageIndex - 1 })),
+        settings: { scope: 'custom', customRange: selected.map(page => page.pageIndex).join(','), start: options.start, position: options.position },
+        onProgress: ({ percent }) => self.postMessage({ progress: 35 + percent * .6 })
+      });
+      pageCount = pages.length;
+    } else if (tool === 'pdf-rotate') {
       const selectedIndices = new Set(selected.map(page => page.pageIndex));
       bytes = await rotatePdfPages({
         fileData: inputs[0].bytes,

@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { preview } from 'vite';
 import { chromium } from 'playwright';
-import { PDFDocument } from 'pdf-lib';
+import { degrees, PDFDocument, StandardFonts } from 'pdf-lib';
 import sharp from 'sharp';
 
 const output = resolve(process.env.TOOLKNIT_ANDROID_TEST_OUTPUT || 'tmp/test-runs/android-m0/browser');
@@ -146,6 +146,92 @@ try {
   const rotated = await processPdf('PDF 旋转', '2', 'ToolKnit-rotated.pdf', '旋转完成，结果包含 2 页');
   assert.deepEqual(rotated.getPages().map(pdfPage => pdfPage.getRotation().angle), [0, 90]);
 
+  const sample = await PDFDocument.create();
+  const font = await sample.embedFont(StandardFonts.Helvetica);
+  for (const phrase of ['First printable page', 'Second printable page']) {
+    const originalPage = sample.addPage([400, 600]);
+    originalPage.drawText(phrase, { x: 55, y: 470, size: 24, font });
+  }
+  sample.getPage(1).setRotation(degrees(90));
+  sample.addPage([400, 600]);
+  const sampleFile = { name: 'native-sample.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await sample.save()) };
+  await writeFile(resolve(output, sampleFile.name), sampleFile.buffer);
+
+  async function startDocumentTool(tool, source = sampleFile) {
+    await open(tool);
+    await page.locator('#file-input').setInputFiles(source);
+    await page.getByText('已选择文件').waitFor();
+  }
+
+  async function saveDocumentTool(name) {
+    const pending = page.waitForEvent('download');
+    await page.locator('#save').click();
+    const result = await pending;
+    assert.equal(result.suggestedFilename(), name);
+    const outputPath = resolve(output, name);
+    await result.saveAs(outputPath);
+    return readFile(outputPath);
+  }
+
+  await startDocumentTool('PDF 裁剪');
+  await page.locator('#pdf-range').fill('2');
+  await page.locator('#option-left').fill('10');
+  await page.locator('#option-top').fill('20');
+  await page.locator('#merge').click();
+  await page.getByText('裁剪完成，结果包含 3 页').waitFor();
+  const cut = await PDFDocument.load(await saveDocumentTool('ToolKnit-cropped.pdf'));
+  assert.deepEqual(cut.getPage(0).getCropBox(), { x: 0, y: 0, width: 400, height: 600 });
+  const cropBox = cut.getPage(1).getCropBox();
+  assert.deepEqual(Object.values(cropBox).map(Math.round), [80, 60, 320, 540]);
+  assert.equal(cut.getPage(1).getRotation().angle, 90);
+
+  await startDocumentTool('PDF 加页码');
+  await page.locator('#pdf-range').fill('2');
+  await page.locator('#option-start').fill('42');
+  await page.locator('#merge').click();
+  await page.getByText('添加页码完成，结果包含 3 页').waitFor();
+  const numbered = await saveDocumentTool('ToolKnit-numbered.pdf');
+  assert.equal((await PDFDocument.load(numbered)).getPageCount(), 3);
+
+  await startDocumentTool('PDF 文字提取', { ...sampleFile, buffer: numbered });
+  await page.locator('#pdf-range').fill('3');
+  await page.locator('#merge').click();
+  await page.getByText(/所选页面没有可提取的文字/).waitFor();
+  assert.equal(await page.locator('#save').isDisabled(), true);
+  await page.locator('#pdf-range').fill('2-3');
+  await page.locator('#merge').click();
+  await page.getByText('已提取 1/2 页的文字，其余页面无文字层').waitFor();
+  let text = (await saveDocumentTool('ToolKnit-text.txt')).toString('utf8');
+  assert.match(text, /\[第 2 页\][\s\S]*Second printable page/);
+  assert.match(text, /\b43\b/);
+  assert.doesNotMatch(text, /First printable page/);
+  await page.locator('#option-format').selectOption('markdown');
+  assert.equal(await page.locator('#save').isDisabled(), true);
+  await page.locator('#merge').click();
+  await page.getByText('已提取 1/2 页的文字，其余页面无文字层').waitFor();
+  text = (await saveDocumentTool('ToolKnit-text.md')).toString('utf8');
+  assert.match(text, /<!-- source-page: 2 -->/);
+  assert.match(text, /Second printable page/);
+  await page.screenshot({ path: resolve(output, 'pdf-text.png') });
+
+  await startDocumentTool('PDF 转图片');
+  await page.evaluate(() => {
+    document.querySelector('#merge').click();
+    document.querySelector('#cancel').click();
+  });
+  await page.getByText('已取消处理').waitFor();
+  assert.equal(await page.locator('#save').isDisabled(), true);
+  await page.locator('#option-page').fill('2');
+  await page.locator('#merge').click();
+  await page.waitForFunction(() => !document.querySelector('#save').disabled, null, { timeout: 8000 }).catch(async error => {
+    throw new Error(`PDF render: ${await page.locator('#pdf-status').textContent()}`, { cause: error });
+  });
+  const raster = await saveDocumentTool('ToolKnit-pdf-page.png');
+  const rasterMeta = await sharp(raster).metadata();
+  assert.equal(rasterMeta.width, 1600);
+  assert.equal(rasterMeta.height, 1067);
+  assert.ok((await sharp(raster).stats()).channels[0].min < 64);
+
   const images = [];
   for (const [name, width, height, color] of [['测试横图.png', 320, 240, '#ff4422'], ['测试竖图.png', 160, 320, '#33aaff']]) {
     const buffer = await sharp({ create: { width, height, channels: 3, background: color } }).png().toBuffer();
@@ -208,7 +294,7 @@ try {
   await page.locator('[data-route="settings"]').click();
   await page.getByText('运行环境：browser').waitFor();
   assert.deepEqual(errors, []);
-  console.log('Android browser checks passed: text tools, PDF merge/extract/rotate, image conversion/compression/crop/stitch/PDF and durable task history.');
+  console.log('Android browser checks passed: PDF merge/extract/rotate/crop/page numbers/text and raster, image workflows and text tools.');
 } finally {
   await browser.close();
   await new Promise(resolve => server.httpServer.close(resolve));

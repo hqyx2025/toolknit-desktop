@@ -7,7 +7,9 @@ const formats = {
   pdf: { mime: 'application/pdf', extension: 'pdf' },
   png: { mime: 'image/png', extension: 'png' },
   jpeg: { mime: 'image/jpeg', extension: 'jpg' },
-  webp: { mime: 'image/webp', extension: 'webp' }
+  webp: { mime: 'image/webp', extension: 'webp' },
+  text: { mime: 'text/plain;charset=utf-8', extension: 'txt' },
+  markdown: { mime: 'text/markdown;charset=utf-8', extension: 'md' }
 };
 
 export async function probeRuntime() {

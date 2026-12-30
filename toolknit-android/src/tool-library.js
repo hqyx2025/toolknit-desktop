@@ -1,10 +1,14 @@
-import { ArrowDown, ArrowRight, Binary, Braces, Calculator, ChevronDown, Clock3, Code2, createElement, Crop, FileImage, FileStack, FileText, Fingerprint, Image, Images, KeyRound, Link, Minimize2, RotateCw, Scissors, Search, Star, Text, Type } from 'lucide';
+import { ArrowDown, ArrowRight, Binary, Braces, Calculator, ChevronDown, Clock3, Code2, createElement, Crop, FileImage, FileStack, FileText, Fingerprint, Image, Images, KeyRound, Link, ListOrdered, Minimize2, RotateCw, Scissors, Search, Star, Text, Type } from 'lucide';
 import spider from './assets/spider-wave.svg';
 
 export const tools = [
   { id: 'pdf-merge', title: 'PDF 合并', description: '按文件顺序合并多个 PDF', keywords: '文档 merge', category: 'pdf', icon: FileStack },
   { id: 'pdf-split', title: 'PDF 页面提取', description: '选取页面，保存为一份新 PDF', keywords: '拆分 分割 split', category: 'pdf', icon: Scissors },
   { id: 'pdf-rotate', title: 'PDF 旋转', description: '旋转全部或指定页面', keywords: '方向 rotate', category: 'pdf', icon: RotateCw },
+  { id: 'pdf-page-number', title: 'PDF 加页码', description: '指定起始编号、位置和页码范围', keywords: '编号 页脚 页眉 编页码', category: 'pdf', icon: ListOrdered },
+  { id: 'pdf-crop', title: 'PDF 裁剪', description: '对指定页按比例裁边', keywords: '裁切 空白 页边距', category: 'pdf', icon: Crop },
+  { id: 'pdf-text-markdown', title: 'PDF 文字提取', description: '选页提取文字并保存 TXT 或 Markdown', keywords: '复制 文本 markdown', category: 'pdf', icon: Text },
+  { id: 'pdf-to-image', title: 'PDF 转图片', description: '选一页导出 PNG 或 JPEG', keywords: '图像 栅格化 JPG', category: 'pdf', icon: FileImage },
   { id: 'image-to-pdf', title: '图片转 PDF', description: '多张图片按顺序生成 PDF', keywords: '相册 照片 A4', category: 'image', icon: FileImage },
   { id: 'image-convert', title: '图片格式转换', description: 'JPEG、PNG 和 WebP 互转', keywords: '图像 JPG 格式', category: 'image', icon: Image },
   { id: 'image-compress', title: '图片压缩', description: '调整质量和最长边', keywords: '照片 缩小 大小', category: 'image', icon: Minimize2 },

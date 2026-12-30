@@ -52,6 +52,8 @@ enum FileFormat {
     Png,
     Jpeg,
     Webp,
+    Text,
+    Markdown,
 }
 
 impl FileFormat {
@@ -61,6 +63,8 @@ impl FileFormat {
             Self::Png => ("PNG", "png"),
             Self::Jpeg => ("JPEG", "jpg"),
             Self::Webp => ("WebP", "webp"),
+            Self::Text => ("Text", "txt"),
+            Self::Markdown => ("Markdown", "md"),
         }
     }
 
@@ -70,6 +74,17 @@ impl FileFormat {
             Self::Png => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
             Self::Jpeg => bytes.starts_with(b"\xff\xd8\xff"),
             Self::Webp => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+            Self::Text | Self::Markdown => !bytes.contains(&0),
+        }
+    }
+
+    fn minimum_size(self) -> usize {
+        match self {
+            Self::Text | Self::Markdown => 1,
+            Self::Pdf => 5,
+            Self::Png => 8,
+            Self::Jpeg => 3,
+            Self::Webp => 12,
         }
     }
 }
@@ -228,7 +243,7 @@ fn begin_file_output(
     total_bytes: usize,
     format: FileFormat,
 ) -> Result<u64, String> {
-    if !(5..=MAX_TOTAL_BYTES).contains(&total_bytes) {
+    if !(format.minimum_size()..=MAX_TOTAL_BYTES).contains(&total_bytes) {
         return Err("输出文件超出大小限制".into());
     }
     let cache = app.path().app_cache_dir().map_err(|_| "无法定位缓存目录")?;
