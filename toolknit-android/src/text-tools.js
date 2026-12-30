@@ -6,6 +6,7 @@ import { formatXmlText } from '@toolknit-desktop/features/developer-toolbox/xml.
 import { generatePassword, PASSWORD_LIMITS } from '@toolknit-desktop/features/password-generator/core.js';
 import { formatLocalDate, formatUtcDate } from '@toolknit-desktop/features/timestamp-calculator/core.js';
 import { calculateTextStats, TEXT_STATS_LIMITS } from '@toolknit-desktop/text-stats-core.js';
+import { executeTextFormat, TEXT_FORMAT_LIMITS } from '@toolknit-desktop/text-format-core.js';
 
 const converters = {
   'json-tools': { input: '输入 JSON', hint: '{"name":"ToolKnit"}', labels: ['格式化', '压缩'], run: [value => formatJsonText(value, '2'), value => formatJsonText(value, '0')] },
@@ -141,9 +142,39 @@ function renderTextStats(page) {
   };
 }
 
+function renderTextFormat(page) {
+  const actions = [ ['trimLines', '去除每行首尾空白'], ['trimSpaces', '合并多余空格'], ['removeEmptyLines', '删除空行'], ['removeDuplicateLines', '去除重复行'], ['sortAsc', '升序排列'], ['sortDesc', '降序排列'], ['uppercase', '转大写'], ['lowercase', '转小写'], ['toHalfWidth', '转半角'], ['toFullWidth', '转全角'], ['addLineNumbers', '添加行号'], ['removeLineNumbers', '去除连续行号'] ];
+  const draft = drafts.get('text-format') || { input: '', output: '', action: actions[0][0], status: '' };
+  drafts.set('text-format', draft);
+  page.innerHTML = `<form class="section"><label for="format-input">输入文本</label>
+    <textarea id="format-input" rows="7" maxlength="${TEXT_FORMAT_LIMITS.maxInputChars}"></textarea>
+    <label for="format-action">处理方式</label><select id="format-action">${actions.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select>
+    <button class="primary">处理文本</button><p class="status" role="status"></p>
+    <label for="format-output">处理结果</label><textarea id="format-output" rows="7" readonly></textarea><button type="button" id="copy" class="secondary">复制结果</button></form>`;
+  const input = page.querySelector('#format-input');
+  const action = page.querySelector('#format-action');
+  const output = page.querySelector('#format-output');
+  const status = page.querySelector('.status');
+  input.value = draft.input;
+  action.value = draft.action;
+  output.value = draft.output;
+  status.textContent = draft.status;
+  input.oninput = () => { draft.input = input.value; };
+  action.onchange = () => { draft.action = action.value; };
+  page.querySelector('form').onsubmit = event => {
+    event.preventDefault();
+    try { draft.output = executeTextFormat(action.value, input.value); draft.status = '处理完成'; }
+    catch { draft.output = ''; draft.status = '文本或行数超出处理限制'; }
+    output.value = draft.output;
+    status.textContent = draft.status;
+  };
+  bindCopy(page.querySelector('#copy'), output, status);
+}
+
 export function renderTextTool(page, id) {
   if (Object.hasOwn(converters, id)) renderConverter(page, id, converters[id]);
   else if (id === 'uuid' || id === 'password-gen') renderGenerator(page, id === 'password-gen');
   else if (id === 'timestamp-calc') renderTimestamp(page);
   else if (id === 'text-stats') renderTextStats(page);
+  else if (id === 'text-format') renderTextFormat(page);
 }

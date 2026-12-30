@@ -1,11 +1,17 @@
-import { ArrowDown, ArrowRight, Binary, Braces, Calculator, ChevronDown, Clock3, Code2, createElement, FileStack, FileText, Fingerprint, KeyRound, Link, RotateCw, Scissors, Search, Star, Text, Type } from 'lucide';
+import { ArrowDown, ArrowRight, Binary, Braces, Calculator, ChevronDown, Clock3, Code2, createElement, Crop, FileImage, FileStack, FileText, Fingerprint, Image, Images, KeyRound, Link, Minimize2, RotateCw, Scissors, Search, Star, Text, Type } from 'lucide';
 import spider from './assets/spider-wave.svg';
 
 export const tools = [
   { id: 'pdf-merge', title: 'PDF 合并', description: '按文件顺序合并多个 PDF', keywords: '文档 merge', category: 'pdf', icon: FileStack },
   { id: 'pdf-split', title: 'PDF 页面提取', description: '选取页面，保存为一份新 PDF', keywords: '拆分 分割 split', category: 'pdf', icon: Scissors },
   { id: 'pdf-rotate', title: 'PDF 旋转', description: '旋转全部或指定页面', keywords: '方向 rotate', category: 'pdf', icon: RotateCw },
+  { id: 'image-to-pdf', title: '图片转 PDF', description: '多张图片按顺序生成 PDF', keywords: '相册 照片 A4', category: 'image', icon: FileImage },
+  { id: 'image-convert', title: '图片格式转换', description: 'JPEG、PNG 和 WebP 互转', keywords: '图像 JPG 格式', category: 'image', icon: Image },
+  { id: 'image-compress', title: '图片压缩', description: '调整质量和最长边', keywords: '照片 缩小 大小', category: 'image', icon: Minimize2 },
+  { id: 'image-crop', title: '图片裁剪', description: '按比例裁剪图片中央区域', keywords: '图像 裁切 正方形', category: 'image', icon: Crop },
+  { id: 'image-stitch', title: '长图拼接', description: '横向或纵向拼接多张图片', keywords: '照片 合并 拼图', category: 'image', icon: Images },
   { id: 'text-stats', title: '文本统计', description: '统计字符、英文单词和行数', keywords: '字数 中文 words', category: 'text', icon: Text },
+  { id: 'text-format', title: '文本格式化', description: '清理空白、去重、排序和调整大小写', keywords: '文字 清理 全角 半角 格式', category: 'text', icon: Type },
   { id: 'timestamp-calc', title: '时间戳转换', description: 'Unix 秒、毫秒和本地日期互转', keywords: 'UTC Unix 时间戳 timestamp', category: 'utility', icon: Clock3 },
   { id: 'password-gen', title: '密码生成器', description: '按长度和字符类型生成随机密码', keywords: '口令 password', category: 'utility', icon: KeyRound },
   { id: 'json-tools', title: 'JSON 格式化', description: '校验、格式化和压缩 JSON', keywords: '文本 开发者 format', category: 'developer', icon: Braces },
@@ -17,6 +23,7 @@ export const tools = [
 
 const categories = [
   { id: 'pdf', title: 'PDF 工具', icon: FileText },
+  { id: 'image', title: '图片工具', icon: Image },
   { id: 'text', title: '文本工具', icon: Type },
   { id: 'utility', title: '实用计算', icon: Calculator },
   { id: 'developer', title: '开发者工具', icon: Code2 }
@@ -47,7 +54,7 @@ export function renderLibrary(page, isFavorite, toggleFavorite) {
   const list = page.querySelector('#tools');
   const savedSection = page.querySelector('#saved-tools');
   const savedList = page.querySelector('#favorites');
-  const openCategories = new Set(['pdf', 'developer']);
+  const openCategories = new Set(['pdf', 'image', 'developer']);
 
   function makeCard(tool, compact = false) {
     const favorite = isFavorite(tool.id);

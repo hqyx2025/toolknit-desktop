@@ -18,17 +18,18 @@ const MAX_CHUNK_BYTES: usize = 512 * 1024;
 #[derive(Default)]
 struct InputSelection(Mutex<Vec<FilePath>>);
 
-struct PendingPdf {
+struct PendingOutput {
     id: u64,
     expected: usize,
     written: usize,
+    format: FileFormat,
     file: std::fs::File,
 }
 
 #[derive(Default)]
 struct OutputState {
     sequence: AtomicU64,
-    pending: Mutex<Option<PendingPdf>>,
+    pending: Mutex<Option<PendingOutput>>,
 }
 
 #[derive(Serialize)]
@@ -39,23 +40,41 @@ struct SelectedInput {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum PdfTool {
-    PdfMerge,
-    PdfSplit,
-    PdfRotate,
+enum InputKind {
+    Pdf,
+    Image,
 }
 
-impl PdfTool {
-    fn output_name(&self) -> &'static str {
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FileFormat {
+    Pdf,
+    Png,
+    Jpeg,
+    Webp,
+}
+
+impl FileFormat {
+    fn filter(self) -> (&'static str, &'static str) {
         match self {
-            Self::PdfMerge => "ToolKnit-merged.pdf",
-            Self::PdfSplit => "ToolKnit-pages.pdf",
-            Self::PdfRotate => "ToolKnit-rotated.pdf",
+            Self::Pdf => ("PDF", "pdf"),
+            Self::Png => ("PNG", "png"),
+            Self::Jpeg => ("JPEG", "jpg"),
+            Self::Webp => ("WebP", "webp"),
+        }
+    }
+
+    fn matches(self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Pdf => bytes.starts_with(b"%PDF-"),
+            Self::Png => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            Self::Jpeg => bytes.starts_with(b"\xff\xd8\xff"),
+            Self::Webp => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
         }
     }
 }
 
-fn input_name(file: &FilePath, index: usize) -> String {
+fn input_name(file: &FilePath, index: usize, kind: &InputKind) -> String {
     let name = match file {
         FilePath::Path(path) => path
             .file_name()
@@ -67,12 +86,22 @@ fn input_name(file: &FilePath, index: usize) -> String {
             .and_then(|part| {
                 let decoded = percent_encoding::percent_decode_str(part).decode_utf8_lossy();
                 let name = decoded.rsplit('/').next()?;
-                name.to_ascii_lowercase()
-                    .ends_with(".pdf")
+                let suffix = name.rsplit_once('.')?.1.to_ascii_lowercase();
+                ["pdf", "png", "jpg", "jpeg", "webp"]
+                    .contains(&suffix.as_str())
                     .then(|| name.to_owned())
             }),
     };
-    name.unwrap_or_else(|| format!("PDF {}", index + 1))
+    name.unwrap_or_else(|| {
+        format!(
+            "{} {}",
+            match kind {
+                InputKind::Pdf => "PDF",
+                InputKind::Image => "图片",
+            },
+            index + 1
+        )
+    })
 }
 
 #[tauri::command]
@@ -105,12 +134,17 @@ async fn set_system_appearance(app: AppHandle, light: bool) -> Result<(), String
 }
 
 #[tauri::command]
-async fn pick_pdf_inputs(
+async fn pick_file_inputs(
     app: AppHandle,
     selection: State<'_, InputSelection>,
     multiple: bool,
+    kind: InputKind,
 ) -> Result<Vec<SelectedInput>, String> {
-    let dialog = app.dialog().file().add_filter("PDF", &["pdf"]);
+    let dialog = app.dialog().file();
+    let dialog = match kind {
+        InputKind::Pdf => dialog.add_filter("PDF", &["pdf"]),
+        InputKind::Image => dialog.add_filter("图片", &["png", "jpg", "jpeg", "webp"]),
+    };
     let files = tauri::async_runtime::spawn_blocking(move || {
         if multiple {
             dialog.blocking_pick_files()
@@ -124,7 +158,7 @@ async fn pick_pdf_inputs(
         return Ok(Vec::new());
     };
     if files.len() > MAX_FILES {
-        return Err("最多选择 10 个 PDF".into());
+        return Err("最多选择 10 个文件".into());
     }
 
     let inputs = files
@@ -132,7 +166,7 @@ async fn pick_pdf_inputs(
         .enumerate()
         .map(|(index, file)| SelectedInput {
             index,
-            name: input_name(file, index),
+            name: input_name(file, index, &kind),
         })
         .collect();
     *selection.0.lock().map_err(|_| "文件选择不可用")? = files;
@@ -140,14 +174,15 @@ async fn pick_pdf_inputs(
 }
 
 #[tauri::command]
-async fn read_pdf_input(
+async fn read_file_input(
     app: AppHandle,
     selection: State<'_, InputSelection>,
     index: usize,
     max_bytes: usize,
+    kind: InputKind,
 ) -> Result<Response, String> {
     if max_bytes == 0 || max_bytes > MAX_TOTAL_BYTES {
-        return Err("无效的 PDF 大小限制".into());
+        return Err("无效的文件大小限制".into());
     }
     let file = selection
         .0
@@ -162,17 +197,23 @@ async fn read_pdf_input(
         let input = app
             .fs()
             .open(file, options)
-            .map_err(|_| "无法读取所选 PDF")?;
+            .map_err(|_| "无法读取所选文件")?;
         let mut bytes = Vec::new();
         input
             .take(max_bytes as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| "PDF 读取失败")?;
+            .map_err(|_| "文件读取失败")?;
         if bytes.len() > max_bytes {
-            return Err("所选 PDF 超出试验版大小限制".into());
+            return Err("所选文件超出大小限制".into());
         }
-        if !bytes.starts_with(b"%PDF-") {
-            return Err("所选文件不是有效的 PDF".into());
+        let valid = match kind {
+            InputKind::Pdf => FileFormat::Pdf.matches(&bytes),
+            InputKind::Image => [FileFormat::Png, FileFormat::Jpeg, FileFormat::Webp]
+                .iter()
+                .any(|format| format.matches(&bytes)),
+        };
+        if !valid {
+            return Err("文件内容与支持的格式不符".into());
         }
         Ok(Response::new(bytes))
     })
@@ -181,38 +222,44 @@ async fn read_pdf_input(
 }
 
 #[tauri::command]
-fn begin_pdf_output(
+fn begin_file_output(
     app: AppHandle,
     state: State<'_, OutputState>,
     total_bytes: usize,
+    format: FileFormat,
 ) -> Result<u64, String> {
     if !(5..=MAX_TOTAL_BYTES).contains(&total_bytes) {
-        return Err("PDF 输出超出试验版大小限制".into());
+        return Err("输出文件超出大小限制".into());
     }
     let cache = app.path().app_cache_dir().map_err(|_| "无法定位缓存目录")?;
     std::fs::create_dir_all(&cache).map_err(|_| "无法创建缓存目录")?;
     let file = tempfile::tempfile_in(cache).map_err(|_| "无法创建结果缓存")?;
     let id = state.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-    *state.pending.lock().map_err(|_| "结果缓存不可用")? = Some(PendingPdf {
+    let mut pending = state.pending.lock().map_err(|_| "结果缓存不可用")?;
+    if pending.is_some() {
+        return Err("另一项保存正在进行".into());
+    }
+    *pending = Some(PendingOutput {
         id,
         expected: total_bytes,
         written: 0,
+        format,
         file,
     });
     Ok(id)
 }
 
 #[tauri::command]
-fn append_pdf_output(
+fn append_file_output(
     state: State<'_, OutputState>,
     id: u64,
     offset: usize,
     encoded: String,
 ) -> Result<(), String> {
     if encoded.len() > MAX_CHUNK_BYTES.div_ceil(3) * 4 {
-        return Err("PDF 分块超出大小限制".into());
+        return Err("分块超出大小限制".into());
     }
-    let bytes = STANDARD.decode(encoded).map_err(|_| "无效的 PDF 分块")?;
+    let bytes = STANDARD.decode(encoded).map_err(|_| "无效的文件分块")?;
     let mut pending = state.pending.lock().map_err(|_| "结果缓存不可用")?;
     let output = pending
         .as_mut()
@@ -222,20 +269,20 @@ fn append_pdf_output(
         || bytes.len() > MAX_CHUNK_BYTES
         || offset != output.written
         || bytes.len() > output.expected - output.written
-        || (offset == 0 && !bytes.starts_with(b"%PDF-"))
+        || (offset == 0 && !output.format.matches(&bytes))
     {
-        return Err("PDF 输出数据无效或顺序错误".into());
+        return Err("输出数据无效或顺序错误".into());
     }
     output
         .file
         .write_all(&bytes)
-        .map_err(|_| "写入 PDF 缓存失败")?;
+        .map_err(|_| "写入文件缓存失败")?;
     output.written += bytes.len();
     Ok(())
 }
 
 #[tauri::command]
-fn abort_pdf_output(state: State<'_, OutputState>, id: u64) {
+fn abort_file_output(state: State<'_, OutputState>, id: u64) {
     if let Ok(mut pending) = state.pending.lock() {
         if pending.as_ref().is_some_and(|output| output.id == id) {
             *pending = None;
@@ -244,29 +291,35 @@ fn abort_pdf_output(state: State<'_, OutputState>, id: u64) {
 }
 
 #[tauri::command]
-async fn finish_pdf_output(
+async fn finish_file_output(
     app: AppHandle,
     state: State<'_, OutputState>,
     id: u64,
-    tool: PdfTool,
+    name: String,
 ) -> Result<bool, String> {
+    if !(1..=64).contains(&name.len())
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
+        return Err("无效的输出文件名".into());
+    }
     let mut output = {
         let mut pending = state.pending.lock().map_err(|_| "结果缓存不可用")?;
         if !pending
             .as_ref()
             .is_some_and(|output| output.id == id && output.written == output.expected)
         {
-            return Err("PDF 输出数据不完整".into());
+            return Err("输出数据不完整".into());
         }
         pending.take().ok_or("输出会话已失效")?
     };
     tauri::async_runtime::spawn_blocking(move || {
         output.file.rewind().map_err(|_| "无法读取结果缓存")?;
+        let (label, extension) = output.format.filter();
         let destination = app
             .dialog()
             .file()
-            .add_filter("PDF", &["pdf"])
-            .set_file_name(tool.output_name())
+            .add_filter(label, &[extension])
+            .set_file_name(format!("{name}.{extension}"))
             .blocking_save_file();
         let Some(destination) = destination else {
             return Ok(false);
@@ -280,7 +333,7 @@ async fn finish_pdf_output(
         let saved =
             std::io::copy(&mut output.file, &mut file).map_err(|_| "保存失败，请检查存储空间")?;
         if saved != output.expected as u64 {
-            return Err("PDF 保存内容不完整".into());
+            return Err("保存内容不完整".into());
         }
         file.flush().map_err(|_| "保存失败")?;
         Ok(true)
@@ -310,12 +363,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             runtime_probe,
             set_system_appearance,
-            pick_pdf_inputs,
-            read_pdf_input,
-            begin_pdf_output,
-            append_pdf_output,
-            abort_pdf_output,
-            finish_pdf_output
+            pick_file_inputs,
+            read_file_input,
+            begin_file_output,
+            append_file_output,
+            abort_file_output,
+            finish_file_output
         ])
         .run(tauri::generate_context!())
         .expect("error while running ToolKnit Android");

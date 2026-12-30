@@ -4,7 +4,7 @@ import { ArrowLeft, Clock3, LayoutGrid, Moon, Settings, Star, Sun } from 'lucide
 import { taskCenter } from '@toolknit-desktop/app/task-center.js';
 import { isNative, probeRuntime, setSystemAppearance } from './platform.js';
 import { icon, renderLibrary, tools } from './tool-library.js';
-import { createPdfTools } from './pdf-tools.js';
+import { createFileTools, fileModes } from './file-tools.js';
 import { renderTextTool } from './text-tools.js';
 import logo from './assets/toolknit-logo.png';
 import { version } from '../package.json';
@@ -34,7 +34,7 @@ root.innerHTML = `
     <a href="#settings" data-route="settings">${icon(Settings)}我的</a>
   </nav>`;
 const page = root.querySelector('#page');
-const pdfTools = createPdfTools(page, route);
+const fileTools = createFileTools(page, route);
 const back = root.querySelector('#back');
 const themeButton = root.querySelector('#theme');
 const toolFavorite = root.querySelector('#tool-favorite');
@@ -79,7 +79,8 @@ function render() {
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-  if (tool?.category === 'pdf') pdfTools.render(tool.id, tool.title);
+  fileTools.clearPreview();
+  if (tool && Object.hasOwn(fileModes, tool.id)) fileTools.render(tool.id, tool.title);
   else if (tool) renderTextTool(page, tool.id);
   else if (current === 'tasks') renderTasks();
   else if (current === 'settings') renderSettings();
@@ -122,7 +123,7 @@ probeRuntime().then(value => { runtime = value; if (route() === 'settings') rend
 if (isNative) {
   void onBackButtonPress(() => {
     if (route() !== 'home') location.hash = 'home';
-    else if (pdfTools.busy()) location.hash = 'tasks';
+    else if (fileTools.busy()) location.hash = 'tasks';
     else void exit(0);
   }).catch(() => { /* fall back to the system back behavior */ });
 }

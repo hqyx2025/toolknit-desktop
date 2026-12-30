@@ -2,6 +2,7 @@ import { PDFDocument } from 'pdf-lib';
 import { mergePdfPages, assertPdfMergeSelection } from '@toolknit-desktop/pdf-merge-core.js';
 import { rotatePdfPages } from '@toolknit-desktop/pdf-rotate-core.js';
 import { selectPdfSplitRange } from '@toolknit-desktop/features/pdf-split/selection.js';
+import { processImages } from './image-processing.js';
 
 const MAX_PAGES = 200;
 const MAX_BYTES = 32 * 1024 * 1024;
@@ -35,22 +36,28 @@ function pagesInRange(pages, range) {
   return selection.filter(page => page.selected);
 }
 
-self.onmessage = async ({ data: { tool, inputs, range, rotation } }) => {
+self.onmessage = async ({ data: { tool, kind, inputs, options } }) => {
   try {
     const totalBytes = inputs.reduce((sum, item) => sum + item.bytes.byteLength, 0);
-    if (totalBytes > MAX_BYTES) throw new Error('PDF 总大小超过 32 MiB');
+    if (totalBytes > MAX_BYTES) throw new Error('文件总大小超过 32 MiB');
+    if (kind === 'image') {
+      const result = await processImages(tool, inputs, options, progress => self.postMessage({ progress }));
+      if (result.bytes.byteLength > MAX_BYTES) throw new Error('输出超过 32 MiB，请降低尺寸或质量');
+      self.postMessage(result, [result.bytes.buffer]);
+      return;
+    }
     if (tool === 'pdf-merge') assertPdfMergeSelection(inputs, totalBytes);
     else if (inputs.length !== 1) throw new Error('请选择一个 PDF 文件');
 
     const pages = await readPages(inputs);
-    const selected = pagesInRange(pages, range);
+    const selected = pagesInRange(pages, options.range || '');
     let bytes;
     let pageCount = selected.length;
     if (tool === 'pdf-rotate') {
       const selectedIndices = new Set(selected.map(page => page.pageIndex));
       bytes = await rotatePdfPages({
         fileData: inputs[0].bytes,
-        pages: pages.map(page => ({ ...page, rotation: selectedIndices.has(page.pageIndex) ? rotation : 0 })),
+        pages: pages.map(page => ({ ...page, rotation: selectedIndices.has(page.pageIndex) ? Number(options.rotation) : 0 })),
         onProgress: ({ completed, total }) => self.postMessage({ progress: 35 + completed / total * 60 })
       });
       pageCount = pages.length;
@@ -58,7 +65,7 @@ self.onmessage = async ({ data: { tool, inputs, range, rotation } }) => {
       bytes = await mergePdfPages({ documents: inputs.map(item => ({ fileData: item.bytes })), pages: selected });
     }
     if (bytes.byteLength > MAX_BYTES) throw new Error('PDF 结果超过 32 MiB');
-    self.postMessage({ bytes, pageCount }, [bytes.buffer]);
+    self.postMessage({ bytes, pageCount, format: 'pdf' }, [bytes.buffer]);
   } catch (error) {
     self.postMessage({ error: String(error?.message || error) });
   }

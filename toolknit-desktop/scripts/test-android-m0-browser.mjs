@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { preview } from 'vite';
 import { chromium } from 'playwright';
 import { PDFDocument } from 'pdf-lib';
+import sharp from 'sharp';
 
 const output = resolve(process.env.TOOLKNIT_ANDROID_TEST_OUTPUT || 'tmp/test-runs/android-m0/browser');
 await mkdir(output, { recursive: true });
@@ -145,6 +146,61 @@ try {
   const rotated = await processPdf('PDF 旋转', '2', 'ToolKnit-rotated.pdf', '旋转完成，结果包含 2 页');
   assert.deepEqual(rotated.getPages().map(pdfPage => pdfPage.getRotation().angle), [0, 90]);
 
+  const images = [];
+  for (const [name, width, height, color] of [['测试横图.png', 320, 240, '#ff4422'], ['测试竖图.png', 160, 320, '#33aaff']]) {
+    const buffer = await sharp({ create: { width, height, channels: 3, background: color } }).png().toBuffer();
+    images.push({ name, mimeType: 'image/png', buffer });
+    await writeFile(resolve(output, name), buffer);
+  }
+  async function processImage(tool, sources, fileName, configure = async () => {}) {
+    await open(tool);
+    await page.locator('#file-input').setInputFiles(sources);
+    await page.getByText('已选择文件').waitFor();
+    await configure();
+    await page.locator('#merge').click();
+    await page.waitForFunction(() => !document.querySelector('#save').disabled, null, { timeout: 8000 }).catch(async error => {
+      throw new Error(`${tool}: ${await page.locator('#pdf-status').textContent()}`, { cause: error });
+    });
+    const pending = page.waitForEvent('download');
+    await page.locator('#save').click();
+    const download = await pending;
+    assert.equal(download.suggestedFilename(), fileName);
+    const path = resolve(output, fileName);
+    await download.saveAs(path);
+    return readFile(path);
+  }
+
+  const converted = await processImage('图片格式转换', images[0], 'ToolKnit-converted.jpg', () => page.locator('#option-format').selectOption('jpeg'));
+  assert.equal((await sharp(converted).metadata()).format, 'jpeg');
+  const compressed = await processImage('图片压缩', images[0], 'ToolKnit-compressed.webp', () => page.locator('#option-maxSide').fill('128'));
+  const compression = await sharp(compressed).metadata();
+  assert.deepEqual([compression.format, compression.width, compression.height], ['webp', 128, 96]);
+  const cropped = await processImage('图片裁剪', images[0], 'ToolKnit-cropped.png');
+  const crop = await sharp(cropped).metadata();
+  assert.deepEqual([crop.width, crop.height], [240, 240]);
+  const stitched = await processImage('长图拼接', images, 'ToolKnit-stitched.png', () => page.locator('#option-spacing').fill('8'));
+  const stitch = await sharp(stitched).metadata();
+  assert.deepEqual([stitch.width, stitch.height], [320, 888]);
+  const photosPdf = await processImage('图片转 PDF', images, 'ToolKnit-images.pdf', () => page.getByRole('button', { name: '上移文件' }).nth(1).click());
+  const photos = await PDFDocument.load(photosPdf);
+  assert.deepEqual(photos.getPages().map(pdfPage => pdfPage.getWidth() > pdfPage.getHeight()), [false, true]);
+  await page.screenshot({ path: resolve(output, 'image-to-pdf.png') });
+
+  await open('图片格式转换');
+  const oversized = Buffer.from(images[0].buffer);
+  oversized.writeUInt32BE(9000, 16);
+  await page.locator('#file-input').setInputFiles({ ...images[0], buffer: oversized });
+  await page.getByText('已选择文件').waitFor();
+  await page.locator('#merge').click();
+  await page.getByText(/图片超过 8192/).waitFor();
+  assert.equal(await page.locator('#save').isDisabled(), true);
+
+  await open('文本格式化');
+  await page.locator('#format-input').fill('甲\n乙\n甲');
+  await page.locator('#format-action').selectOption('removeDuplicateLines');
+  await page.getByRole('button', { name: '处理文本' }).click();
+  assert.equal(await page.locator('#format-output').inputValue(), '甲\n乙');
+
   await page.locator('[data-route="tasks"]').click();
   await page.getByText('已完成 · 100%').first().waitFor();
   await page.reload();
@@ -152,7 +208,7 @@ try {
   await page.locator('[data-route="settings"]').click();
   await page.getByText('运行环境：browser').waitFor();
   assert.deepEqual(errors, []);
-  console.log('Android browser checks passed: theme and navigation, text tools, generators, timestamp conversion, PDF merge/extract/rotate and durable task history.');
+  console.log('Android browser checks passed: text tools, PDF merge/extract/rotate, image conversion/compression/crop/stitch/PDF and durable task history.');
 } finally {
   await browser.close();
   await new Promise(resolve => server.httpServer.close(resolve));
