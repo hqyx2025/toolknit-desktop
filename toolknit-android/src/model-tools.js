@@ -1,5 +1,6 @@
 import { taskCenter } from '@toolknit-desktop/app/task-center.js';
 import { exportSubtitles, parseSubtitles } from '@toolknit-desktop/features/workbench/subtitle-core.js';
+import { simplifyChineseText } from '@toolknit-desktop/core/chinese-text.js';
 import { isNative, mobileWorkspace } from './platform.js';
 import { bindCopy, bindFilePicker, publishBytes, publishText } from './tool-ui.js';
 import { modelControls, bindModelControls } from './model-controls.js';
@@ -122,7 +123,7 @@ function renderSpeech(page, meeting) {
     <div id="speech-file"><button class="secondary">导入音视频文件</button><input type="file" hidden></div>
     <audio controls class="media-preview" hidden></audio>
     ${modelControls}
-    <label>语言<select id="speech-lang"><option value="">自动检测</option><option value="chinese">中文</option><option value="english">英语</option></select></label>
+    <label>语言<select id="speech-lang"><option value="">自动检测</option><option value="chinese">中文（简体结果）</option><option value="english">英语</option></select></label>
     <div class="actions"><button class="primary" id="speech-run" disabled>离线转写</button><button class="secondary" id="speech-cancel" disabled>取消</button></div>
     <p id="speech-status" class="status" role="status"></p>
     <label for="transcript">转写时间轴（SRT，可编辑）</label><textarea id="transcript" rows="11" maxlength="500000"></textarea>
@@ -268,11 +269,13 @@ function renderSpeech(page, meeting) {
       const { decodeMediaInput } = await import('./media-engine.js');
       const { pcm, duration } = await decodeMediaInput(input, signal, 16000, transcriptLimit);
       if (duration > transcriptLimit) throw new Error('当前一次可转写 3 分钟，请先剪辑所需片段');
+      const language = control('speech-lang').value;
       const raw = await runLocalModel('speech', pcm, signal, percent => {
         status.textContent = '正在离线转写…';
         task.progress(15 + percent * .8, status.textContent);
-      }, { language: control('speech-lang').value });
+      }, { language });
       const cues = cuesFromResult(raw, duration);
+      if (language === 'chinese') for (const cue of cues) cue.text = simplifyChineseText(cue.text);
       output.value = exportSubtitles(cues);
       if (meeting && isNative) await mobileWorkspace('write-private', { slot: 'meeting-transcript', value: output.value });
       status.textContent = `转写完成 · ${cues.length} 段`;

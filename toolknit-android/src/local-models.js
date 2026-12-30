@@ -85,7 +85,7 @@ export async function installModel(id, signal, progress) {
     const response = await fetch(url, { signal, credentials: 'omit', cache: 'no-store' });
     if (!response.ok || !response.body) throw new Error(`模型下载失败（HTTP ${response.status}）`);
     const reader = response.body.getReader();
-    const limit = size || 5 * 1024 * 1024;
+    const limit = size || (file === 'tokenizer.json' ? 10 : 1) * 1024 * 1024;
     const buffer = new Uint8Array(limit);
     let offset = 0;
     try {
