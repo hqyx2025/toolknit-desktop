@@ -35,6 +35,13 @@ self.onmessage = async ({ data: { tool, kind, inputs, options } }) => {
       self.postMessage(result, [result.bytes.buffer]);
       return;
     }
+    if (kind === 'pptx') {
+      const { processPresentation } = await import('./presentation-processing.js');
+      const result = await processPresentation(tool, inputs[0], options, progress => self.postMessage({ progress }));
+      if (result.bytes.byteLength > MAX_BYTES) throw new Error('PPTX 结果超过 32 MiB');
+      self.postMessage(result, [result.bytes.buffer]);
+      return;
+    }
     if (tool === 'pdf-merge') assertPdfMergeSelection(inputs, totalBytes);
     else if (inputs.length !== 1) throw new Error('请选择一个 PDF 文件');
 

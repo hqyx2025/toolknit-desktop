@@ -151,9 +151,25 @@ textarea { width: 100%; padding: 12px; color: var(--text); background: var(--can
 .teleprompter-viewport { flex: 1; overflow: auto; overscroll-behavior: contain; }
 .teleprompter-viewport p { margin: 25vh 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; }
 .teleprompter-viewport .mirrored { transform: scaleX(-1); }
+.logo-preview { width: min(100%, 320px); height: auto; align-self: center; border: 1px solid var(--border); border-radius: 8px; background: var(--canvas); }
+.workspace-results { display: grid; gap: 10px; }
+.workspace-results article { padding: 12px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
+.workspace-results article p { margin-block: 0 8px; white-space: pre-wrap; }
+#rename-preview-list { white-space: pre-wrap; overflow-wrap: anywhere; }
+.media-preview, .waveform { width: 100%; max-height: 350px; border-radius: 8px; }
+.waveform { border: 1px solid var(--border); cursor: crosshair; }
+.provider-form { display: grid; gap: 12px; padding-top: 12px; }
+.annotation-canvas { touch-action: none; }
+.studio-preview { overflow: auto; }
+.studio-preview canvas { display: block; width: 100%; height: auto; }
+#table-grid td { min-width: 98px; padding: 4px; }
+.background-preview { background: repeating-conic-gradient(#888 0 25%, #aaa 0 50%) 0 0 / 18px 18px; }
+.model-controls { border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+.camera-button { margin-inline-start: 8px; }
 #task-list, #page > h2 + .section { margin-top: 12px; }
 .task-row { margin-bottom: 12px; padding: 16px; }
 .task-row p { margin: 4px 0; }
+.task-tool-link { display: block; margin-top: 8px; text-decoration: underline; }
 
 .bottom { position: fixed; z-index: 1; inset: auto 0 0; display: flex; justify-content: center; padding: 4px 0 var(--bottom-padding); background: var(--surface); border-top: 1px solid var(--border); }
 .bottom a { display: flex; flex: 1; flex-direction: column; justify-content: center; align-items: center; gap: 4px; min-height: 48px; max-width: 220px; color: var(--muted); font-size: 12px; }

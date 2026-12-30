@@ -1,6 +1,6 @@
 {
   "name": "toolknit-android",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -12,8 +12,15 @@
     "android:build": "tauri android build --debug --target aarch64 --apk"
   },
   "dependencies": {
+    "@ffmpeg/core": "0.12.10",
+    "@ffmpeg/ffmpeg": "0.12.15",
+    "@huggingface/transformers": "3.8.1",
     "@tauri-apps/api": "2.12.3",
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
+    "docx": "9.12.0",
     "dompurify": "3.5.1",
+    "exceljs": "4.4.0",
     "fontkit": "2.0.4",
     "jszip": "3.10.1",
     "katex": "0.18.4",
@@ -21,10 +28,16 @@
     "mermaid": "12.2.0",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.2.108",
-    "pptxgenjs": "4.0.1"
+    "pptxgenjs": "4.0.1",
+    "tesseract.js": "6.0.1"
   },
   "overrides": {
-    "pptxgenjs": { "image-size": "2.1.0" }
+    "pptxgenjs": {
+      "image-size": "2.1.0"
+    },
+    "@huggingface/transformers": { "sharp": "0.35.5" },
+    "onnxruntime-node": { "tar": "8.2.3" },
+    "exceljs": { "unzipper": "0.12.5", "uuid": "11.1.1" }
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.11.2",

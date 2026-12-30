@@ -5,7 +5,7 @@ import {
   buildStandaloneMarkdownHtml, createMarkdownRenderer, markdownNeedsMath, stripMarkdownMetadata
 } from '@toolknit-desktop/features/markdown-editor/core.js';
 import { safeLivePreviewFragment } from '@toolknit-desktop/features/markdown-editor/preview-security.js';
-import { bindCopy, bindFilePicker, decodeText, publishText } from './tool-ui.js';
+import { bindCopy, bindFilePicker, decodeText, publishBytes, publishText } from './tool-ui.js';
 
 const DRAFT_KEY = 'toolknit.android.markdown';
 const textPicker = (id, label) => `<div id="${id}"><button type="button" class="secondary">${label}</button><input type="file" hidden></div>`;
@@ -151,30 +151,106 @@ function renderSubtitles(page) {
     <button class="primary">校验并转换</button><p class="status" role="status"></p>
     <label for="subtitle-result">预览结果</label><textarea id="subtitle-result" rows="8" readonly></textarea>
     <div class="actions"><button id="subtitle-copy" class="secondary" type="button">复制</button>
-    <button id="subtitle-save" class="secondary" type="button" disabled>保存字幕</button></div></form>`;
+    <button id="subtitle-save" class="secondary" type="button" disabled>保存字幕</button></div>
+    ${textPicker('pick-subtitle-video', '导入视频试听')}
+    <video class="media-preview" controls hidden></video>
+    <label id="cue-label" hidden>字幕选段<select id="cue-list"></select></label>
+    <div class="actions"><button id="subtitle-burn" type="button" class="secondary" disabled>烧录字幕并保存 MP4</button>
+    <button id="subtitle-cancel" type="button" class="secondary" disabled>取消烧录</button></div></form>`;
   const form = page.querySelector('form');
   const input = form.querySelector('#subtitle-source');
   const output = form.querySelector('#subtitle-result');
   const status = form.querySelector('.status');
   const format = form.querySelector('#subtitle-format');
   const save = form.querySelector('#subtitle-save');
-  function reset() { save.disabled = true; output.value = ''; status.textContent = ''; }
-  form.oninput = reset;
+  const video = form.querySelector('video');
+  const cueList = form.querySelector('#cue-list');
+  const burn = form.querySelector('#subtitle-burn');
+  const cancel = form.querySelector('#subtitle-cancel');
+  let source;
+  let sourceUrl;
+  let cues = [];
+  let active;
+  let stopAt;
+  function controls() { burn.disabled = !cues.length || !source || Boolean(active); }
+  function reset() {
+    save.disabled = true;
+    cues = [];
+    cueList.closest('label').hidden = true;
+    output.value = '';
+    status.textContent = '';
+    controls();
+  }
+  input.oninput = reset;
+  format.onchange = reset;
+  form.querySelector('#subtitle-offset').oninput = reset;
   importText(form.querySelector('#pick-subtitles'), input, status, '.srt,.vtt,text/plain', reset);
   form.onsubmit = event => {
     event.preventDefault();
     try {
       const parsed = parseSubtitles(input.value);
       if (!parsed.length) throw new Error('未找到可读取的字幕段');
-      const cues = shiftSubtitles(parsed, Number(form.querySelector('#subtitle-offset').value));
+      cues = shiftSubtitles(parsed, Number(form.querySelector('#subtitle-offset').value));
       const issues = subtitleIssues(cues).filter(Boolean);
       output.value = exportSubtitles(cues, format.value);
       status.textContent = `已处理 ${cues.length} 段${issues.length ? `，${issues.length} 处时间问题` : ''}`;
       save.disabled = false;
+      cueList.replaceChildren(new Option('选择要播放的字幕段', ''),
+        ...cues.map((cue, index) => new Option(`${index + 1} · ${cue.text.slice(0, 80)}`, String(index))));
+      cueList.closest('label').hidden = false;
+      controls();
     } catch (error) { reset(); status.textContent = error.message; }
   };
   bindCopy(form.querySelector('#subtitle-copy'), output, status);
   save.onclick = () => publishText(output.value, format.value, 'ToolKnit-subtitles', status);
+  bindFilePicker(form.querySelector('#pick-subtitle-video'), {
+    accept: 'video/*',
+    onFiles([file]) {
+      if (sourceUrl) URL.revokeObjectURL(sourceUrl);
+      source = file;
+      sourceUrl = URL.createObjectURL(new Blob([file.bytes]));
+      video.src = sourceUrl;
+      video.hidden = false;
+      controls();
+    },
+    onError: message => { status.textContent = message; }
+  });
+  cueList.onchange = () => {
+    if (!source || cueList.value === '' || !Number.isFinite(video.duration)) return;
+    const cue = cues[Number(cueList.value)];
+    video.currentTime = cue.start / 1000;
+    stopAt = cue.end / 1000;
+    void video.play().catch(() => { status.textContent = '设备无法预览此视频格式'; });
+  };
+  video.ontimeupdate = () => {
+    if (stopAt !== undefined && video.currentTime >= stopAt) { video.pause(); stopAt = undefined; }
+  };
+  cancel.onclick = () => active?.abort();
+  burn.onclick = async () => {
+    if (!source || !cues.length || active) return;
+    const controller = new AbortController();
+    active = controller;
+    controls();
+    cancel.disabled = false;
+    status.textContent = '正在加载离线编码器…';
+    try {
+      const { burnSubtitles } = await import('./media-engine.js');
+      const bytes = await burnSubtitles(source, exportSubtitles(cues), controller.signal, percent => {
+        status.textContent = `正在烧录 ${Math.round(percent)}%`;
+      });
+      await publishBytes(bytes, 'mp4', 'ToolKnit-subtitled', status);
+    } catch (error) { status.textContent = controller.signal.aborted ? '已取消烧录' : String(error?.message || error); }
+    finally { active = null; cancel.disabled = true; controls(); }
+  };
+  const observer = new MutationObserver(() => {
+    if (!form.isConnected) {
+      observer.disconnect();
+      active?.abort();
+      video.pause();
+      if (sourceUrl) URL.revokeObjectURL(sourceUrl);
+    }
+  });
+  observer.observe(page, { childList: true });
 }
 
 export const documentTools = {

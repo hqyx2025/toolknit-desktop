@@ -67,6 +67,10 @@ enum FileFormat {
     Gif,
     Wav,
     Webm,
+    Mp3,
+    M4a,
+    Mp4,
+    Flac,
 }
 
 impl FileFormat {
@@ -90,6 +94,10 @@ impl FileFormat {
             Self::Gif => ("GIF", "gif"),
             Self::Wav => ("WAV", "wav"),
             Self::Webm => ("WebM", "webm"),
+            Self::Mp3 => ("MP3", "mp3"),
+            Self::M4a => ("M4A", "m4a"),
+            Self::Mp4 => ("MP4", "mp4"),
+            Self::Flac => ("FLAC", "flac"),
         }
     }
 
@@ -104,6 +112,9 @@ impl FileFormat {
             Self::Gif => bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a"),
             Self::Wav => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE"),
             Self::Webm => bytes.starts_with(b"\x1a\x45\xdf\xa3"),
+            Self::Mp3 => bytes.starts_with(b"ID3") || (bytes.first() == Some(&0xff) && bytes.get(1).is_some_and(|b| b & 0xe0 == 0xe0)),
+            Self::M4a | Self::Mp4 => bytes.get(4..8) == Some(b"ftyp"),
+            Self::Flac => bytes.starts_with(b"fLaC"),
         }
     }
 
@@ -116,6 +127,9 @@ impl FileFormat {
             Self::Webp | Self::Wav => 12,
             Self::Zip | Self::Pptx | Self::Xlsx | Self::Docx | Self::Webm => 4,
             Self::Gif => 6,
+            Self::Mp3 => 3,
+            Self::M4a | Self::Mp4 => 8,
+            Self::Flac => 4,
         }
     }
 }
@@ -177,6 +191,42 @@ async fn set_system_appearance(app: AppHandle, light: bool) -> Result<(), String
     {
         let _ = (app, light);
         Ok(())
+    }
+}
+
+#[cfg(target_os = "android")]
+struct WorkspaceHandle(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[tauri::command]
+async fn mobile_workspace(app: AppHandle, operation: String, payload: String) -> Result<String, String> {
+    if payload.len() > 4 * 1024 * 1024 {
+        return Err("工作区数据超出大小限制".into());
+    }
+    #[cfg(target_os = "android")]
+    {
+        #[derive(Serialize)]
+        struct WorkspaceRequest {
+            operation: String,
+            payload: String,
+        }
+        #[derive(Deserialize)]
+        struct WorkspaceResult {
+            value: String,
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            app.state::<WorkspaceHandle>()
+                .0
+                .run_mobile_plugin::<WorkspaceResult>("request", WorkspaceRequest { operation, payload })
+                .map(|result| result.value)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|_| "工作区操作已中断")?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, operation, payload);
+        Err("工作区需要 Android 系统授权".into())
     }
 }
 
@@ -405,6 +455,17 @@ pub fn run() {
             })
             .build(),
     );
+    #[cfg(target_os = "android")]
+    let app = app.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("workspace")
+            .setup(|app, api| {
+                app.manage(WorkspaceHandle(
+                    api.register_android_plugin("com.toolknit.android", "WorkspacePlugin")?,
+                ));
+                Ok(())
+            })
+            .build(),
+    );
     app.plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(InputSelection::default())
@@ -412,6 +473,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             runtime_probe,
             set_system_appearance,
+            mobile_workspace,
             pick_file_inputs,
             read_file_input,
             begin_file_output,

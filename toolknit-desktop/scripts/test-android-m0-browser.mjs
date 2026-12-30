@@ -291,6 +291,7 @@ try {
 
   async function route(id, selector) {
     await page.evaluate(id => { location.hash = id; }, id);
+    await page.locator(`#page[data-route="${id}"]`).waitFor();
     await page.locator(selector).waitFor({ state: 'attached' });
   }
 
@@ -426,6 +427,151 @@ try {
   assert.deepEqual([iconImage.width, iconImage.height], [512, 512]);
   assert.ok(icons.file('favicon.ico'));
 
+  // Every planned Android ID routes to a real view. The launcher and task
+  // center live in the main navigation and do not use tool cards.
+  const plan = await readFile('../docs/ANDROID_APP_IMPLEMENTATION.zh-CN.md', 'utf8');
+  const stages = plan.slice(plan.indexOf('### M1 基础工具与导航'), plan.indexOf('### M5 复杂引擎'));
+  const plannedIds = [...stages.matchAll(/^\| ☐ \| [^|]+ `([^`]+)`/gm)].map(match => match[1]);
+  assert.equal(new Set(plannedIds).size, 71);
+  await page.locator('[data-route="home"]').click();
+  await page.locator('#tools').waitFor();
+  const cards = await page.locator('#tools a').evaluateAll(links => links.map(link => link.hash.slice(1)));
+  assert.deepEqual(cards.sort(), plannedIds.filter(id => id !== 'quick-launcher' && id !== 'task-center').sort());
+  for (const id of cards) {
+    await route(id, '#title');
+    await page.waitForFunction(() => document.querySelector('#page').children.length > 0, undefined, { timeout: 15000 });
+    assert.doesNotMatch(await page.locator('#page').textContent(), /工具加载失败/);
+  }
+  await page.locator('[data-route="home"]').click();
+  await page.getByRole('searchbox').fill('example.png');
+  await page.locator('#tools a[href="#image-convert"]').waitFor();
+
+  const pptFile = { name: 'slides.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    buffer: await ppt.generateAsync({ type: 'nodebuffer' }) };
+  await route('ppt-images', '#file-input');
+  await page.locator('#file-input').setInputFiles(pptFile);
+  await page.locator('#merge').click();
+  await page.getByText(/已提取 \d+ 张图片/).waitFor();
+  const extractedImages = await JSZip.loadAsync(await outputFile('ToolKnit-slides-images.zip'));
+  assert.ok(extractedImages.file('image-001.jpg') || extractedImages.file('image-001.jpeg'));
+  await route('ppt-compress', '#file-input');
+  await page.locator('#file-input').setInputFiles(pptFile);
+  await page.locator('#merge').click();
+  await page.getByText(/2 页 · (已保留原始文件大小|缩小 \d+%)/).waitFor();
+  const compact = await JSZip.loadAsync(await outputFile('ToolKnit-slides-compact.pptx'));
+  assert.ok(compact.file('ppt/slides/slide2.xml'));
+
+  await route('tool-workflows', '#workflow');
+  await page.locator('#workflow-picker input').setInputFiles(images[0]);
+  await page.locator('#workflow-run').click();
+  await page.getByText('串联已完成').waitFor();
+  const workflowDownload = page.waitForEvent('download');
+  await page.locator('#workflow-save').click();
+  const workflow = await PDFDocument.load(await readFile(await (await workflowDownload).path()));
+  assert.equal(workflow.getPageCount(), 1);
+
+  await route('pdf-editor', '#studio-new');
+  await page.locator('#studio-new').click();
+  await page.locator('#studio-blank').click();
+  await page.getByText('第 2 / 2 页').waitFor();
+  await page.locator('#studio-undo').click();
+  await page.getByText('第 1 / 1 页').waitFor();
+  await page.locator('#studio-redo').click();
+  await page.getByText('第 2 / 2 页').waitFor();
+  const editedDownload = page.waitForEvent('download');
+  await page.locator('#studio-save').click();
+  assert.equal((await PDFDocument.load(await readFile(await (await editedDownload).path()))).getPageCount(), 2);
+
+  await route('pdf-redact', '#studio-picker');
+  await page.locator('#studio-picker input').setInputFiles(fixtures[0]);
+  await page.locator('.studio-preview canvas').waitFor();
+  const canvas = await page.locator('.studio-preview canvas').boundingBox();
+  await page.mouse.move(canvas.x + canvas.width * .2, canvas.y + canvas.height * .12);
+  await page.mouse.down();
+  await page.mouse.move(canvas.x + canvas.width * .65, canvas.y + canvas.height * .24, { steps: 3 });
+  await page.mouse.up();
+  const redactedDownload = page.waitForEvent('download');
+  await page.locator('#studio-save').click();
+  const redacted = await readFile(await (await redactedDownload).path());
+  assert.equal((await PDFDocument.load(redacted)).getPageCount(), 2);
+
+  await route('logo-design', '#logo-png');
+  await page.locator('[name=title]').fill('移动');
+  const logoDownload = page.waitForEvent('download');
+  await page.locator('#logo-png').click();
+  const logoImage = await sharp(await readFile(await (await logoDownload).path())).metadata();
+  assert.deepEqual([logoImage.width, logoImage.height, logoImage.hasAlpha], [512, 512, true]);
+
+  await route('clipboard-history', '#snippet');
+  await page.locator('#snippet').fill('中文常用语');
+  await page.locator('#clipboard-save').click();
+  await page.locator('.workspace-results').getByText('中文常用语').waitFor();
+  await page.getByRole('button', { name: '收藏', exact: true }).click();
+  await page.locator('#only-favorites').check();
+  await page.locator('.workspace-results').getByText('中文常用语').waitFor();
+
+  await route('ai-doc', '#ai-output');
+  await page.locator('#ai-output').fill('# 安卓迁移\n\n正文');
+  const docxDownload = page.waitForEvent('download');
+  await page.locator('#ai-export').click();
+  const docx = await JSZip.loadAsync(await readFile(await (await docxDownload).path()));
+  assert.match(await docx.file('word/document.xml').async('string'), /安卓迁移/);
+  await route('ai-table', '#ai-output');
+  await page.locator('#ai-output').fill(JSON.stringify({ ready: true, columns: [{ key: 'a', label: '名称' }], rows: [['安卓']] }));
+  const xlsxDownload = page.waitForEvent('download');
+  await page.locator('#ai-export').click();
+  const xlsx = await JSZip.loadAsync(await readFile(await (await xlsxDownload).path()));
+  assert.ok(xlsx.file('xl/worksheets/sheet1.xml'));
+
+  const fixturePng = await sharp(Buffer.from('<svg width="760" height="220"><rect width="760" height="220" fill="white"/><text x="32" y="132" font-size="60" font-family="sans-serif" fill="black">TOOLKNIT TEST 123</text></svg>')).png().toBuffer();
+  await route('ocr-editor', '#capture-picker');
+  await page.locator('#capture-picker input').setInputFiles({ name: 'ocr.png', mimeType: 'image/png', buffer: fixturePng });
+  await page.locator('#ocr-language').selectOption('eng');
+  await page.locator('#capture-run').click();
+  await page.getByText(/识别完成 · \d+ 行/).waitFor({ timeout: 60000 });
+  assert.match(await page.locator('#capture-output').inputValue(), /TOOLKNIT TEST 123/i);
+  await page.locator('#ocr-replacement').fill('TOOLKNIT EDITED');
+  await page.locator('#apply-ocr-edit').click();
+  assert.match(await page.locator('#capture-output').inputValue(), /TOOLKNIT EDITED/);
+  const searchableDownload = page.waitForEvent('download');
+  await page.locator('#save-searchable').click();
+  const searchableFile = await searchableDownload.catch(async error => {
+    throw new Error(`Searchable PDF: ${await page.locator('.status').textContent()}`, { cause: error });
+  });
+  const searchable = await readFile(await searchableFile.path());
+  assert.equal((await PDFDocument.load(searchable)).getPageCount(), 1);
+
+  const rate = 8000;
+  const wave = Buffer.alloc(44 + rate * 2 * 3);
+  wave.write('RIFF', 0);
+  wave.writeUInt32LE(wave.length - 8, 4);
+  wave.write('WAVEfmt ', 8);
+  wave.writeUInt32LE(16, 16);
+  wave.writeUInt16LE(1, 20);
+  wave.writeUInt16LE(1, 22);
+  wave.writeUInt32LE(rate, 24);
+  wave.writeUInt32LE(rate * 2, 28);
+  wave.writeUInt16LE(2, 32);
+  wave.writeUInt16LE(16, 34);
+  wave.write('data', 36);
+  wave.writeUInt32LE(wave.length - 44, 40);
+  for (let i = 0; i < rate * 3; i++) wave.writeInt16LE(Math.round(Math.sin(i * Math.PI * 2 * 440 / rate) * 5000), 44 + i * 2);
+  await route('audio-clip', '#media-picker');
+  await page.locator('#media-picker input').setInputFiles({ name: 'signal.wav', mimeType: 'audio/wav', buffer: wave });
+  await page.locator('[name=start]').fill('0.5');
+  await page.locator('[name=end]').fill('1.5');
+  await page.locator('[name=rate]').selectOption('16000');
+  await page.locator('#media-run').click();
+  await page.getByText('完成 1/1 项').waitFor({ timeout: 60000 }).catch(async error => {
+    throw new Error(`Media status: ${await page.locator('.status').textContent()}. Errors: ${errors.join(', ')}`, { cause: error });
+  });
+  const clipDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: '保存结果' }).click();
+  const clip = await readFile(await (await clipDownload).path());
+  assert.equal(clip.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(clip.readUInt32LE(24), 16000);
+  assert.ok(clip.length >= 32044 && clip.length < 32400);
+
   await page.locator('[data-route="tasks"]').click();
   await page.getByText('已完成 · 100%').first().waitFor();
   await page.reload();
@@ -433,7 +579,7 @@ try {
   await page.locator('[data-route="settings"]').click();
   await page.getByText('运行环境：browser').waitFor();
   assert.deepEqual(errors, []);
-  console.log('Android browser checks passed: PDF merge/extract/rotate/crop/page numbers/text and raster, image workflows and text tools.');
+  console.log('Android browser checks passed: 71 IDs, text and calculations, image/OCR, PDF and PPTX, DOCX/XLSX, workflows and offline WAV clipping.');
 } finally {
   await browser.close();
   await new Promise(resolve => server.httpServer.close(resolve));

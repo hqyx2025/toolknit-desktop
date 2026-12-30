@@ -1,4 +1,4 @@
-import { isNative, pickNativeFiles, readBrowserFiles, saveFile } from './platform.js';
+import { capturePhoto, isNative, pickNativeFiles, readBrowserFiles, saveFile } from './platform.js';
 
 export const encodeText = value => new TextEncoder().encode(value);
 export const decodeText = bytes => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -6,10 +6,12 @@ export const decodeText = bytes => new TextDecoder('utf-8', { fatal: true }).dec
 export function bindFilePicker(root, { kind = 'any', accept = '', multiple = false, onFiles, onError }) {
   const button = root.querySelector('button');
   const input = root.querySelector('input[type=file]');
+  let camera = root.querySelector('.camera-button');
   input.accept = accept;
   input.multiple = multiple;
   async function read(picker) {
     button.disabled = true;
+    if (camera) camera.disabled = true;
     try {
       const files = await picker();
       if (files.length && root.isConnected) await onFiles(files);
@@ -17,11 +19,23 @@ export function bindFilePicker(root, { kind = 'any', accept = '', multiple = fal
       if (root.isConnected) onError(String(error?.message || error));
     } finally {
       button.disabled = false;
+      if (camera) camera.disabled = false;
       input.value = '';
     }
   }
   button.onclick = () => isNative ? read(() => pickNativeFiles(kind, multiple)) : input.click();
   input.onchange = () => read(() => readBrowserFiles(input.files));
+  if (isNative && kind === 'image') {
+    if (!camera) {
+      camera = document.createElement('button');
+      camera.className = 'secondary camera-button';
+      camera.type = 'button';
+      camera.textContent = '拍照导入';
+      root.append(camera);
+    }
+    camera.hidden = false;
+    camera.onclick = () => read(capturePhoto);
+  } else if (camera) camera.hidden = true;
 }
 
 export function bindCopy(button, source, status) {

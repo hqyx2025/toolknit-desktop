@@ -1,6 +1,6 @@
 import { Upload } from 'lucide';
 import { taskCenter } from '@toolknit-desktop/app/task-center.js';
-import { fileBlob, isNative, pickNativeFiles, readBrowserFiles, saveFile } from './platform.js';
+import { capturePhoto, fileBlob, isNative, pickNativeFiles, readBrowserFiles, saveFile } from './platform.js';
 import { icon } from './tool-library.js';
 
 const select = (key, label, choices) => ({ key, label, choices, value: choices[0][0] });
@@ -20,6 +20,10 @@ export const fileModes = {
   'pdf-to-scan': { description: '把选中页面栅格化为彩色或灰度 PDF。', action: '生成扫描件', name: 'scan', reader: true, fields: [range, select('dpi', '分辨率', [['150', '150 DPI'], ['100', '100 DPI'], ['220', '220 DPI']]), select('color', '颜色', [['color', '彩色'], ['gray', '灰度']])] },
   'pdf-to-ppt': { description: '将选中页面以整页图像放入 PPTX 幻灯片。', action: '生成 PPTX', name: 'slides', reader: true, output: 'PPTX', fields: [range, select('dpi', '分辨率', [['150', '150 DPI'], ['100', '100 DPI'], ['220', '220 DPI']])] },
   'pdf-compress': { description: '重新压缩 PDF 的对象结构，保留可选文字和原始页面。', action: '压缩', name: 'compact' },
+  'ppt-images': { kind: 'pptx', description: '从 PPTX 提取图片，按顺序打包保存。', action: '提取图片', name: 'slides-images',
+    output: 'ZIP', fields: [{ ...range, hint: '例如 1,3-5' }, select('duplicates', '重复图片', [['skip', '合并重复图'], ['keep', '保留重复图']])] },
+  'ppt-compress': { kind: 'pptx', description: '压缩幻灯片中的图片与重复资源，保留页面和文字。', action: '压缩', name: 'slides-compact',
+    output: 'PPTX', fields: [select('level', '压缩等级', [['medium', '平衡'], ['low', '轻量'], ['high', '高压缩']])] },
   'image-to-pdf': { kind: 'image', description: '将图片按列表顺序逐张放到 PDF 页面。', action: '转换', name: 'images', multiple: true, fields: [select('paper', '纸张', [['a4', 'A4（自动方向）'], ['original', '按原图尺寸']])] },
   'image-convert': { kind: 'image', description: '在 JPEG、PNG 或 WebP 间转换，多张图片打包为 ZIP。', action: '转换', name: 'converted', multiple: true, fields: [format] },
   'image-compress': { kind: 'image', description: '调整图片质量和最长边，多张图片打包为 ZIP。', action: '压缩', name: 'compressed', multiple: true, fields: [select('format', '输出格式', [['webp', 'WebP'], ['jpeg', 'JPEG']]), number('quality', '质量（%）', 10, 95, 75), number('maxSide', '最长边（像素）', 128, 8192, 1920)] },
@@ -59,7 +63,7 @@ export function createFileTools(page, route) {
     if (states.has(current)) render(current);
   }
 
-  async function choose(state, picker) {
+  async function choose(state, picker, append = false) {
     if (active) return;
     active = state;
     state.status = '正在读取文件…';
@@ -67,7 +71,11 @@ export function createFileTools(page, route) {
     try {
       const inputs = await picker();
       if (inputs.length) {
-        state.inputs = inputs;
+        const selected = append ? [...state.inputs, ...inputs] : inputs;
+        if (selected.length > 10 || selected.reduce((sum, file) => sum + file.bytes.length, 0) > 32 * 1024 * 1024) {
+          throw new Error('合计最多 10 个文件、32 MiB');
+        }
+        state.inputs = selected;
         state.bytes = null;
         state.status = '已选择文件';
       } else state.status = '已取消选择';
@@ -168,11 +176,13 @@ export function createFileTools(page, route) {
     if (!states.has(id)) states.set(id, { id, title, inputs: [], options: Object.fromEntries(fields.map(field => [field.key, field.value])), status: '', bytes: null, cancel: null });
     const state = states.get(id);
     const image = mode.kind === 'image';
+    const ppt = mode.kind === 'pptx';
     const label = outputLabel(id, mode, state.bytes ? state.format : null);
     page.innerHTML = `<div class="tool-intro"><p>${mode.description}</p></div>
       <div class="upload-panel"><span class="upload-icon">${icon(Upload)}</span>
-      <button id="pick" class="primary">选择${image ? '图片' : ' PDF 文件'}</button><input id="file-input" type="file" accept="${image ? 'image/jpeg,image/png,image/webp' : 'application/pdf,.pdf'}" ${mode.multiple ? 'multiple' : ''} hidden>
-      <p class="muted">${mode.multiple ? '最多 10 个文件、共' : '1 个文件，最多'} 32 MiB${image ? ' · JPEG、PNG、WebP' : '、200 页'}</p></div>
+      <button id="pick" class="primary">选择${image ? '图片' : ppt ? ' PPTX 文件' : ' PDF 文件'}</button><input id="file-input" type="file" accept="${image ? 'image/jpeg,image/png,image/webp' : ppt ? '.pptx' : 'application/pdf,.pdf'}" ${mode.multiple ? 'multiple' : ''} hidden>
+      ${image && isNative ? '<button id="capture-photo" class="secondary" type="button">拍照导入</button>' : ''}
+      <p class="muted">${mode.multiple ? '最多 10 个文件、共' : '1 个文件，最多'} 32 MiB${image ? ' · JPEG、PNG、WebP' : ppt ? '' : '、200 页'}</p></div>
       <form class="section pdf-workspace"><ol id="inputs" class="file-list"></ol>
       ${mode.sample ? '<canvas class="touch-image" aria-label="点按原图取色" hidden></canvas>' : ''}${fields.map(renderField).join('')}
       <p id="pdf-status" role="status" class="status"></p>
@@ -189,7 +199,12 @@ export function createFileTools(page, route) {
     const pick = page.querySelector('#pick');
     status.textContent = active && active !== state ? '另一项文件操作正在进行' : state.status;
     pick.disabled = Boolean(active);
-    pick.onclick = () => isNative ? choose(state, () => pickNativeFiles(mode.kind || 'pdf', Boolean(mode.multiple))) : fileInput.click();
+    pick.onclick = () => isNative ? choose(state, () => pickNativeFiles(ppt ? 'any' : mode.kind || 'pdf', Boolean(mode.multiple))) : fileInput.click();
+    const camera = page.querySelector('#capture-photo');
+    if (camera) {
+      camera.disabled = Boolean(active);
+      camera.onclick = () => choose(state, capturePhoto, mode.multiple);
+    }
     fileInput.onchange = () => { const files = Array.from(fileInput.files); void choose(state, () => readBrowserFiles(files)); };
     for (const [index, input] of state.inputs.entries()) {
       const item = document.createElement('li');
@@ -289,5 +304,13 @@ export function createFileTools(page, route) {
     save.onclick = () => publish(state, mode);
   }
 
-  return { render, clearPreview, busy: () => Boolean(active) };
+  function acceptShared(id, title, inputs) {
+    if (active) throw new Error('当前有文件任务正在处理');
+    const mode = fileModes[id];
+    if (!mode || (!mode.multiple && inputs.length !== 1)) throw new Error('该工具仅支持单文件导入');
+    const options = Object.fromEntries((mode.fields || []).map(field => [field.key, field.value]));
+    states.set(id, { id, title, inputs, options, status: '已导入共享文件', bytes: null, cancel: null });
+  }
+
+  return { render, clearPreview, acceptShared, busy: () => Boolean(active) };
 }

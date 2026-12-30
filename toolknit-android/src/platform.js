@@ -21,7 +21,11 @@ const formats = {
   docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', extension: 'docx' },
   gif: { mime: 'image/gif', extension: 'gif' },
   wav: { mime: 'audio/wav', extension: 'wav' },
-  webm: { mime: 'video/webm', extension: 'webm' }
+  webm: { mime: 'video/webm', extension: 'webm' },
+  mp3: { mime: 'audio/mpeg', extension: 'mp3' },
+  m4a: { mime: 'audio/mp4', extension: 'm4a' },
+  mp4: { mime: 'video/mp4', extension: 'mp4' },
+  flac: { mime: 'audio/flac', extension: 'flac' }
 };
 
 export async function probeRuntime() {
@@ -32,6 +36,26 @@ export function setSystemAppearance(light) {
   if (isNative) void invoke('set_system_appearance', { light }).catch(() => {});
 }
 
+export async function mobileWorkspace(operation, payload = {}) {
+  const result = await invoke('mobile_workspace', { operation, payload: JSON.stringify(payload) });
+  return JSON.parse(result).data;
+}
+
+export async function capturePhoto() {
+  let result;
+  try {
+    result = await mobileWorkspace('camera-start');
+    if (!result.bytes) return [];
+    const bytes = new Uint8Array(result.bytes);
+    for (let offset = 0; offset < bytes.length; offset += 512 * 1024) {
+      const chunk = atob(await mobileWorkspace('camera-read', { offset }));
+      for (let i = 0; i < chunk.length; i++) bytes[offset + i] = chunk.charCodeAt(i);
+    }
+    return [{ name: `ToolKnit-photo-${Date.now()}.jpg`, bytes }];
+  } finally {
+    await mobileWorkspace('camera-clear').catch(() => {});
+  }
+}
 export async function pickNativeFiles(kind, multiple) {
   const selected = await invoke('pick_file_inputs', { kind, multiple });
   let remaining = MAX_FILE_BYTES;
