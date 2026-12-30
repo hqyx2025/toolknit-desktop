@@ -6,12 +6,18 @@ import { isNative, probeRuntime, setSystemAppearance } from './platform.js';
 import { icon, renderLibrary, tools } from './tool-library.js';
 import { createFileTools, fileModes } from './file-tools.js';
 import { renderTextTool } from './text-tools.js';
+import { calculatorTools } from './calculator-tools.js';
+import { developerTools } from './developer-tools.js';
+import { colorTools } from './color-tools.js';
+import { renderTeleprompter } from './teleprompter.js';
 import logo from './assets/toolknit-logo.png';
 import { version } from '../package.json';
 
 const root = document.querySelector('#app');
 document.documentElement.classList.toggle('native', isNative);
 const stateLabels = { running: '运行中', queued: '排队中', cancelling: '正在取消', cancelled: '已取消', succeeded: '已完成', failed: '失败', interrupted: '已中断' };
+const toolViews = { ...calculatorTools, ...developerTools, ...colorTools, teleprompter: renderTeleprompter };
+const documentToolIds = new Set(['markdown-editor', 'document-compare', 'subtitle-workbench']);
 let runtime = '检测中';
 let favorites = [];
 let theme = 'dark';
@@ -81,6 +87,13 @@ function render() {
   });
   fileTools.clearPreview();
   if (tool && Object.hasOwn(fileModes, tool.id)) fileTools.render(tool.id, tool.title);
+  else if (tool && Object.hasOwn(toolViews, tool.id)) toolViews[tool.id](page);
+  else if (tool && documentToolIds.has(tool.id)) {
+    page.textContent = '正在加载工具…';
+    void import('./document-tools.js').then(({ documentTools }) => {
+      if (route() === current) documentTools[tool.id](page);
+    }).catch(() => { if (route() === current) page.textContent = '工具加载失败，请返回后重试'; });
+  }
   else if (tool) renderTextTool(page, tool.id);
   else if (current === 'tasks') renderTasks();
   else if (current === 'settings') renderSettings();

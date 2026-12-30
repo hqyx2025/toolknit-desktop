@@ -43,6 +43,7 @@ struct SelectedInput {
 enum InputKind {
     Pdf,
     Image,
+    Any,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -54,6 +55,18 @@ enum FileFormat {
     Webp,
     Text,
     Markdown,
+    Csv,
+    Html,
+    Srt,
+    Vtt,
+    Svg,
+    Zip,
+    Pptx,
+    Xlsx,
+    Docx,
+    Gif,
+    Wav,
+    Webm,
 }
 
 impl FileFormat {
@@ -65,6 +78,18 @@ impl FileFormat {
             Self::Webp => ("WebP", "webp"),
             Self::Text => ("Text", "txt"),
             Self::Markdown => ("Markdown", "md"),
+            Self::Csv => ("CSV", "csv"),
+            Self::Html => ("HTML", "html"),
+            Self::Srt => ("SubRip", "srt"),
+            Self::Vtt => ("WebVTT", "vtt"),
+            Self::Svg => ("SVG", "svg"),
+            Self::Zip => ("ZIP", "zip"),
+            Self::Pptx => ("PowerPoint", "pptx"),
+            Self::Xlsx => ("Excel", "xlsx"),
+            Self::Docx => ("Word", "docx"),
+            Self::Gif => ("GIF", "gif"),
+            Self::Wav => ("WAV", "wav"),
+            Self::Webm => ("WebM", "webm"),
         }
     }
 
@@ -74,17 +99,23 @@ impl FileFormat {
             Self::Png => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
             Self::Jpeg => bytes.starts_with(b"\xff\xd8\xff"),
             Self::Webp => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-            Self::Text | Self::Markdown => !bytes.contains(&0),
+            Self::Text | Self::Markdown | Self::Csv | Self::Html | Self::Srt | Self::Vtt | Self::Svg => !bytes.contains(&0),
+            Self::Zip | Self::Pptx | Self::Xlsx | Self::Docx => bytes.starts_with(b"PK\x03\x04"),
+            Self::Gif => bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a"),
+            Self::Wav => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE"),
+            Self::Webm => bytes.starts_with(b"\x1a\x45\xdf\xa3"),
         }
     }
 
     fn minimum_size(self) -> usize {
         match self {
-            Self::Text | Self::Markdown => 1,
+            Self::Text | Self::Markdown | Self::Csv | Self::Html | Self::Srt | Self::Vtt | Self::Svg => 1,
             Self::Pdf => 5,
             Self::Png => 8,
             Self::Jpeg => 3,
-            Self::Webp => 12,
+            Self::Webp | Self::Wav => 12,
+            Self::Zip | Self::Pptx | Self::Xlsx | Self::Docx | Self::Webm => 4,
+            Self::Gif => 6,
         }
     }
 }
@@ -102,8 +133,8 @@ fn input_name(file: &FilePath, index: usize, kind: &InputKind) -> String {
                 let decoded = percent_encoding::percent_decode_str(part).decode_utf8_lossy();
                 let name = decoded.rsplit('/').next()?;
                 let suffix = name.rsplit_once('.')?.1.to_ascii_lowercase();
-                ["pdf", "png", "jpg", "jpeg", "webp"]
-                    .contains(&suffix.as_str())
+                (matches!(kind, InputKind::Any)
+                    || ["pdf", "png", "jpg", "jpeg", "webp"].contains(&suffix.as_str()))
                     .then(|| name.to_owned())
             }),
     };
@@ -113,6 +144,7 @@ fn input_name(file: &FilePath, index: usize, kind: &InputKind) -> String {
             match kind {
                 InputKind::Pdf => "PDF",
                 InputKind::Image => "图片",
+                InputKind::Any => "文件",
             },
             index + 1
         )
@@ -159,6 +191,7 @@ async fn pick_file_inputs(
     let dialog = match kind {
         InputKind::Pdf => dialog.add_filter("PDF", &["pdf"]),
         InputKind::Image => dialog.add_filter("图片", &["png", "jpg", "jpeg", "webp"]),
+        InputKind::Any => dialog,
     };
     let files = tauri::async_runtime::spawn_blocking(move || {
         if multiple {
@@ -226,6 +259,7 @@ async fn read_file_input(
             InputKind::Image => [FileFormat::Png, FileFormat::Jpeg, FileFormat::Webp]
                 .iter()
                 .any(|format| format.matches(&bytes)),
+            InputKind::Any => true,
         };
         if !valid {
             return Err("文件内容与支持的格式不符".into());

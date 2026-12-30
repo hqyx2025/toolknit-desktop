@@ -1,6 +1,6 @@
 {
   "name": "toolknit-android",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -13,10 +13,18 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.3",
+    "dompurify": "3.5.1",
     "fontkit": "2.0.4",
+    "jszip": "3.10.1",
+    "katex": "0.18.4",
     "lucide": "0.469.0",
+    "mermaid": "12.2.0",
     "pdf-lib": "1.17.1",
-    "pdfjs-dist": "6.2.108"
+    "pdfjs-dist": "6.2.108",
+    "pptxgenjs": "4.0.1"
+  },
+  "overrides": {
+    "pptxgenjs": { "image-size": "2.1.0" }
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.11.2",

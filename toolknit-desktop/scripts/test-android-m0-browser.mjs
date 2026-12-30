@@ -5,6 +5,8 @@ import { preview } from 'vite';
 import { chromium } from 'playwright';
 import { degrees, PDFDocument, StandardFonts } from 'pdf-lib';
 import sharp from 'sharp';
+import JSZip from 'jszip';
+import { createHash } from 'node:crypto';
 
 const output = resolve(process.env.TOOLKNIT_ANDROID_TEST_OUTPUT || 'tmp/test-runs/android-m0/browser');
 await mkdir(output, { recursive: true });
@@ -73,7 +75,7 @@ try {
     await page.locator('[data-route="home"]').click();
     await page.getByRole('heading', { name: '你的日常工具箱' }).waitFor();
     await page.getByRole('searchbox').fill(tool);
-    await page.locator('#tools').getByRole('link', { name: new RegExp(tool) }).click();
+    await page.locator('#tools .tool-card a').filter({ has: page.getByText(tool, { exact: true }) }).click();
     await page.locator('#title').filter({ hasText: tool }).waitFor();
   }
 
@@ -286,6 +288,143 @@ try {
   await page.locator('#format-action').selectOption('removeDuplicateLines');
   await page.getByRole('button', { name: '处理文本' }).click();
   assert.equal(await page.locator('#format-output').inputValue(), '甲\n乙');
+
+  async function route(id, selector) {
+    await page.evaluate(id => { location.hash = id; }, id);
+    await page.locator(selector).waitFor({ state: 'attached' });
+  }
+
+  async function outputFile(name) {
+    const pending = page.waitForEvent('download');
+    await page.locator('#save').click();
+    const file = await pending;
+    assert.equal(file.suggestedFilename(), name);
+    return readFile(await file.path());
+  }
+
+  await route('jwt', '#jwt-input');
+  const claim = Buffer.from(JSON.stringify({ exp: 1700000000, name: '中文' })).toString('base64url');
+  await page.locator('#jwt-input').fill(`eyJhbGciOiJub25lIn0.${claim}.`);
+  await page.getByRole('button', { name: '查看', exact: true }).click();
+  assert.match(await page.locator('#jwt-output').inputValue(), /"name": "中文"/);
+  assert.match(await page.locator('.status').textContent(), /签名未验证 · 已过期/);
+
+  await route('hash-crypto', '#crypto-input');
+  await page.locator('#crypto-input').fill('abc');
+  await page.getByRole('button', { name: '计算哈希', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#crypto-output').value.length === 64);
+  assert.equal(await page.locator('#crypto-output').inputValue(), createHash('sha256').update('abc').digest('hex'));
+  await page.locator('#crypto-file input').setInputFiles(fixtures[0]);
+  await page.getByText('已计算 中文文件.pdf').waitFor();
+  assert.equal(await page.locator('#crypto-output').inputValue(), createHash('sha256').update(fixtures[0].buffer).digest('hex'));
+  await page.locator('#operation').selectOption('encrypt');
+  await page.locator('#crypto-password').fill('ToolKnit 测试口令');
+  await page.locator('#crypto-input').fill('你好🙂');
+  await page.getByRole('button', { name: '加密', exact: true }).click();
+  await page.getByText('处理完成').waitFor();
+  const ciphertext = await page.locator('#crypto-output').inputValue();
+  assert.match(ciphertext, /^TK1\./);
+  await page.locator('#operation').selectOption('decrypt');
+  await page.locator('#crypto-password').fill('错误口令');
+  await page.locator('#crypto-input').fill(ciphertext);
+  await page.getByRole('button', { name: '解密', exact: true }).click();
+  await page.getByText('解密失败，请检查口令与 TK1 密文').waitFor();
+  await page.locator('#crypto-password').fill('ToolKnit 测试口令');
+  await page.getByRole('button', { name: '解密', exact: true }).click();
+  await page.getByText('处理完成').waitFor();
+  assert.equal(await page.locator('#crypto-output').inputValue(), '你好🙂');
+
+  await route('interest-calc', '[name=annualRate]');
+  await page.locator('[name=annualRate]').fill('0');
+  await page.locator('[name=termYears]').fill('25.5');
+  await page.getByRole('button', { name: '计算', exact: true }).click();
+  assert.match(await page.locator('output').textContent(), /总利息 0\.00 元/);
+  await page.locator('#next').click();
+  assert.equal(await page.locator('#schedule-page').textContent(), '第 2 / 2 页');
+  const csvDownload = page.waitForEvent('download');
+  await page.locator('#csv').click();
+  assert.match(await readFile(await (await csvDownload).path(), 'utf8'), /26,0\.00,0\.00,10000\.00/);
+  await route('mortgage-calc', '[name=method]');
+  await page.getByRole('button', { name: '计算', exact: true }).click();
+  assert.match(await page.locator('output').textContent(), /月供 4,490\.45 元/);
+  await page.locator('[name=method]').selectOption('equalPrincipal');
+  await page.getByRole('button', { name: '计算', exact: true }).click();
+  assert.match(await page.locator('output').textContent(), /月供 5,694\.44 → 2,785\.88 元/);
+  await route('bmi-calc', '[name=height]');
+  await page.getByRole('button', { name: '计算', exact: true }).click();
+  assert.match(await page.locator('output').textContent(), /BMI 22\.5 kg\/m²/);
+
+  await route('color-extractor', '#pixel-color');
+  await page.locator('#palette-picker input').setInputFiles(images[0]);
+  await page.locator('.swatches button').first().waitFor();
+  assert.match(await page.locator('#color-value').textContent(), /#[a-f0-9]{6}/i);
+  await route('color-space-compare', '#color-hex');
+  await page.locator('#color-hex').fill('#ff0000');
+  await page.locator('#color-hex').press('Tab');
+  assert.match(await page.locator('output').textContent(), /sRGB 255 0 0/);
+
+  await route('markdown-editor', '#markdown-input');
+  const markdown = '# 中文\n\n| A | B |\n| --- | --- |\n| x | y |\n\n$x^2$\n\n```mermaid\nflowchart TD\n  A --> B\n```';
+  await page.locator('#markdown-input').fill(markdown);
+  await page.locator('.markdown-preview table').waitFor();
+  await page.locator('.markdown-preview math').waitFor({ state: 'attached' });
+  await page.locator('.markdown-preview svg').waitFor();
+  await page.reload();
+  assert.equal(await page.locator('#markdown-input').inputValue(), markdown);
+  await route('document-compare', '#before');
+  await page.locator('#before').fill('甲\n乙');
+  await page.locator('#pick-after input').setInputFiles({ name: '新文本.txt', mimeType: 'text/plain', buffer: Buffer.from('甲\n丙') });
+  await page.getByRole('button', { name: '比较', exact: true }).click();
+  assert.match(await page.locator('#diff-result').textContent(), /-2 乙\+2 丙/);
+  await route('subtitle-workbench', '#subtitle-source');
+  await page.locator('#subtitle-source').fill('1\n00:00:01,000 --> 00:00:02,000\n你好\n');
+  await page.locator('#subtitle-offset').fill('500');
+  await page.locator('#subtitle-format').selectOption('vtt');
+  await page.getByRole('button', { name: '校验并转换' }).click();
+  assert.match(await page.locator('#subtitle-result').inputValue(), /WEBVTT[\s\S]*00:00:01\.500 --> 00:00:02\.500/);
+  await route('teleprompter', '#script');
+  await page.locator('#script').fill('移动端台词\n'.repeat(60));
+  await page.locator('#mirror').check();
+  await page.getByRole('button', { name: '开始提词' }).click();
+  await page.locator('dialog[open] .mirrored').waitFor();
+  await page.waitForFunction(() => document.querySelector('.teleprompter-viewport').scrollTop > 0);
+  await page.getByRole('button', { name: '暂停', exact: true }).click();
+  await page.getByRole('button', { name: '退出', exact: true }).click();
+
+  await route('pdf-split', '#file-input');
+  await page.locator('#file-input').setInputFiles(fixtures[0]);
+  await page.locator('#option-split').selectOption('separate');
+  await page.locator('#merge').click();
+  await page.getByRole('button', { name: '保存 ZIP' }).waitFor();
+  const splitZip = await JSZip.loadAsync(await outputFile('ToolKnit-pages.zip'));
+  assert.deepEqual(Object.keys(splitZip.files), ['page-001.pdf', 'page-002.pdf']);
+  assert.equal((await PDFDocument.load(await splitZip.file('page-002.pdf').async('uint8array'))).getPageCount(), 1);
+  await route('pdf-to-scan', '#file-input');
+  await page.locator('#file-input').setInputFiles(fixtures[0]);
+  await page.locator('#option-color').selectOption('gray');
+  await page.locator('#merge').click();
+  await page.getByText('生成扫描件完成，结果包含 2 页').waitFor();
+  assert.equal((await PDFDocument.load(await outputFile('ToolKnit-scan.pdf'))).getPageCount(), 2);
+  await route('pdf-to-ppt', '#file-input');
+  await page.locator('#file-input').setInputFiles(fixtures[0]);
+  await page.locator('#merge').click();
+  await page.getByText('生成 PPTX完成，结果包含 2 页').waitFor();
+  const ppt = await JSZip.loadAsync(await outputFile('ToolKnit-slides.pptx'));
+  assert.ok(ppt.file('ppt/slides/slide2.xml'));
+  assert.ok(Object.keys(ppt.files).some(path => /^ppt\/media\/.*\.jpe?g$/i.test(path)));
+  await route('pdf-compress', '#file-input');
+  await page.locator('#file-input').setInputFiles(fixtures[0]);
+  await page.locator('#merge').click();
+  await page.getByText(/原文件已较紧凑|缩小 \d+%/).waitFor();
+  assert.equal((await PDFDocument.load(await outputFile('ToolKnit-compact.pdf'))).getPageCount(), 2);
+  await route('icon-gen', '#file-input');
+  await page.locator('#file-input').setInputFiles(images[0]);
+  await page.locator('#merge').click();
+  await page.getByText('已生成 8 种 PNG 尺寸与 ICO').waitFor();
+  const icons = await JSZip.loadAsync(await outputFile('ToolKnit-icons.zip'));
+  const iconImage = await sharp(await icons.file('icon-512.png').async('nodebuffer')).metadata();
+  assert.deepEqual([iconImage.width, iconImage.height], [512, 512]);
+  assert.ok(icons.file('favicon.ico'));
 
   await page.locator('[data-route="tasks"]').click();
   await page.getByText('已完成 · 100%').first().waitFor();

@@ -132,6 +132,25 @@ textarea { width: 100%; padding: 12px; color: var(--text); background: var(--can
 .file-list li span { flex: 1; overflow-wrap: anywhere; }
 .result-image { display: block; max-width: 100%; max-height: 260px; align-self: center; object-fit: contain; background: var(--raised); border-radius: 8px; }
 .order { min-width: 44px; padding: 0; color: var(--text); background: transparent; border: 0; }
+.table-scroll, .md-table-scroll { max-width: 100%; overflow: auto; }
+.section table { border-collapse: collapse; font-size: 14px; }
+.section td, .section th { padding: 8px; border: 1px solid var(--border); text-align: start; }
+.channel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 8px; }
+.color-preview { min-height: 80px; border-radius: 8px; }
+.swatches { display: flex; gap: 8px; flex-wrap: wrap; }
+.touch-image { width: 100%; height: auto; cursor: crosshair; }
+.diff-result { font: 13px/1.65 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55vh; overflow: auto; }
+.diff-result > div { padding-inline: 8px; border-inline-start: 2px solid transparent; }
+.diff-result .diff-add { border-color: #549765; background: #54976526; }
+.diff-result .diff-delete { border-color: #bd6464; background: #bd646426; }
+.markdown-preview { min-width: 0; overflow-wrap: anywhere; }
+.markdown-preview img, .markdown-preview svg { max-width: 100%; height: auto; }
+.markdown-preview pre { overflow: auto; padding: 12px; background: var(--canvas); border-radius: 8px; }
+.teleprompter { box-sizing: border-box; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; padding: 16px; color: white; background: #080808; border: 0; }
+.teleprompter[open] { display: flex; flex-direction: column; gap: 12px; }
+.teleprompter-viewport { flex: 1; overflow: auto; overscroll-behavior: contain; }
+.teleprompter-viewport p { margin: 25vh 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; }
+.teleprompter-viewport .mirrored { transform: scaleX(-1); }
 #task-list, #page > h2 + .section { margin-top: 12px; }
 .task-row { margin-bottom: 12px; padding: 16px; }
 .task-row p { margin: 4px 0; }

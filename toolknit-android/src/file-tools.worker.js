@@ -40,6 +40,36 @@ self.onmessage = async ({ data: { tool, kind, inputs, options } }) => {
 
     const pages = await readPages(inputs);
     const selected = pagesInRange(pages, options.range || '');
+    if (tool === 'pdf-compress') {
+      const source = inputs[0].bytes;
+      const pdf = await PDFDocument.load(source, { updateMetadata: false });
+      const candidate = await pdf.save({ useObjectStreams: true, objectsPerTick: 40, addDefaultPage: false, updateFieldAppearances: false });
+      const bytes = candidate.length < source.length ? candidate : source;
+      const percent = Math.round((1 - bytes.length / source.length) * 100);
+      const status = percent ? `缩小 ${percent}% · ${source.length.toLocaleString()} → ${bytes.length.toLocaleString()} 字节`
+        : '原文件已较紧凑，保留原始大小';
+      self.postMessage({ bytes, format: 'pdf', pageCount: pages.length, status }, [bytes.buffer]);
+      return;
+    }
+    if (tool === 'pdf-split' && options.split === 'separate') {
+      const { default: JSZip } = await import('jszip');
+      const source = await PDFDocument.load(inputs[0].bytes, { updateMetadata: false });
+      const zip = new JSZip();
+      let total = 0;
+      for (const [index, { pageIndex }] of selected.entries()) {
+        const output = await PDFDocument.create();
+        const [page] = await output.copyPages(source, [pageIndex - 1]);
+        output.addPage(page);
+        const bytes = await output.save();
+        total += bytes.length;
+        if (total > MAX_BYTES - 65536) throw new Error('拆分页超过 32 MiB，请缩小页码范围');
+        zip.file(`page-${String(pageIndex).padStart(3, '0')}.pdf`, bytes);
+        self.postMessage({ progress: 35 + (index + 1) / selected.length * 60 });
+      }
+      const bytes = await zip.generateAsync({ type: 'uint8array' });
+      self.postMessage({ bytes, format: 'zip', pageCount: selected.length }, [bytes.buffer]);
+      return;
+    }
     let bytes;
     let pageCount = selected.length;
     if (tool === 'pdf-crop') {

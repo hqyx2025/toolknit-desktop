@@ -23,13 +23,15 @@ function inspect(bytes) {
   throw new Error('无法读取图片，请选择有效的 JPEG、PNG 或 WebP 文件');
 }
 
-async function draw(input, image, paint) {
+export async function drawImageInput(input, paint, image = inspect(input.bytes)) {
   let bitmap;
   try { bitmap = await createImageBitmap(new Blob([input.bytes], { type: image.mime })); }
   catch { throw new Error('图片解码失败，请检查文件是否损坏'); }
   try { return await paint(bitmap); }
   finally { bitmap.close(); }
 }
+
+const draw = (input, image, paint) => drawImageInput(input, paint, image);
 
 function canvasFor(width, height, opaque) {
   if (Math.max(width, height) > MAX_SIDE || width * height > MAX_PIXELS) throw new Error('结果尺寸过大，请减少图片或降低拼接比例');
@@ -53,7 +55,8 @@ async function encode(canvas, format, quality) {
 }
 
 export async function processImages(tool, inputs, options, onProgress) {
-  const images = inputs.map(input => inspect(input.bytes));
+  const images = inputs.length > 1 && ['image-convert', 'image-compress'].includes(tool)
+    ? [] : inputs.map(input => inspect(input.bytes));
   if (tool === 'image-to-pdf') {
     const pdf = await PDFDocument.create();
     let encodedBytes = 0;
@@ -93,9 +96,82 @@ export async function processImages(tool, inputs, options, onProgress) {
     } finally { canvas.width = canvas.height = 1; }
   }
 
+  if (tool === 'icon-gen') {
+    const [{ default: JSZip }, { encodeIco }] = await Promise.all([
+      import('jszip'), import('@toolknit-desktop/features/icon-generator/core.js')
+    ]);
+    return draw(inputs[0], images[0], async bitmap => {
+      const zip = new JSZip();
+      const icons = [];
+      for (const size of [16, 32, 48, 64, 128, 192, 256, 512]) {
+        const { canvas, context } = canvasFor(size, size, false);
+        const scale = size / Math.max(bitmap.width, bitmap.height);
+        const width = bitmap.width * scale;
+        const height = bitmap.height * scale;
+        context.drawImage(bitmap, (size - width) / 2, (size - height) / 2, width, height);
+        const bytes = await encode(canvas, 'png');
+        zip.file(`icon-${size}.png`, bytes);
+        if (size <= 256) icons.push({ size, data: bytes });
+      }
+      zip.file('favicon.ico', encodeIco(icons));
+      return { bytes: await zip.generateAsync({ type: 'uint8array' }), format: 'zip', status: '已生成 8 种 PNG 尺寸与 ICO' };
+    });
+  }
+
+  if (tool === 'image-color-replace') {
+    const { hexToRgb, replaceImageColors } = await import('@toolknit-desktop/features/image-color-replace/core.js');
+    return draw(inputs[0], images[0], async bitmap => {
+      const { width, height } = bitmap;
+      if (width * height > 8_000_000) throw new Error('颜色替换最多支持 800 万像素');
+      const { canvas, context } = canvasFor(width, height, false);
+      context.drawImage(bitmap, 0, 0);
+      const pixels = context.getImageData(0, 0, width, height);
+      const result = replaceImageColors(pixels.data, width, height, {
+        source: hexToRgb(options.source), target: hexToRgb(options.target), threshold: Number(options.threshold),
+        softness: Number(options.softness), smart: false, preserveLuminance: false
+      });
+      context.putImageData(new ImageData(result.data, width, height), 0, 0);
+      return { bytes: await encode(canvas, 'png'), format: 'png', width, height, status: `已替换 ${result.changedPixels.toLocaleString()} 个像素` };
+    });
+  }
+
+  if (inputs.length > 1 && ['image-convert', 'image-compress'].includes(tool)) {
+    const { default: JSZip } = await import('jszip');
+    const zip = new JSZip();
+    const failed = [];
+    let total = 0;
+    for (const [index, input] of inputs.entries()) {
+      let result;
+      try { result = await processImages(tool, [input], options, () => {}); }
+      catch (error) { failed.push(`${input.name}: ${error.message}`); }
+      if (result) {
+        total += result.bytes.length;
+        if (total > 31 * 1024 * 1024) throw new Error('结果超过 32 MiB，请减少图片数量或降低质量');
+        const name = input.name.replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 70) || 'image';
+        zip.file(`${index + 1}-${name}.${result.format === 'jpeg' ? 'jpg' : result.format}`, result.bytes);
+      }
+      onProgress((index + 1) / inputs.length * 95);
+    }
+    if (failed.length === inputs.length) throw new Error(failed[0]);
+    if (failed.length) zip.file('failed.txt', failed.join('\n'));
+    return { bytes: await zip.generateAsync({ type: 'uint8array' }), format: 'zip',
+      status: `完成 ${inputs.length - failed.length}/${inputs.length} 张${failed.length ? '，ZIP 内含失败文件清单' : ''}` };
+  }
+
   return draw(inputs[0], images[0], async bitmap => {
     const bounds = { width: bitmap.width, height: bitmap.height };
-    const crop = tool === 'image-crop' ? exportCropRect(fitCropToRatio(bounds, Number(options.ratio), 1), bounds) : { x: 0, y: 0, ...bounds };
+    let crop = { x: 0, y: 0, ...bounds };
+    if (tool === 'image-crop') {
+      if (options.ratio === 'free') {
+        const [left, right, top, bottom] = ['left', 'right', 'top', 'bottom'].map(key => Number(options[key]) / 100);
+        if (left + right >= 1 || top + bottom >= 1) throw new Error('相对两侧的裁边总和应低于 100%');
+        crop = { x: Math.floor(left * bounds.width), y: Math.floor(top * bounds.height),
+          width: Math.max(1, Math.round((1 - left - right) * bounds.width)),
+          height: Math.max(1, Math.round((1 - top - bottom) * bounds.height)) };
+      } else {
+        crop = exportCropRect(fitCropToRatio(bounds, Number(options.ratio), 1), bounds);
+      }
+    }
     const scale = tool === 'image-compress' ? Math.min(1, Number(options.maxSide) / Math.max(crop.width, crop.height)) : 1;
     const width = Math.max(1, Math.round(crop.width * scale));
     const height = Math.max(1, Math.round(crop.height * scale));

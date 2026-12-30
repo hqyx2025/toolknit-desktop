@@ -1,6 +1,6 @@
-# ToolKnit Android · M0 技术体验版
+# ToolKnit Android · 技术体验版
 
-按照 [安卓版实施方案](../docs/ANDROID_APP_IMPLEMENTATION.zh-CN.md) 建立的独立 Tauri 2 工程。应用 ID 为 `com.toolknit.android`，最低 Android 10（API 29），当前体验版本为 `0.1.4`。工具箱延续 [ToolKnit 中文网页版](https://toolknit.com/zh/) 手机端的黑白主题、搜索、收藏夹和分类结构，复用桌面 3.5.0 的核心代码和任务中心。
+按照 [安卓版实施方案](../docs/ANDROID_APP_IMPLEMENTATION.zh-CN.md) 建立的独立 Tauri 2 工程。应用 ID 为 `com.toolknit.android`，最低 Android 10（API 29），当前体验版本为 `0.1.5`。工具箱延续 [ToolKnit 中文网页版](https://toolknit.com/zh/) 手机端的黑白主题、搜索、收藏夹和分类结构，复用桌面 3.5.0 的核心代码和任务中心。
 
 ## 本地构建
 
@@ -27,10 +27,11 @@ npm run android:build
 ## 当前试验范围
 
 - 首页工具库、工具搜索、收藏夹、深浅主题、导航、任务状态持久化及运行环境检测。
-- 开发者工具支持 JSON 和 XML 格式化、Base64 和 URL 编解码，以及 UUID v4 批量生成。文本和实用工具支持字符与行数统计、文本格式化、时间戳转换与密码生成。
-- PDF 合并支持批量导入、调整文件顺序及导出。PDF 页面提取将指定页面保存为一份新 PDF，PDF 旋转可指定页码与角度。新增指定页面加页码、按比例裁边、单页导出 PNG/JPEG，以及有文字层的页面选页导出 TXT/Markdown。PDF 文件任务支持取消、系统保存及任务记录。试验上限为 10 个文件、32 MiB 输入总量及输出大小、200 页。PDF.js 的离线资源及相应许可打包在 `assets/pdfjs/`。
-- 图片支持 JPEG、PNG、WebP 单张转换与压缩、按比例居中裁剪、横纵拼接、多图转 PDF。每次最多选择 10 张、共 32 MiB，单张图片上限为长边 8192 像素且总像素不超过 2400 万。动图使用首帧。图片转 PDF 可选 A4 或原图尺寸，嵌入图片最长边上限为 2200 像素。
-- Android 文件选择后由原生层持有授权对象，前端只传选择序号。PDF 和图片共用 512 KiB 分块保存至私有临时文件的流程，系统交互选取目标文件后由原生层复制结果。
+- 开发者工具支持 JSON、XML、Base64、URL、UUID、JWT 查看、文本和文件 SHA-2 哈希与 AES-GCM 文本加解密。计算工具包含时间戳、利息、房贷和 BMI/体脂估算。
+- 文本支持统计、格式化、密码生成、Markdown 编辑与本地草稿、UTF-8 文档对比、SRT/VTT 字幕转换和全屏提词。
+- PDF 支持合并、选页提取或逐页拆分、旋转、页码、裁边、对象流压缩、文字提取、转图片 ZIP、转灰度或彩色扫描 PDF、转整页图片 PPTX。PDF.js 离线资源和对应许可打包在 `assets/pdfjs/`。
+- 图片支持 JPEG、PNG、WebP 单张及批量转换与压缩、居中裁剪和自由裁边、横纵拼接、多图转 PDF、配色提取、色彩空间对比、颜色替换、PNG/ICO 图标包。动图使用首帧。通用图片限制为长边 8192 像素、2400 万像素，颜色替换最多 800 万像素。
+- Android 文件选择后由原生层持有授权对象，前端只传选择序号。文件一般限制为 10 个、输入总量和结果各 32 MiB，PDF 最多 200 页。输出按 512 KiB 分块写入私有临时文件，经系统保存交互发布。
 
 M0 的外部分享 Intent、文件持久授权、输入缓存、系统恢复与正式发布签名等公共能力仍需继续开发。当前体验版任务记录仅保留状态元数据，重启中断的 PDF 合并需要重新选取文件。
 
@@ -44,4 +45,4 @@ node scripts/test-task-runtime.mjs
 node scripts/test-android-m0-browser.mjs
 ```
 
-最后一项从独立 Android 工程的 `dist` 提供生产静态页面，在手机尺寸的 Chromium 环境验证移动布局、离线文字工具、PDF 页码校验、合并、提取、旋转与保存。可以用 `TOOLKNIT_ANDROID_TEST_OUTPUT` 指定 `tmp/test-runs/` 内的独立验收目录。
+最后一项从独立 Android 工程的 `dist` 提供生产静态页面，在手机尺寸的 Chromium 环境验证移动布局、离线计算、文本与图像工具、PDF 页处理及可读输出。可以用 `TOOLKNIT_ANDROID_TEST_OUTPUT` 指定 `tmp/test-runs/` 内的独立验收目录。

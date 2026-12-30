@@ -9,7 +9,19 @@ const formats = {
   jpeg: { mime: 'image/jpeg', extension: 'jpg' },
   webp: { mime: 'image/webp', extension: 'webp' },
   text: { mime: 'text/plain;charset=utf-8', extension: 'txt' },
-  markdown: { mime: 'text/markdown;charset=utf-8', extension: 'md' }
+  markdown: { mime: 'text/markdown;charset=utf-8', extension: 'md' },
+  csv: { mime: 'text/csv;charset=utf-8', extension: 'csv' },
+  html: { mime: 'text/html;charset=utf-8', extension: 'html' },
+  srt: { mime: 'application/x-subrip', extension: 'srt' },
+  vtt: { mime: 'text/vtt;charset=utf-8', extension: 'vtt' },
+  svg: { mime: 'image/svg+xml', extension: 'svg' },
+  zip: { mime: 'application/zip', extension: 'zip' },
+  pptx: { mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', extension: 'pptx' },
+  xlsx: { mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', extension: 'xlsx' },
+  docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', extension: 'docx' },
+  gif: { mime: 'image/gif', extension: 'gif' },
+  wav: { mime: 'audio/wav', extension: 'wav' },
+  webm: { mime: 'video/webm', extension: 'webm' }
 };
 
 export async function probeRuntime() {
